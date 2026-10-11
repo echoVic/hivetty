@@ -22,11 +22,11 @@
 
 两个 demo-agent 各自在独立 worktree（`feat/task-1`、`feat/task-2`）中并行"修复 Bug"：
 
-![运行中](docs/demo-running.png)
+![运行中](docs/demo-running.jpg)
 
 完成后状态流转为"已完成"，终端保留完整日志：
 
-![完成](docs/demo-screenshot.png)
+![完成](docs/demo-screenshot.jpg)
 
 ## 架构
 
