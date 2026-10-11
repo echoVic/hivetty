@@ -1,0 +1,184 @@
+# agentor
+
+**并行 agent 编排工作台 —— 用 Go 和 MyGo 打造、以引擎为中心的轻量 ADE。**
+
+让任意 CLI 编程 agent（Claude Code、Codex、OpenCode……）各自在独立的 git worktree 中并行工作，
+实时观察它们。**一个 Go 二进制，几十 MB 内存，无 Electron。**
+
+> 当前能力：引擎（worktree 编排 + 并行 agent 进程管理 + 输出流订阅 + diff 评审/合并）+
+> 两种前端 —— headless daemon（REST + SSE API）+ MyGo 原生 GUI（daemon 客户端）、CLI。
+
+## 为什么值得看
+
+| 对比 | Orca（Electron + TS） | agentor（Go + MyGo） |
+| --- | --- | --- |
+| 运行时 | 自带 Chromium，安装包上百 MB | 系统 WebView / 原生 GPU 渲染 |
+| 二进制 | ~100MB+ | ~7MB 量级 |
+| 空闲内存 | ~200MB+ | 原生 UI ~44MB / webview ~62MB |
+| 空闲 CPU | 有后台常驻开销 | 0% |
+| 架构 | App 为中心 | **引擎（headless）与 UI 分离**，已提供 REST/SSE API |
+
+## 演示
+
+两个 demo-agent 各自在独立 worktree（`feat/task-1`、`feat/task-2`）中并行"修复 Bug"：
+
+![运行中](docs/demo-running.png)
+
+完成后状态流转为"已完成"，终端保留完整日志：
+
+![完成](docs/demo-screenshot.png)
+
+## 架构
+
+```
+┌─ 前端（三种，共用同一套引擎）────────────────────┐
+│                                                  │
+│  A. MyGo 原生 GUI（main.go）— daemon 客户端      │
+│     任务列表 │ 终端（SSE 实时输出） │ diff 视图   │
+│     评审条：通过 / 打回 / 合并                    │
+│                                                  │
+│  B. headless daemon（cmd/agentord）              │
+│     REST: /api/tasks...  SSE: /api/tasks/{id}/stream│
+│                                                  │
+│  C. CLI（cmd/agentorctl）                        │
+│     list / status / tail / start / stop / diff   │
+│     / review / merge                             │
+└──────────────┬───────────────────────────────────┘
+               │  REST + SSE
+┌──────────────▼───────────────────────────────────┐
+│ engine 包（纯 Go，零 UI 依赖）                    │
+│  · git 仓库初始化 / 独立 worktree 编排            │
+│  · Runner：并行 agent 进程管理（BYO agent CLI）    │
+│  · 输出环形缓冲 + 订阅流（SSE/终端共用）          │
+│  · 任务状态机：pending → running → done/failed   │
+│  · 重启语义：done/failed 后可重新 Start，输出清空 │
+│  · diff 采集（三源合并） / 评审 / 合并回 main      │
+└──────────────────────────────────────────────────┘
+```
+
+- **API-first**：引擎以 daemon 形态对外暴露 REST + SSE，GUI/CLI/CI 只是不同的客户端。
+- **评审工作流**：任务完成后在 worktree 上采集 diff（工作区 + 暂存区 + 相对 main 的提交，含未跟踪文件），评审打上 approved/rejected 结论，通过后一键合并回 main（冲突自动回滚，主仓库保持干净）。
+- **BYO agent**：对 agent 的唯一要求是"能在 worktree 目录里运行的命令行程序"——内置 `demo-agent.sh` 用于演示，换成 `codex`/`opencode`/`claude` 即用真实 agent。
+
+## 快速开始
+
+要求：Go 1.27.1+。Linux 原生 UI 需要 GTK3 运行时。
+
+### 方式一：headless daemon + MyGo GUI（推荐）
+
+```sh
+go run ./cmd/agentord -demo -port 18080          # 起 daemon（自动初始化并并行拉起 2 个 demo-agent）
+go run . 127.0.0.1:18080                         # GUI：daemon 客户端（任务列表 / 终端 / diff / 评审 / 合并）
+```
+
+### 方式二：headless daemon + CLI（API-first）
+
+```sh
+go run ./cmd/agentord -demo -port 18080          # 起 daemon
+go run ./cmd/agentorctl list                     # 看任务
+go run ./cmd/agentorctl tail task-1              # 实时跟踪某个任务的输出
+go run ./cmd/agentorctl diff task-1              # 查看改动（文件级统计）
+go run ./cmd/agentorctl review task-1 approve -n "实现合理"   # 评审通过
+go run ./cmd/agentorctl merge task-1             # 合并回 main
+```
+
+daemon 默认绑定 `127.0.0.1:18080`，`--demo` 会自动完成：
+1. 初始化演示仓库：`~/.cache/agentor-demo/repo`（幂等）
+2. 创建两个 worktree：`wt-task-1`（`feat/task-1`）、`wt-task-2`（`feat/task-2`）
+3. 并行启动 demo-agent，输出经 SSE 实时推送
+
+### agentorctl 子命令
+
+```
+agentorctl list                列出所有任务（表格，含评审结论）
+agentorctl status <id>         查看单个任务详情（含评审）
+agentorctl tail <id>           跟踪实时输出（Ctrl+C 退出）
+agentorctl start <id>          启动 / 重跑任务
+agentorctl stop <id>           停止任务
+agentorctl diff <id>           查看任务 worktree 的改动统计
+agentorctl review <id> approve [-n 备注]   评审通过（带可选备注）
+agentorctl review <id> reject  [-n 备注]   评审打回
+agentorctl merge <id>          把已评审通过的分支合并回 main
+```
+
+### HTTP API
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/healthz` | 存活探针，返回 repo 路径 |
+| GET | `/api/tasks` | 所有任务（含 review 结论） |
+| GET | `/api/tasks/{id}` | 单个任务 |
+| POST | `/api/tasks/{id}/start` | 启动 / 重跑（done 后重跑会清空输出） |
+| POST | `/api/tasks/{id}/stop` | 停止 |
+| GET | `/api/tasks/{id}/stream` | SSE：`snapshot` → `output`* → `exit`（完成后关闭） |
+| GET | `/api/tasks/{id}/diff` | 采集 worktree 改动（文件级 numstat + 完整 diff 文本 + 逐文件 `content` 片段） |
+| GET/POST | `/api/tasks/{id}/review` | 查 / 提交评审结论（body: `{"verdict":"approve|reject","note":"…"}`，非法结论 400） |
+| POST | `/api/tasks/{id}/merge` | 合并分支回 main（运行中 409；已合并幂等 409；冲突自动回滚并返回错误） |
+
+SSE 事件示例（多行输出按 SSE 规范逐行加 `data:` 前缀）：
+
+```
+event: snapshot
+data: {"id":"task-1","name":"修复登录 Bug","status":"running","exitCode":-1,"review":{"verdict":"","note":""}}
+
+event: output
+data: [demo-agent] 任务：修复登录 Bug
+data: ▶ 分析仓库结构…
+data: …
+
+event: exit
+data: {"id":"task-1","status":"done","exitCode":0}
+```
+
+## 换成真实 agent
+
+编辑任务定义（GUI 在 `main.go`，daemon 在 `cmd/agentord/main.go` 的 demo specs），把 `Command` 换成真实 agent CLI：
+
+```go
+specs := []engine.TaskSpec{
+    {ID: "task-1", Name: "修复登录 Bug", Branch: "feat/task-1",
+     Command: []string{"codex", "exec", "修复登录 Bug，并补充回归测试"}},
+    {ID: "task-2", Name: "新增支付回调", Branch: "feat/task-2",
+     Command: []string{"opencode", "run", "实现支付回调接口"}},
+}
+```
+
+daemon 自定义仓库：`agentord -demo=false -repo /path/to/repo`，之后通过 API 手动 Add/Start。
+
+## 目录结构
+
+```
+agentor/
+├── main.go                 MyGo 原生 UI：daemon 客户端（任务列表 / 终端 / diff / 评审 / 合并）
+├── main_test.go            视图状态与标签测试
+├── main_feed_test.go       终端 Conn+Feed 渲染测试（SSE 输出注入）
+├── client/                 daemon 的 Go 客户端（REST + SSE 解析，多行 data 累积）
+├── cmd/
+│   ├── agentord/           headless daemon（REST + SSE）+ handler 测试
+│   └── agentorctl/         daemon 的 CLI 客户端（list/status/tail/start/stop/diff/review/merge）
+├── engine/                 核心引擎（纯 Go，零 UI 依赖）
+│   ├── engine.go           git 仓库初始化 / worktree 编排 / 任务模型
+│   ├── runner.go           Runner：进程管理、输出环形缓冲、订阅流、状态机、评审记录
+│   ├── ringbuf.go          线程安全环形缓冲（保留最近 64KB 输出）
+│   ├── diff.go             diff 采集（三源合并）/ 评审结论 / 合并回 main（冲突回滚）
+│   ├── demo.go             演示环境一键准备（GUI 与 daemon 共用）
+│   ├── demo_agent.go       内置 demo-agent 脚本（embed）
+│   └── scripts/demo-agent.sh   模拟 coding agent 行为的演示脚本
+└── docs/                   演示截图
+```
+
+## 路线图（方向）
+
+- [x] 引擎：worktree 编排 + 并行 agent + 状态机
+- [x] Runner：进程管理、输出订阅流、重启语义
+- [x] headless daemon：REST + SSE API，引擎/UI 彻底分离
+- [x] diff 评审工作流：三源 diff 采集 / approve / reject / 合并回 main（冲突回滚）
+- [x] GUI 改连 daemon：SSE 实时输出渲染、diff 视图、评审条（通过/打回/合并）
+- [x] diff 内容逐文件预览：左文件列表点选 + 右侧逐行着色（hunk 青 / 新增绿 / 删除玫红）
+- [ ] 成本跟踪 / 预算、checkpoint 恢复
+- [ ] MyGo 桌面 GUI 打磨（菜单、托盘、快捷键）
+- [ ] 替换 demo-agent 为真实 agent 的一键配置
+
+## License
+
+MIT
