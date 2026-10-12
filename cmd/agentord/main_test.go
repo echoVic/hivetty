@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -42,7 +43,7 @@ func newTestServer(t *testing.T) (*httptest.Server, *engine.Runner) {
 	}
 	agents := append(engine.DefaultAgents(base),
 		engine.Agent{Name: "fake", Bin: "bash", Args: []string{fake}, Desc: "测试用假 agent"})
-	ts := httptest.NewServer(newMux(orch, runner, agents))
+	ts := httptest.NewServer(newMux(orch, runner, agents, nil))
 	t.Cleanup(ts.Close)
 	return ts, runner
 }
@@ -296,4 +297,102 @@ func TestStreamOutput(t *testing.T) {
 		t.Errorf("输出应包含 hello-agentor，实际: %q", out)
 	}
 	_ = os.TempDir
+}
+
+// TestCreateAPIAgentTask 验证 API agent 的完整闭环：mock LLM API 服务器 →
+// daemon 创建任务（进程内 RunFunc）→ 启动 → agent 循环写文件 → done → diff 可见。
+func TestCreateAPIAgentTask(t *testing.T) {
+	// mock OpenAI-compatible 服务器：第一步要求 write_file，之后完成
+	var calls int
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test-key" {
+			t.Errorf("Authorization 异常: %q", r.Header.Get("Authorization"))
+		}
+		calls++
+		var msg map[string]any
+		if calls == 1 {
+			msg = map[string]any{
+				"role": "assistant", "content": "我来写文件",
+				"tool_calls": []any{map[string]any{
+					"id": "c1", "type": "function",
+					"function": map[string]any{"name": "write_file",
+						"arguments": `{"path":"output.txt","content":"api-agent result"}`},
+				}},
+			}
+		} else {
+			msg = map[string]any{"role": "assistant", "content": "完成"}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": msg}}})
+	}))
+	defer mock.Close()
+
+	orch, err := engine.New(t.TempDir() + "/repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := engine.NewRunner()
+	apiAgents := []engine.APIAgent{{
+		Name: "deepseek", Protocol: engine.ProtoOpenAI,
+		BaseURL: mock.URL, Model: "deepseek-chat", APIKey: "test-key",
+	}}
+	ts := httptest.NewServer(newMux(orch, runner, nil, apiAgents))
+	defer ts.Close()
+
+	// 创建 API agent 任务
+	body := `{"name":"API 演示","prompt":"写 output.txt","agent":"deepseek"}`
+	resp, err := http.Post(ts.URL+"/api/tasks", "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("创建任务失败 HTTP %d: %s", resp.StatusCode, b)
+	}
+	var tj taskJSON
+	if err := json.NewDecoder(resp.Body).Decode(&tj); err != nil {
+		t.Fatal(err)
+	}
+
+	// 启动并等待 done
+	if resp, err := http.Post(ts.URL+"/api/tasks/"+tj.ID+"/start", "application/json", nil); err != nil {
+		t.Fatal(err)
+	} else {
+		resp.Body.Close()
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		st, _ := runner.State(tj.ID)
+		if st.Status == engine.StatusDone {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	st, _ := runner.State(tj.ID)
+	if st.Status != engine.StatusDone {
+		t.Fatalf("API agent 任务未在 15s 内完成，状态 %s，输出:\n%s", st.Status, runner.Output(tj.ID))
+	}
+
+	// worktree 里文件被工具真实写入
+	if b, err := os.ReadFile(filepath.Join(st.Dir, "output.txt")); err != nil || string(b) != "api-agent result" {
+		t.Fatalf("工具写入未生效: %q err=%v", b, err)
+	}
+
+	// diff 应能采集到改动
+	var diff struct {
+		TaskID string `json:"taskId"`
+		Files  []struct {
+			Path string `json:"path"`
+		} `json:"files"`
+	}
+	if resp, err := http.Get(ts.URL + "/api/tasks/" + tj.ID + "/diff"); err != nil {
+		t.Fatal(err)
+	} else {
+		defer resp.Body.Close()
+		_ = json.NewDecoder(resp.Body).Decode(&diff)
+	}
+	if len(diff.Files) == 0 || diff.Files[0].Path != "output.txt" {
+		t.Fatalf("diff 应包含 output.txt，实际 %+v", diff.Files)
+	}
 }

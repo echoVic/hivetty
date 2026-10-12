@@ -4,7 +4,9 @@
 package engine
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +20,10 @@ type Task struct {
 	Branch  string   // worktree 对应的分支，如 feat/task-1
 	Dir     string   // worktree 的绝对路径
 	Command []string // 启动 agent 的命令（首个元素为可执行文件）
+	// RunFunc 非空时，Runner.Start 在进程内执行该函数代替外部命令
+	// （API agent 用它：引擎直接与 LLM API 对话并执行工具循环）。
+	// 注意：函数不可序列化，绝不对外暴露。
+	RunFunc func(ctx context.Context, out io.Writer) error `json:"-"`
 }
 
 // Status 是任务的运行状态，供 UI/daemon 展示。
@@ -170,6 +176,31 @@ type TaskSpec struct {
 	Name    string
 	Branch  string
 	Command []string
+}
+
+// SetupAPITask 为 API agent 创建独立 worktree 并组装进程内 RunFunc
+// （引擎直接与 LLM API 对话执行 agent 循环，不依赖本机任何二进制）：
+//   - 仓库未初始化时自动初始化（幂等）；已有 .git 的自定义仓库直接复用
+//   - branch 缺省为 feat/<id>
+//   - 返回任务的 RunFunc 已绑定 prompt 与 worktree 目录
+func (o *Orchestrator) SetupAPITask(id, name, branch string, ag APIAgent, prompt string) (Task, error) {
+	if id == "" {
+		return Task{}, fmt.Errorf("engine: 任务 ID 不能为空")
+	}
+	if branch == "" {
+		branch = "feat/" + id
+	}
+	specs := []TaskSpec{{ID: id, Name: name, Branch: branch}}
+	tasks, err := o.CreateWorktrees(specs)
+	if err != nil {
+		return Task{}, err
+	}
+	tk := tasks[0]
+	dir := tk.Dir
+	tk.RunFunc = func(ctx context.Context, out io.Writer) error {
+		return RunAgent(ctx, &ag, RunOptions{Prompt: prompt, Dir: dir, Out: out})
+	}
+	return tk, nil
 }
 
 // SetupTask 为单个任务创建 worktree 并组装命令（真实 agent 接入入口）：

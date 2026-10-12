@@ -116,7 +116,7 @@ func (r *Runner) Add(tk Task) error {
 	return nil
 }
 
-// Start 启动任务的 agent 进程，异步读取输出并广播给订阅者。
+// Start 启动任务的 agent 进程（或进程内 RunFunc），异步读取输出并广播给订阅者。
 func (r *Runner) Start(id string) error {
 	r.mu.Lock()
 	st, ok := r.states[id]
@@ -134,13 +134,27 @@ func (r *Runner) Start(id string) error {
 	st.ExitCode = -1
 	// 重跑（done/failed 后再 Start）：清空旧输出（订阅者由退出时的清理逻辑保证不残留）
 	st.output = newRingBuf(64 << 10)
+	// 输出统一走一个线程安全 writer：既进环形缓冲，也广播给订阅者
+	w := &fanoutWriter{st: st}
+
+	// 进程内任务（API agent）：不需要外部二进制，直接 goroutine 执行 RunFunc。
+	if st.RunFunc != nil {
+		runFunc := st.RunFunc
+		r.mu.Unlock()
+		go func() {
+			err := runFunc(ctx, w)
+			r.mu.Lock()
+			r.finalize(st, ctx.Err() != nil, err)
+			r.mu.Unlock()
+		}()
+		return nil
+	}
+
 	cmd := exec.CommandContext(ctx, st.Command[0], st.Command[1:]...)
 	cmd.Dir = st.Dir
 	// 非交互运行：禁用 git pager，避免命令在管道里挂起
 	cmd.Env = append(os.Environ(), "GIT_PAGER=cat")
 	st.cmd = cmd
-	// 输出统一走一个线程安全 writer：既进环形缓冲，也广播给订阅者
-	w := &fanoutWriter{st: st}
 	cmd.Stdout = w
 	cmd.Stderr = w
 	r.mu.Unlock()
@@ -155,28 +169,36 @@ func (r *Runner) Start(id string) error {
 	go func() {
 		err := cmd.Wait()
 		r.mu.Lock()
-		if ctx.Err() != nil {
-			st.Status = StatusFailed // 被 Stop 终止
-		} else if err == nil {
-			st.Status = StatusDone
-		} else {
-			st.Status = StatusFailed
-		}
-		if ee, ok := err.(*exec.ExitError); ok {
-			st.ExitCode = ee.ExitCode()
-		} else if err == nil {
-			st.ExitCode = 0
-		}
-		// 任务结束：关闭所有订阅流（subMu 与 fanoutWriter 同一把锁，保证 close 与发送串行）
-		st.subMu.Lock()
-		for ch := range st.subs {
-			close(ch)
-			delete(st.subs, ch)
-		}
-		st.subMu.Unlock()
+		r.finalize(st, ctx.Err() != nil, err)
 		r.mu.Unlock()
 	}()
 	return nil
+}
+
+// finalize 设置任务终态并关闭所有订阅流。调用方必须持有 r.mu。
+// ctxCanceled 表示任务被 Stop（ctx 取消）终止。
+func (r *Runner) finalize(st *TaskState, ctxCanceled bool, runErr error) {
+	if ctxCanceled {
+		st.Status = StatusFailed // 被 Stop 终止
+	} else if runErr == nil {
+		st.Status = StatusDone
+	} else {
+		st.Status = StatusFailed
+	}
+	if ee, ok := runErr.(*exec.ExitError); ok {
+		st.ExitCode = ee.ExitCode()
+	} else if runErr == nil {
+		st.ExitCode = 0
+	} else {
+		st.ExitCode = -1
+	}
+	// 任务结束：关闭所有订阅流（subMu 与 fanoutWriter 同一把锁，保证 close 与发送串行）
+	st.subMu.Lock()
+	for ch := range st.subs {
+		close(ch)
+		delete(st.subs, ch)
+	}
+	st.subMu.Unlock()
 }
 
 // Stop 终止任务进程（SIGTERM，由 CommandContext 保证）。

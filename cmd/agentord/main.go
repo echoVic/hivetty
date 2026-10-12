@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -38,7 +39,9 @@ func (f *agentFlag) Set(v string) error {
 
 func main() {
 	var customAgents agentFlag
-	flag.Var(&customAgents, "agent", "注册自定义 agent：name=bin[:arg[:arg…]]（可重复）")
+	var apiAgentsFlag agentFlag
+	flag.Var(&customAgents, "agent", "注册自定义 CLI agent：name=bin[:arg[:arg…]]（可重复）")
+	flag.Var(&apiAgentsFlag, "apiagent", "注册 API agent：name=protocol:model:baseURL（可重复，协议 openai|anthropic；key 从 AGENTOR_API_KEY 或 AGENTOR_<NAME>_API_KEY 读取）")
 	flag.Parse()
 
 	orch, err := engine.New(*repo)
@@ -56,7 +59,11 @@ func main() {
 	if err != nil {
 		log.Fatalf("agentord: %v", err)
 	}
-	log.Printf("agentord: 已注册 agents: %s", agentNames(agents))
+	apiAgents, err := buildAPIAgents(apiAgentsFlag.specs)
+	if err != nil {
+		log.Fatalf("agentord: %v", err)
+	}
+	log.Printf("agentord: 已注册 agents: %s（含 API：%s）", agentNames(agents), apiAgentNames(apiAgents))
 
 	if *demo {
 		tasks, err := engine.SetupDemoTasksIn(base)
@@ -80,7 +87,7 @@ func main() {
 	log.Printf("agentord: 监听 %s", addr)
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           newMux(orch, runner, agents),
+		Handler:           newMux(orch, runner, agents, apiAgents),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -117,6 +124,56 @@ func agentNames(agents []engine.Agent) string {
 	return strings.Join(names, ", ")
 }
 
+// buildAPIAgents 解析 -apiagent 规格并绑定 API key：
+// 优先 AGENTOR_<NAME>_API_KEY，否则 AGENTOR_API_KEY（通用）。key 缺失时
+// agent 仍注册（列表可见），但 Available=false 提示补 key。
+func buildAPIAgents(specs []string) ([]engine.APIAgent, error) {
+	out := make([]engine.APIAgent, 0, len(specs))
+	byName := make(map[string]bool, len(specs))
+	for _, s := range specs {
+		ag, err := engine.ParseAPIAgentSpec(s)
+		if err != nil {
+			return nil, err
+		}
+		if byName[ag.Name] {
+			return nil, fmt.Errorf("agentord: API agent %q 重复注册", ag.Name)
+		}
+		byName[ag.Name] = true
+		if k := os.Getenv(ag.EnvKeyName()); k != "" {
+			ag.APIKey = k
+		} else if k := os.Getenv("AGENTOR_API_KEY"); k != "" {
+			ag.APIKey = k
+		}
+		if ag.APIKey == "" {
+			log.Printf("agentord: API agent %q 未配置 key（设 %s 或 AGENTOR_API_KEY），注册为不可用", ag.Name, ag.EnvKeyName())
+		}
+		out = append(out, ag)
+	}
+	return out, nil
+}
+
+func apiAgentNames(agents []engine.APIAgent) string {
+	if len(agents) == 0 {
+		return "（无）"
+	}
+	names := make([]string, 0, len(agents))
+	for _, a := range agents {
+		names = append(names, a.Name)
+	}
+	return strings.Join(names, ", ")
+}
+
+func allAgentNames(agents []engine.Agent, apiAgents []engine.APIAgent) string {
+	names := make([]string, 0, len(agents)+len(apiAgents))
+	for _, a := range agents {
+		names = append(names, a.Name)
+	}
+	for _, a := range apiAgents {
+		names = append(names, a.Name)
+	}
+	return strings.Join(names, ", ")
+}
+
 // ---------- HTTP 层 ----------
 
 type taskJSON struct {
@@ -146,7 +203,38 @@ func withReview(tj taskJSON, rv engine.Review) taskJSON {
 	return tj
 }
 
-func newMux(orch *engine.Orchestrator, runner *engine.Runner, agents []engine.Agent) http.Handler {
+// agentView 是 CLI/API 两类 agent 的统一对外视图（API key 永不上传）。
+type agentView struct {
+	Name      string   `json:"name"`
+	Type      string   `json:"type"` // cli | api
+	Bin       string   `json:"bin,omitempty"`
+	Args      []string `json:"args,omitempty"`
+	Desc      string   `json:"desc,omitempty"`
+	Protocol  string   `json:"protocol,omitempty"`
+	BaseURL   string   `json:"baseUrl,omitempty"`
+	Model     string   `json:"model,omitempty"`
+	HasKey    bool     `json:"hasKey,omitempty"`
+	Available bool     `json:"available"`
+}
+
+func toAgentView(a engine.Agent) agentView {
+	info := a.Info()
+	return agentView{
+		Name: info.Name, Type: "cli", Bin: info.Bin, Args: info.Args,
+		Desc: info.Desc, Available: info.Available,
+	}
+}
+
+func toAPIAgentView(a engine.APIAgent) agentView {
+	info := a.Info()
+	return agentView{
+		Name: info.Name, Type: "api", Desc: info.Desc,
+		Protocol: info.Protocol, BaseURL: info.BaseURL, Model: info.Model,
+		HasKey: info.HasKey, Available: info.Available,
+	}
+}
+
+func newMux(orch *engine.Orchestrator, runner *engine.Runner, agents []engine.Agent, apiAgents []engine.APIAgent) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -155,21 +243,30 @@ func newMux(orch *engine.Orchestrator, runner *engine.Runner, agents []engine.Ag
 	})
 
 	// ── agent 注册表 ──
-	// GET /api/agents 列出已注册 agent（含可用性探测，供 UI/CLI 选择）
+	// GET /api/agents 列出已注册 agent（CLI + API，含可用性，供 UI/CLI 选择）
 	agentByName := make(map[string]engine.Agent, len(agents))
 	for _, a := range agents {
 		agentByName[a.Name] = a
 	}
+	apiAgentByName := make(map[string]engine.APIAgent, len(apiAgents))
+	for _, a := range apiAgents {
+		apiAgentByName[a.Name] = a
+	}
 	mux.HandleFunc("GET /api/agents", func(w http.ResponseWriter, r *http.Request) {
-		out := make([]engine.AgentInfo, 0, len(agents))
+		out := make([]agentView, 0, len(agents)+len(apiAgents))
 		for _, a := range agents {
-			out = append(out, a.Info())
+			out = append(out, toAgentView(a))
+		}
+		for _, a := range apiAgents {
+			out = append(out, toAPIAgentView(a))
 		}
 		writeJSON(w, out)
 	})
 
 	// ── 任务创建（真实 agent 接入入口）──
-	// POST /api/tasks  body: {"name":"…","prompt":"…","agent":"demo|claude|…","branch":"可选","id":"可选"}
+	// POST /api/tasks  body: {"name":"…","prompt":"…","agent":"demo|claude|deepseek…","branch":"可选","id":"可选"}
+	// agent 为 API 型（-apiagent 注册）时：任务以进程内 RunFunc 运行，引擎直接与
+	// LLM API 对话执行 agent 循环；否则为 CLI 型（worktree 内跑命令）。
 	// 创建独立 worktree + 登记任务（pending），随后由 POST /api/tasks/{id}/start 启动。
 	mux.HandleFunc("POST /api/tasks", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
@@ -191,16 +288,28 @@ func newMux(orch *engine.Orchestrator, runner *engine.Runner, agents []engine.Ag
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("prompt 不能为空"))
 			return
 		}
-		ag, ok := agentByName[body.Agent]
-		if !ok {
-			writeErr(w, http.StatusBadRequest, fmt.Errorf("未知 agent %q（可用: %s）", body.Agent, agentNames(agents)))
-			return
-		}
 		id := body.ID
 		if id == "" {
 			id = engine.NewTaskID("task")
 		}
-		tk, err := orch.SetupTask(id, body.Name, body.Branch, ag, body.Prompt)
+
+		var tk engine.Task
+		var err error
+		if ag, ok := apiAgentByName[body.Agent]; ok {
+			if ag.APIKey == "" {
+				writeErr(w, http.StatusBadRequest, fmt.Errorf("API agent %q 未配置 key（设 %s 或 AGENTOR_API_KEY）", ag.Name, ag.EnvKeyName()))
+				return
+			}
+			// API agent：进程内运行（Runner 的 RunFunc 分支）
+			tk, err = orch.SetupAPITask(id, body.Name, body.Branch, ag, body.Prompt)
+		} else {
+			ag, ok := agentByName[body.Agent]
+			if !ok {
+				writeErr(w, http.StatusBadRequest, fmt.Errorf("未知 agent %q（可用: %s）", body.Agent, allAgentNames(agents, apiAgents)))
+				return
+			}
+			tk, err = orch.SetupTask(id, body.Name, body.Branch, ag, body.Prompt)
+		}
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
@@ -209,7 +318,7 @@ func newMux(orch *engine.Orchestrator, runner *engine.Runner, agents []engine.Ag
 			writeErr(w, http.StatusConflict, err)
 			return
 		}
-		log.Printf("agentord: 已创建任务 %s（agent=%s，branch=%s）", tk.ID, ag.Name, tk.Branch)
+		log.Printf("agentord: 已创建任务 %s（agent=%s，branch=%s）", tk.ID, body.Agent, tk.Branch)
 		st, _ := runner.State(tk.ID)
 		writeJSON(w, toJSON(st))
 	})
