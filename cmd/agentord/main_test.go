@@ -396,3 +396,38 @@ func TestCreateAPIAgentTask(t *testing.T) {
 		t.Fatalf("diff 应包含 output.txt，实际 %+v", diff.Files)
 	}
 }
+
+// TestAgentEnv 验证 -agentenv 环境变量注入到已注册 agent
+// （真实 agent 直连自定义端点的配置链路）。
+func TestAgentEnv(t *testing.T) {
+	base := t.TempDir()
+	agents, err := buildAgents(base, nil, []string{
+		"claude=ANTHROPIC_BASE_URL=http://127.0.0.1:9101",
+		"claude=ANTHROPIC_API_KEY=sk-test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, a := range agents {
+		if a.Name == "claude" {
+			found = true
+			env := strings.Join(a.Env, " ")
+			if !strings.Contains(env, "ANTHROPIC_BASE_URL=http://127.0.0.1:9101") ||
+				!strings.Contains(env, "ANTHROPIC_API_KEY=sk-test") {
+				t.Fatalf("claude env 注入异常: %v", a.Env)
+			}
+		}
+	}
+	if !found {
+		t.Skip("本机 PATH 无 claude，跳过（env 注入逻辑已由 engine 测试覆盖）")
+	}
+	// 未知 agent 报错
+	if _, err := buildAgents(base, nil, []string{"nope=K=V"}); err == nil {
+		t.Error("对未注册 agent 注入 env 应报错")
+	}
+	// 非法格式报错
+	if _, err := buildAgents(base, nil, []string{"claude=BROKEN"}); err == nil {
+		t.Error("非法 -agentenv 格式应报错")
+	}
+}

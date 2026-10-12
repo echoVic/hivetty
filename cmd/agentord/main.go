@@ -40,8 +40,10 @@ func (f *agentFlag) Set(v string) error {
 func main() {
 	var customAgents agentFlag
 	var apiAgentsFlag agentFlag
+	var agentEnvFlag agentFlag
 	flag.Var(&customAgents, "agent", "注册自定义 CLI agent：name=bin[:arg[:arg…]]（可重复）")
-	flag.Var(&apiAgentsFlag, "apiagent", "注册 API agent：name=protocol:model:baseURL（可重复，协议 openai|anthropic；key 从 AGENTOR_API_KEY 或 AGENTOR_<NAME>_API_KEY 读取）")
+	flag.Var(&agentEnvFlag, "agentenv", "给已注册 CLI agent 注入环境变量：name=KEY=VAL（可重复，多个变量写多条；真实 agent 用它们直连自定义端点，如 claude=ANTHROPIC_BASE_URL=http://127.0.0.1:9101）")
+	flag.Var(&apiAgentsFlag, "apiagent", "注册内置 lightweight agent：name=protocol:model:baseURL（可重复，协议 openai|anthropic；key 从 AGENTOR_API_KEY 或 AGENTOR_<NAME>_API_KEY 读取）")
 	flag.Parse()
 
 	orch, err := engine.New(*repo)
@@ -55,7 +57,7 @@ func main() {
 		// -repo 指定主仓库目录：演示环境根目录取其父目录，保证 worktree 相邻
 		base = filepath.Dir(*repo)
 	}
-	agents, err := buildAgents(base, customAgents.specs)
+	agents, err := buildAgents(base, customAgents.specs, agentEnvFlag.specs)
 	if err != nil {
 		log.Fatalf("agentord: %v", err)
 	}
@@ -95,8 +97,9 @@ func main() {
 	}
 }
 
-// buildAgents 合并内置注册表（demo + PATH 探测的真实 agent）与 -agent 自定义项。
-func buildAgents(baseDir string, specs []string) ([]engine.Agent, error) {
+// buildAgents 合并内置注册表（demo + PATH 探测的真实 agent）与 -agent 自定义项，
+// 并应用 -agentenv 注入的环境变量（name=KEY=VAL，按 agent 名匹配）。
+func buildAgents(baseDir string, specs []string, envSpecs []string) ([]engine.Agent, error) {
 	agents := engine.DefaultAgents(baseDir)
 	byName := make(map[string]bool, len(agents))
 	for _, a := range agents {
@@ -112,6 +115,26 @@ func buildAgents(baseDir string, specs []string) ([]engine.Agent, error) {
 		}
 		agents = append(agents, a)
 		byName[a.Name] = true
+	}
+	// 应用 -agentenv：name=KEY=VAL
+	envIdx := make(map[string]int, len(agents)) // name -> agents 下标
+	for i, a := range agents {
+		envIdx[a.Name] = i
+	}
+	for _, s := range envSpecs {
+		name, kv, ok := strings.Cut(s, "=")
+		if !ok || strings.TrimSpace(name) == "" {
+			return nil, fmt.Errorf("agentord: -agentenv %q 无效，格式应为 name=KEY=VAL", s)
+		}
+		key, val, ok := strings.Cut(kv, "=")
+		if !ok || key == "" {
+			return nil, fmt.Errorf("agentord: -agentenv %q 无效，格式应为 name=KEY=VAL", s)
+		}
+		idx, ok := envIdx[name]
+		if !ok {
+			return nil, fmt.Errorf("agentord: -agentenv 指定的 agent %q 未注册", name)
+		}
+		agents[idx].Env = append(agents[idx].Env, key+"="+val)
 	}
 	return agents, nil
 }
@@ -203,10 +226,10 @@ func withReview(tj taskJSON, rv engine.Review) taskJSON {
 	return tj
 }
 
-// agentView 是 CLI/API 两类 agent 的统一对外视图（API key 永不上传）。
+// agentView 是 CLI/内置 lightweight 两类 agent 的统一对外视图（API key 永不上传）。
 type agentView struct {
 	Name      string   `json:"name"`
-	Type      string   `json:"type"` // cli | api
+	Type      string   `json:"type"` // cli | builtin
 	Bin       string   `json:"bin,omitempty"`
 	Args      []string `json:"args,omitempty"`
 	Desc      string   `json:"desc,omitempty"`
@@ -228,7 +251,7 @@ func toAgentView(a engine.Agent) agentView {
 func toAPIAgentView(a engine.APIAgent) agentView {
 	info := a.Info()
 	return agentView{
-		Name: info.Name, Type: "api", Desc: info.Desc,
+		Name: info.Name, Type: "builtin", Desc: info.Desc,
 		Protocol: info.Protocol, BaseURL: info.BaseURL, Model: info.Model,
 		HasKey: info.HasKey, Available: info.Available,
 	}

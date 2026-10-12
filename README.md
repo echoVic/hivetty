@@ -53,16 +53,16 @@
 │  · 任务状态机：pending → running → done/failed   │
 │  · 重启语义：done/failed 后可重新 Start，输出清空 │
 │  · diff 采集（三源合并） / 评审 / 合并回 main      │
-│  · API agent 循环：LLM 决定 → worktree 内执行工具 │
-│      （read/write/list/run_command）→ 结果回喂   │
+│  · 内置 lightweight agent（可选）：进程内 agent 循│
+│      环 —— LLM 决定 → worktree 内执行工具 → 回喂 │
 └──────────────────────────────────────────────────┘
 ```
 
 - **API-first**：引擎以 daemon 形态对外暴露 REST + SSE，GUI/CLI/CI 只是不同的客户端。
 - **评审工作流**：任务完成后在 worktree 上采集 diff（工作区 + 暂存区 + 相对 main 的提交，含未跟踪文件），评审打上 approved/rejected 结论，通过后一键合并回 main（冲突自动回滚，主仓库保持干净）。
 - **BYO agent，两种形态**：
-  - **CLI 型**：对 agent 的唯一要求是"能在 worktree 目录里运行的命令行程序"——内置 `demo-agent.sh` 用于演示，换成 `codex`/`opencode`/`claude` 即用真实 agent。
-  - **API 型**：自定义 base URL + API key（OpenAI-compatible 或 Anthropic Messages），引擎内置 agent 循环执行器直接与 LLM 对话，不依赖本机任何二进制。
+  - **CLI 型（主路径）**：agentor 真实运行 Claude Code / Codex / OpenCode 等 agent CLI（prompt 作为命令末参注入，worktree 内执行），并通过环境变量让它们直连自定义端点（base URL + API key）。
+  - **内置 lightweight agent（可选）**：没有现成 CLI 时，引擎内置的进程内 agent 循环（OpenAI-compatible / Anthropic Messages 双协议 + worktree 内工具集）可直接接任意 LLM API。
 
 ## 快速开始
 
@@ -112,8 +112,8 @@ agentorctl merge <id>          把已评审通过的分支合并回 main
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/healthz` | 存活探针，返回 repo 路径 |
-| GET | `/api/agents` | 已注册 agent 列表（CLI + API 两类，含可用性探测；API key 永不返回） |
-| POST | `/api/tasks` | 创建任务（body: `{"name","prompt","agent","branch?","id?"}`），agent 为 API 型时以进程内 agent 循环运行；自动建 worktree + 登记为 pending |
+| GET | `/api/agents` | 已注册 agent 列表（CLI + 内置 lightweight，含可用性探测；key 永不返回） |
+| POST | `/api/tasks` | 创建任务（body: `{"name","prompt","agent","branch?","id?"}`），agent 为内置 lightweight 型时以进程内 agent 循环运行；自动建 worktree + 登记为 pending |
 | GET | `/api/tasks` | 所有任务（含 review 结论） |
 | GET | `/api/tasks/{id}` | 单个任务 |
 | POST | `/api/tasks/{id}/start` | 启动 / 重跑（done 后重跑会清空输出） |
@@ -141,7 +141,8 @@ data: {"id":"task-1","status":"done","exitCode":0}
 ## 接入真实 agent（一键配置）
 
 agentor 内置 agent 注册表：**demo**（模拟 agent，恒可用）+ 自动探测 PATH 里的
-**claude / codex / opencode**（找到即注册）+ 通过 `-apiagent` 注册的 **API 型 agent**。
+**claude / codex / opencode**（找到即注册）+ 通过 `-apiagent` 注册的
+**内置 lightweight agent**（可选，不依赖本机 CLI）。
 `agentorctl agents` 可查看全部 agent 及其可用性。
 引擎只要求 agent 是"能在 worktree 目录里运行的命令行程序"，prompt 会作为命令的
 最后一个参数注入。
@@ -170,33 +171,56 @@ go run ./cmd/agentorctl create "我的任务" -agent myagent -p "帮我干这个
 
 `-agent` 可重复指定多个；格式为 `name=bin[:arg[:arg…]]`。
 
-### 方式三：API 型 agent（自定义 base URL + API key）
+### 方式三：真实 agent + 自定义 base URL / API key（推荐用于已有 agent 的场景）
 
-很多 agent/模型服务以「base URL + key」的方式提供（DeepSeek、Kimi、OpenRouter、
-自建网关都是 OpenAI-compatible；Claude 官方是 Anthropic Messages）。API 型 agent
-**不需要本机安装任何二进制**：引擎内置 agent 循环执行器，LLM 决定下一步 →
-在 worktree 里执行工具（读/写文件、列目录、跑命令）→ 结果回喂 → 直到完成。
+很多真实 coding agent 原生支持"自定义端点 + API key"直连，不需要 OAuth 登录：
+Claude Code 认 `ANTHROPIC_BASE_URL` + `ANTHROPIC_API_KEY`（可指向兼容网关/代理），
+OpenCode / Codex 也有各自的 provider 配置。agentor 用 `-agentenv` 把这些环境变量
+注入到真实 agent 子进程——**编排的是真实 agent，不是自研循环**：
 
 ```sh
-# 注册 API agent：name=protocol:model:baseURL（协议 openai | anthropic）
-export AGENTOR_API_KEY=sk-xxx                # 或按 agent 单独设置 AGENTOR_DEEPSEEK_API_KEY
+# 方式 A：按 agent 注入（多个变量写多条 -agentenv）
 go run ./cmd/agentord -demo=false -repo /path/to/repo \
-  -apiagent deepseek=openai:deepseek-chat:https://api.deepseek.com/v1 \
-  -apiagent claude-api=anthropic:claude-sonnet-4-20250514:https://api.anthropic.com/v1
-go run ./cmd/agentorctl agents                # deepseek / claude-api 已注册（API 型）
-go run ./cmd/agentorctl create "实现支付回调" -agent deepseek -p "实现支付回调接口并补充测试"
-go run ./cmd/agentorctl start <id>            # 引擎直接与 LLM API 对话完成 agent 循环
-go run ./cmd/agentorctl tail <id>             # 实时看到：思考 → 工具调用 → 结果
+  -agentenv claude=ANTHROPIC_BASE_URL=https://your-gateway.example.com \
+  -agentenv claude=ANTHROPIC_API_KEY=sk-xxx \
+  -agentenv codex=OPENAI_BASE_URL=https://your-gateway.example.com/v1 \
+  -agentenv codex=OPENAI_API_KEY=sk-xxx
+go run ./cmd/agentorctl create "实现支付回调" -agent claude -p "实现支付回调接口并补充测试"
+go run ./cmd/agentorctl start <id> && tail <id>
 ```
 
-API agent 与 CLI agent 的任务形态一致：建独立 worktree → 启动 → diff → 评审 → 合并，
-完整复用同一套编排与评审工作流。
+```sh
+# 方式 B：直接 export（daemon 子进程自动继承），适合单端点场景
+export ANTHROPIC_BASE_URL=https://your-gateway.example.com
+export ANTHROPIC_API_KEY=sk-xxx
+go run ./cmd/agentord -demo=false -repo /path/to/repo
+go run ./cmd/agentorctl create "实现支付回调" -agent claude -p "…"
+```
+
+claude 自动写文件需追加权限参数（非交互直连场景），例如
+`-agent claude:/path/to/claude:-p:--permission-mode:acceptEdits`。
+
+### 方式四（可选）：内置 lightweight agent（不依赖本机 CLI）
+
+没有现成 agent CLI、但有一个 OpenAI-compatible / Anthropic Messages API 时，
+可用引擎内置的进程内 agent 循环（工具：读/写文件、列目录、跑命令，限定 worktree）：
+
+```sh
+export AGENTOR_API_KEY=sk-xxx                # 或按 agent 单独设置 AGENTOR_DEEPSEEK_API_KEY
+go run ./cmd/agentord -demo=false -repo /path/to/repo \
+  -apiagent deepseek=openai:deepseek-chat:https://api.deepseek.com/v1
+go run ./cmd/agentorctl agents                # deepseek 已注册（内置 lightweight 型）
+go run ./cmd/agentorctl create "实现支付回调" -agent deepseek -p "…"
+go run ./cmd/agentorctl start <id>            # 引擎直接与 LLM API 对话完成 agent 循环
+```
+
+它复用同一套 worktree / 状态机 / diff / 评审 / 合并，与 CLI 型任务形态一致。
 
 ### API
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/agents` | 列出已注册 agent（CLI + API，含可用性；API key 永不返回） |
+| GET | `/api/agents` | 列出已注册 agent（CLI + 内置 lightweight，含可用性；key 永不返回） |
 | POST | `/api/tasks` | 创建任务（body: `{"name","prompt","agent","branch?","id?"}`）→ 建 worktree + 登记为 pending |
 
 <!-- 原有替换 demo-agent 的说明保留如下，作为兜底手写路径 -->
@@ -226,7 +250,7 @@ agentor/
 │   └── agentorctl/         daemon 的 CLI 客户端（list/status/tail/start/stop/diff/review/merge）
 ├── engine/                 核心引擎（纯 Go，零 UI 依赖）
 │   ├── engine.go           git 仓库初始化 / worktree 编排 / 任务模型
-│   ├── apiagent.go         API 型 agent：agent 循环执行器（OpenAI-compatible + Anthropic）
+│   ├── apiagent.go         内置 lightweight agent（可选）：进程内 agent 循环执行器
 │   │                         + 工具集（read/write/list/run_command，限定 worktree）
 │   ├── runner.go           Runner：进程/进程内任务管理、输出环形缓冲、订阅流、状态机、评审记录
 │   ├── ringbuf.go          线程安全环形缓冲（保留最近 64KB 输出）
@@ -246,7 +270,8 @@ agentor/
 - [x] GUI 改连 daemon：SSE 实时输出渲染、diff 视图、评审条（通过/打回/合并）
 - [x] diff 内容逐文件预览：左文件列表点选 + 右侧逐行着色（hunk 青 / 新增绿 / 删除玫红）
 - [x] 真实 agent 接入：内置注册表（demo + 自动探测 claude/codex/opencode）+ `-agent` 自定义 + `POST /api/tasks` 一键建任务
-- [x] API 型 agent：`-apiagent name=protocol:model:baseURL` + 环境变量 key，内置 agent 循环执行器（工具调用、worktree 内执行、回喂），OpenAI-compatible 与 Anthropic Messages 双协议
+- [x] 真实 agent + 自定义 base URL/API key：`-agentenv name=KEY=VAL` 注入子进程（Claude Code 直连 ANTHROPIC_BASE_URL 等，无 OAuth 无头直连验证通过）
+- [x] 内置 lightweight agent（可选）：`-apiagent name=protocol:model:baseURL` + 环境变量 key，进程内 agent 循环（工具调用、worktree 内执行、回喂），OpenAI-compatible 与 Anthropic Messages 双协议
 - [ ] 成本跟踪 / 预算、checkpoint 恢复
 - [ ] MyGo 桌面 GUI 打磨（菜单、托盘、快捷键、GUI 内建任务）
 - [ ] Web 控制台（UI 设计稿已出）

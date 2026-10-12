@@ -139,3 +139,28 @@ func TestRunnerStop(t *testing.T) {
 		t.Error("被 Stop 的任务退出码不应为 0")
 	}
 }
+
+// TestRunnerEnvInjection 验证 Task.Env 会注入到 agent 子进程环境
+// （真实 agent 直连自定义端点：base URL + API key 走的就是这条链路）。
+func TestRunnerEnvInjection(t *testing.T) {
+	r := NewRunner()
+	dir := t.TempDir()
+	tk := Task{
+		ID: "env-1", Name: "环境变量任务", Dir: dir,
+		Command: []string{"bash", "-c", "echo \"base=$AGENTOR_TEST_BASE\"; echo \"key=$AGENTOR_TEST_KEY\""},
+		Env:     []string{"AGENTOR_TEST_BASE=http://127.0.0.1:9999/v1", "AGENTOR_TEST_KEY=sk-test"},
+	}
+	if err := r.Add(tk); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Start(tk.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitStatus(t, r, tk.ID, StatusDone, 10*time.Second)
+	out := string(r.Output(tk.ID))
+	for _, want := range []string{"base=http://127.0.0.1:9999/v1", "key=sk-test"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("子进程环境缺少 %q，实际输出:\n%s", want, out)
+		}
+	}
+}

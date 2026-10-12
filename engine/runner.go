@@ -152,8 +152,10 @@ func (r *Runner) Start(id string) error {
 
 	cmd := exec.CommandContext(ctx, st.Command[0], st.Command[1:]...)
 	cmd.Dir = st.Dir
-	// 非交互运行：禁用 git pager，避免命令在管道里挂起
-	cmd.Env = append(os.Environ(), "GIT_PAGER=cat")
+	// 非交互运行：禁用 git pager，避免命令在管道里挂起；
+	// st.Env 先于环境继承，真实 agent 用它直连自定义端点（base URL + API key）。
+	cmd.Env = append(os.Environ(), st.Env...)
+	cmd.Env = append(cmd.Env, "GIT_PAGER=cat")
 	st.cmd = cmd
 	cmd.Stdout = w
 	cmd.Stderr = w

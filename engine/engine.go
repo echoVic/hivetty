@@ -20,8 +20,12 @@ type Task struct {
 	Branch  string   // worktree 对应的分支，如 feat/task-1
 	Dir     string   // worktree 的绝对路径
 	Command []string // 启动 agent 的命令（首个元素为可执行文件）
+	// Env 是本任务 agent 进程的附加环境变量（"K=V"），叠加在 daemon 进程环境之上。
+	// 真实 agent 用它们直连自定义端点：ANTHROPIC_BASE_URL+ANTHROPIC_API_KEY（claude）、
+	// OPENAI_BASE_URL+OPENAI_API_KEY（codex/opencode 等）。
+	Env []string `json:"env,omitempty"`
 	// RunFunc 非空时，Runner.Start 在进程内执行该函数代替外部命令
-	// （API agent 用它：引擎直接与 LLM API 对话并执行工具循环）。
+	// （内置 lightweight agent 用：引擎直接与 LLM API 对话并执行工具循环）。
 	// 注意：函数不可序列化，绝不对外暴露。
 	RunFunc func(ctx context.Context, out io.Writer) error `json:"-"`
 }
@@ -221,5 +225,7 @@ func (o *Orchestrator) SetupTask(id, name, branch string, ag Agent, prompt strin
 	if err != nil {
 		return Task{}, err
 	}
-	return tasks[0], nil
+	tk := tasks[0]
+	tk.Env = ag.Env // 真实 agent 的端点/密钥等附加环境变量注入子进程
+	return tk, nil
 }
