@@ -37,6 +37,11 @@ func main() {
 	switch args[0] {
 	case "list":
 		cmdList(base)
+	case "agents":
+		cmdAgents(base)
+	case "create":
+		need(args, 2)
+		cmdCreate(base, args[1:])
 	case "status":
 		need(args, 2)
 		cmdStatus(base, args[1])
@@ -77,6 +82,8 @@ func need(args []string, n int) {
 
 func usage() {
 	fmt.Fprint(os.Stderr, `用法:
+  agentorctl agents               列出已注册 agent（含可用性）
+  agentorctl create <名称> -agent <agent> -p "<prompt>" [-branch <分支>]   创建任务
   agentorctl list                列出所有任务
   agentorctl status <id>         查看单个任务
   agentorctl tail <id>           跟踪任务实时输出（Ctrl+C 退出）
@@ -117,6 +124,86 @@ func reviewMark(r struct {
 	default:
 		return "— 未评审"
 	}
+}
+
+// cmdAgents 列出 daemon 注册的 agent。
+func cmdAgents(base string) {
+	var agents []struct {
+		Name      string   `json:"name"`
+		Bin       string   `json:"bin"`
+		Args      []string `json:"args"`
+		Desc      string   `json:"desc"`
+		Available bool     `json:"available"`
+	}
+	getJSON(base+"/api/agents", &agents)
+	if len(agents) == 0 {
+		fmt.Println("（无注册 agent）")
+		return
+	}
+	fmt.Printf("%-10s %-6s %s\n", "名称", "可用", "说明")
+	for _, a := range agents {
+		avail := "✗"
+		if a.Available {
+			avail = "✔"
+		}
+		line := fmt.Sprintf("%-10s %-6s %s（%s", a.Name, avail, a.Desc, a.Bin)
+		if len(a.Args) > 0 {
+			line += " " + strings.Join(a.Args, " ")
+		}
+		line += "）"
+		fmt.Println(line)
+	}
+}
+
+// cmdCreate 通过 daemon 创建任务（真实 agent 接入入口）。
+// 用法：agentorctl create <名称> -agent <agent> -p "<prompt>" [-branch <分支>]
+func cmdCreate(base string, args []string) {
+	if len(args) < 1 {
+		fmt.Fprintln(os.Stderr, "agentorctl: create 需要任务名称")
+		os.Exit(2)
+	}
+	name := args[0]
+	var agent, prompt, branch string
+	rest := args[1:]
+	for i := 0; i < len(rest); i++ {
+		switch rest[i] {
+		case "-agent":
+			if i+1 < len(rest) {
+				agent = rest[i+1]
+				i++
+			}
+		case "-p":
+			if i+1 < len(rest) {
+				prompt = rest[i+1]
+				i++
+			}
+		case "-branch":
+			if i+1 < len(rest) {
+				branch = rest[i+1]
+				i++
+			}
+		}
+	}
+	if agent == "" || prompt == "" {
+		fmt.Fprintln(os.Stderr, "agentorctl: create 需要 -agent <agent> 与 -p \"<prompt>\"")
+		os.Exit(2)
+	}
+	body, _ := json.Marshal(map[string]string{
+		"name": name, "prompt": prompt, "agent": agent, "branch": branch,
+	})
+	resp, err := http.Post(base+"/api/tasks", "application/json", bytes.NewReader(body))
+	if err != nil {
+		fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		fatal(fmt.Errorf("创建失败 HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b))))
+	}
+	var t taskJSON
+	_ = json.NewDecoder(resp.Body).Decode(&t)
+	fmt.Printf("✔ 已创建 %s（%s，agent=%s，状态 %s）\n", t.ID, t.Name, agent, t.Status)
+	fmt.Printf("  下一步：agentorctl start %s\n", t.ID)
 }
 
 func cmdList(base string) {
@@ -247,8 +334,17 @@ func cmdMerge(base, id string) {
 }
 
 func cmdPost(base, id, action string) {
+	resp, err := http.Post(base+"/api/tasks/"+id+action, "application/json", nil)
+	if err != nil {
+		fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		fatal(fmt.Errorf("%s %s 失败 HTTP %d: %s", action[1:], id, resp.StatusCode, strings.TrimSpace(string(b))))
+	}
 	var t taskJSON
-	getJSON(base+"/api/tasks/"+id+action, &t)
+	_ = json.NewDecoder(resp.Body).Decode(&t)
 	fmt.Printf("%s %s -> %s\n", action[1:], id, t.Status)
 }
 

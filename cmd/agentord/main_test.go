@@ -2,10 +2,12 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -32,7 +34,15 @@ func newTestServer(t *testing.T) (*httptest.Server, *engine.Runner) {
 	if err := runner.Start("slow"); err != nil {
 		t.Fatal(err)
 	}
-	ts := httptest.NewServer(newMux(orch, runner))
+	// 内置注册表 + 一个 fake agent（模拟真实 CLI coding agent）
+	base := t.TempDir()
+	fake := filepath.Join(base, "fake-agent.sh")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\necho working on \"$1\"\necho done >> done.txt\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	agents := append(engine.DefaultAgents(base),
+		engine.Agent{Name: "fake", Bin: "bash", Args: []string{fake}, Desc: "测试用假 agent"})
+	ts := httptest.NewServer(newMux(orch, runner, agents))
 	t.Cleanup(ts.Close)
 	return ts, runner
 }
@@ -103,6 +113,122 @@ func TestStartAndStop(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("stop 期望 200，实际 %d", resp.StatusCode)
+	}
+}
+
+func TestAgents(t *testing.T) {
+	ts, _ := newTestServer(t)
+	resp, err := http.Get(ts.URL + "/api/agents")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("期望 200，实际 %d", resp.StatusCode)
+	}
+	var agents []engine.AgentInfo
+	if err := json.NewDecoder(resp.Body).Decode(&agents); err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]engine.AgentInfo{}
+	for _, a := range agents {
+		byName[a.Name] = a
+	}
+	if _, ok := byName["demo"]; !ok {
+		t.Fatalf("应包含 demo agent，got %v", byName)
+	}
+	fake, ok := byName["fake"]
+	if !ok {
+		t.Fatalf("应包含 fake agent，got %v", byName)
+	}
+	if !fake.Available {
+		t.Error("fake agent 应标记可用")
+	}
+	if fake.Desc == "" {
+		t.Error("fake agent 应有描述")
+	}
+}
+
+func TestCreateTask(t *testing.T) {
+	ts, runner := newTestServer(t)
+
+	// 创建任务：fake agent + prompt
+	body := `{"name":"新增支付回调","prompt":"实现支付回调接口","agent":"fake"}`
+	resp, err := http.Post(ts.URL+"/api/tasks", "application/json", bytes.NewReader([]byte(body)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b := new(bytes.Buffer)
+		b.ReadFrom(resp.Body)
+		t.Fatalf("创建期望 200，实际 %d: %s", resp.StatusCode, b.String())
+	}
+	var tk taskJSON
+	if err := json.NewDecoder(resp.Body).Decode(&tk); err != nil {
+		t.Fatal(err)
+	}
+	if tk.ID == "" || tk.Name != "新增支付回调" || tk.Status != engine.StatusPending {
+		t.Fatalf("创建结果异常: %+v", tk)
+	}
+	if !strings.HasPrefix(tk.Branch, "feat/") {
+		t.Fatalf("缺省分支应为 feat/*，实际 %q", tk.Branch)
+	}
+
+	// 启动 → 应执行 fake agent 并在 worktree 留下 done.txt
+	resp2, err := http.Post(ts.URL+"/api/tasks/"+tk.ID+"/start", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("start 期望 200，实际 %d", resp2.StatusCode)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	var st taskJSON
+	for time.Now().Before(deadline) {
+		resp3, _ := http.Get(ts.URL + "/api/tasks/" + tk.ID)
+		_ = json.NewDecoder(resp3.Body).Decode(&st)
+		resp3.Body.Close()
+		if st.Status == engine.StatusDone {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if st.Status != engine.StatusDone {
+		t.Fatalf("fake agent 任务应 done，实际 %s", st.Status)
+	}
+	// worktree 绝对路径来自 Runner 内部状态（taskJSON.Dir 只含 basename）
+	inner, _ := runner.State(tk.ID)
+	if _, err := os.Stat(filepath.Join(inner.Dir, "done.txt")); err != nil {
+		t.Fatalf("fake agent 应在 worktree 写 done.txt: %v", err)
+	}
+
+	// 非法输入：缺 name / 缺 prompt / 未知 agent → 400
+	for _, bad := range []string{
+		`{"prompt":"x","agent":"fake"}`,
+		`{"name":"x","agent":"fake"}`,
+		`{"name":"x","prompt":"x","agent":"nope"}`,
+	} {
+		resp4, err := http.Post(ts.URL+"/api/tasks", "application/json", strings.NewReader(bad))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp4.Body.Close()
+		if resp4.StatusCode != http.StatusBadRequest {
+			t.Errorf("非法 body %s 期望 400，实际 %d", bad, resp4.StatusCode)
+		}
+	}
+
+	// 重复 ID → 409（Runner.Add 拒绝）
+	dup := `{"id":"` + tk.ID + `","name":"重复","prompt":"x","agent":"fake"}`
+	resp5, err := http.Post(ts.URL+"/api/tasks", "application/json", strings.NewReader(dup))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp5.Body.Close()
+	if resp5.StatusCode != http.StatusConflict {
+		t.Errorf("重复 ID 期望 409，实际 %d", resp5.StatusCode)
 	}
 }
 

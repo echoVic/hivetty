@@ -118,9 +118,12 @@ func TestRunnerSubscribe(t *testing.T) {
 }
 
 func TestRunnerStop(t *testing.T) {
-	// 用长时间运行的命令验证 Stop 能终止
+	// 用长时间运行的命令验证 Stop 能终止。
+	// 注意：不经过 shell（如 bash -c "… sleep …"），因为 macOS 自带的
+	// bash 3.2 在等待前台子进程时对 SIGTERM 的转发语义与 Linux 不同，
+	// 直接测进程本身（sleep）才能稳定验证引擎的终止行为。
 	r := NewRunner()
-	tk := Task{ID: "slow", Name: "慢任务", Dir: os.TempDir(), Command: []string{"bash", "-c", "echo start; sleep 30"}}
+	tk := Task{ID: "slow", Name: "慢任务", Dir: os.TempDir(), Command: []string{"sleep", "30"}}
 	if err := r.Add(tk); err != nil {
 		t.Fatal(err)
 	}

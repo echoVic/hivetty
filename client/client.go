@@ -32,6 +32,15 @@ type Review struct {
 	Note    string `json:"note"`
 }
 
+// Agent 是 daemon 注册的 agent 适配器（真实 CLI coding agent 的配置视图）。
+type Agent struct {
+	Name      string   `json:"name"`
+	Bin       string   `json:"bin"`
+	Args      []string `json:"args"`
+	Desc      string   `json:"desc"`
+	Available bool     `json:"available"`
+}
+
 // DiffFile 是一个改动的文件及其完整 diff 内容（供 GUI 逐文件预览）。
 type DiffFile struct {
 	Path    string `json:"path"`
@@ -80,6 +89,25 @@ func (c *Client) List() ([]Task, error) {
 	var tasks []Task
 	err := c.getJSON("/api/tasks", &tasks)
 	return tasks, err
+}
+
+// Agents 返回 daemon 已注册的 agent 列表（含可用性探测）。
+func (c *Client) Agents() ([]Agent, error) {
+	var agents []Agent
+	err := c.getJSON("/api/agents", &agents)
+	return agents, err
+}
+
+// CreateTask 通过 daemon 创建任务（真实 agent 接入入口）：
+// 自动创建独立 worktree 并登记任务（pending），随后由 Start 启动。
+// branch 为空时 daemon 自动生成 feat/<id>。
+func (c *Client) CreateTask(name, prompt, agent, branch string) (Task, error) {
+	body := map[string]string{
+		"name": name, "prompt": prompt, "agent": agent, "branch": branch,
+	}
+	var t Task
+	err := c.postJSON("/api/tasks", body, &t)
+	return t, err
 }
 
 // State 返回单个任务。

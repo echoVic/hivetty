@@ -27,7 +27,18 @@ var (
 	demo = flag.Bool("demo", true, "启动时自动初始化演示仓库并并行启动两个 demo-agent")
 )
 
+// agentFlag 收集可重复的 -agent 参数（自定义 agent 注册）。
+type agentFlag struct{ specs []string }
+
+func (f *agentFlag) String() string { return strings.Join(f.specs, ",") }
+func (f *agentFlag) Set(v string) error {
+	f.specs = append(f.specs, v)
+	return nil
+}
+
 func main() {
+	var customAgents agentFlag
+	flag.Var(&customAgents, "agent", "注册自定义 agent：name=bin[:arg[:arg…]]（可重复）")
 	flag.Parse()
 
 	orch, err := engine.New(*repo)
@@ -36,12 +47,18 @@ func main() {
 	}
 	runner := engine.NewRunner()
 
+	base := engine.DemoBaseDir()
+	if *repo != "" {
+		// -repo 指定主仓库目录：演示环境根目录取其父目录，保证 worktree 相邻
+		base = filepath.Dir(*repo)
+	}
+	agents, err := buildAgents(base, customAgents.specs)
+	if err != nil {
+		log.Fatalf("agentord: %v", err)
+	}
+	log.Printf("agentord: 已注册 agents: %s", agentNames(agents))
+
 	if *demo {
-		base := engine.DemoBaseDir()
-		if *repo != "" {
-			// -repo 指定主仓库目录：演示环境根目录取其父目录，保证 worktree 相邻
-			base = filepath.Dir(*repo)
-		}
 		tasks, err := engine.SetupDemoTasksIn(base)
 		if err != nil {
 			log.Fatalf("agentord: 初始化演示任务: %v", err)
@@ -63,12 +80,41 @@ func main() {
 	log.Printf("agentord: 监听 %s", addr)
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           newMux(orch, runner),
+		Handler:           newMux(orch, runner, agents),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
 	}
+}
+
+// buildAgents 合并内置注册表（demo + PATH 探测的真实 agent）与 -agent 自定义项。
+func buildAgents(baseDir string, specs []string) ([]engine.Agent, error) {
+	agents := engine.DefaultAgents(baseDir)
+	byName := make(map[string]bool, len(agents))
+	for _, a := range agents {
+		byName[a.Name] = true
+	}
+	for _, s := range specs {
+		a, err := engine.ParseAgentSpec(s)
+		if err != nil {
+			return nil, err
+		}
+		if byName[a.Name] {
+			return nil, fmt.Errorf("agentord: agent %q 已注册，不能覆盖", a.Name)
+		}
+		agents = append(agents, a)
+		byName[a.Name] = true
+	}
+	return agents, nil
+}
+
+func agentNames(agents []engine.Agent) string {
+	names := make([]string, 0, len(agents))
+	for _, a := range agents {
+		names = append(names, a.Name)
+	}
+	return strings.Join(names, ", ")
 }
 
 // ---------- HTTP 层 ----------
@@ -100,12 +146,72 @@ func withReview(tj taskJSON, rv engine.Review) taskJSON {
 	return tj
 }
 
-func newMux(orch *engine.Orchestrator, runner *engine.Runner) http.Handler {
+func newMux(orch *engine.Orchestrator, runner *engine.Runner, agents []engine.Agent) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w, `{"ok":true,"repo":%q}`, orch.RepoDir())
+	})
+
+	// ── agent 注册表 ──
+	// GET /api/agents 列出已注册 agent（含可用性探测，供 UI/CLI 选择）
+	agentByName := make(map[string]engine.Agent, len(agents))
+	for _, a := range agents {
+		agentByName[a.Name] = a
+	}
+	mux.HandleFunc("GET /api/agents", func(w http.ResponseWriter, r *http.Request) {
+		out := make([]engine.AgentInfo, 0, len(agents))
+		for _, a := range agents {
+			out = append(out, a.Info())
+		}
+		writeJSON(w, out)
+	})
+
+	// ── 任务创建（真实 agent 接入入口）──
+	// POST /api/tasks  body: {"name":"…","prompt":"…","agent":"demo|claude|…","branch":"可选","id":"可选"}
+	// 创建独立 worktree + 登记任务（pending），随后由 POST /api/tasks/{id}/start 启动。
+	mux.HandleFunc("POST /api/tasks", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ID     string `json:"id"`
+			Name   string `json:"name"`
+			Branch string `json:"branch"`
+			Agent  string `json:"agent"`
+			Prompt string `json:"prompt"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("body 必须为 JSON: %w", err))
+			return
+		}
+		if body.Name == "" {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("name 不能为空"))
+			return
+		}
+		if body.Prompt == "" {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("prompt 不能为空"))
+			return
+		}
+		ag, ok := agentByName[body.Agent]
+		if !ok {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("未知 agent %q（可用: %s）", body.Agent, agentNames(agents)))
+			return
+		}
+		id := body.ID
+		if id == "" {
+			id = engine.NewTaskID("task")
+		}
+		tk, err := orch.SetupTask(id, body.Name, body.Branch, ag, body.Prompt)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		if err := runner.Add(tk); err != nil {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
+		log.Printf("agentord: 已创建任务 %s（agent=%s，branch=%s）", tk.ID, ag.Name, tk.Branch)
+		st, _ := runner.State(tk.ID)
+		writeJSON(w, toJSON(st))
 	})
 
 	mux.HandleFunc("GET /api/tasks", func(w http.ResponseWriter, r *http.Request) {

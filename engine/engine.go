@@ -171,3 +171,24 @@ type TaskSpec struct {
 	Branch  string
 	Command []string
 }
+
+// SetupTask 为单个任务创建 worktree 并组装命令（真实 agent 接入入口）：
+//   - 仓库未初始化时自动初始化（幂等）；已有 .git 的自定义仓库直接复用
+//   - branch 为空时自动生成 feat/<id>
+//   - prompt 由 Agent 构建为命令最后一个参数
+//
+// 返回可直接 Add/Start 到 Runner 的任务。
+func (o *Orchestrator) SetupTask(id, name, branch string, ag Agent, prompt string) (Task, error) {
+	if id == "" {
+		return Task{}, fmt.Errorf("engine: 任务 ID 不能为空")
+	}
+	if branch == "" {
+		branch = "feat/" + id
+	}
+	specs := []TaskSpec{{ID: id, Name: name, Branch: branch, Command: ag.Command(prompt)}}
+	tasks, err := o.CreateWorktrees(specs)
+	if err != nil {
+		return Task{}, err
+	}
+	return tasks[0], nil
+}

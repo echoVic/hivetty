@@ -90,6 +90,8 @@ daemon 默认绑定 `127.0.0.1:18080`，`--demo` 会自动完成：
 ### agentorctl 子命令
 
 ```
+agentorctl agents               列出已注册 agent（含可用性）
+agentorctl create <名称> -agent <agent> -p "<prompt>" [-branch <分支>]   创建任务
 agentorctl list                列出所有任务（表格，含评审结论）
 agentorctl status <id>         查看单个任务详情（含评审）
 agentorctl tail <id>           跟踪实时输出（Ctrl+C 退出）
@@ -106,6 +108,8 @@ agentorctl merge <id>          把已评审通过的分支合并回 main
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/healthz` | 存活探针，返回 repo 路径 |
+| GET | `/api/agents` | 已注册 agent 列表（含可用性探测） |
+| POST | `/api/tasks` | 创建任务（body: `{"name","prompt","agent","branch?","id?"}`），自动建 worktree + 登记为 pending |
 | GET | `/api/tasks` | 所有任务（含 review 结论） |
 | GET | `/api/tasks/{id}` | 单个任务 |
 | POST | `/api/tasks/{id}/start` | 启动 / 重跑（done 后重跑会清空输出） |
@@ -130,9 +134,46 @@ event: exit
 data: {"id":"task-1","status":"done","exitCode":0}
 ```
 
-## 换成真实 agent
+## 接入真实 agent（一键配置）
 
-编辑任务定义（GUI 在 `main.go`，daemon 在 `cmd/agentord/main.go` 的 demo specs），把 `Command` 换成真实 agent CLI：
+agentor 内置 agent 注册表：**demo**（模拟 agent，恒可用）+ 自动探测 PATH 里的
+**claude / codex / opencode**（找到即注册，`agentorctl agents` 可查看可用性）。
+引擎只要求 agent 是"能在 worktree 目录里运行的命令行程序"，prompt 会作为命令的
+最后一个参数注入。
+
+### 方式一：直接用已注册的 agent 创建任务
+
+```sh
+go run ./cmd/agentord -demo=false -repo /path/to/repo    # 起 daemon（非 demo，用你的仓库）
+go run ./cmd/agentorctl agents                            # 看注册了哪些 agent
+go run ./cmd/agentorctl create "新增支付回调" -agent claude -p "实现支付回调接口并补充测试"
+go run ./cmd/agentorctl start <id>                        # 启动
+go run ./cmd/agentorctl tail <id>                         # 实时跟踪
+go run ./cmd/agentorctl diff <id> && review/merge         # 评审闭环
+```
+
+claude 默认以 `-p`（非交互）运行，自动写文件需按你的安全策略追加权限参数，
+例如 `-agent claude:/path/to/claude:-p:--permission-mode:acceptEdits`。
+
+### 方式二：注册自定义 agent（任意 CLI）
+
+```sh
+go run ./cmd/agentord -demo=false -repo /path/to/repo \
+  -agent myagent=/opt/bin/my-agent:-p:--verbose
+go run ./cmd/agentorctl create "我的任务" -agent myagent -p "帮我干这个"
+```
+
+`-agent` 可重复指定多个；格式为 `name=bin[:arg[:arg…]]`。
+
+### API
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/agents` | 列出已注册 agent（含可用性探测） |
+| POST | `/api/tasks` | 创建任务（body: `{"name","prompt","agent","branch?","id?"}`）→ 建 worktree + 登记为 pending |
+
+<!-- 原有替换 demo-agent 的说明保留如下，作为兜底手写路径 -->
+替换 demo-agent 的旧方式（手写 TaskSpec）：
 
 ```go
 specs := []engine.TaskSpec{
@@ -175,9 +216,10 @@ agentor/
 - [x] diff 评审工作流：三源 diff 采集 / approve / reject / 合并回 main（冲突回滚）
 - [x] GUI 改连 daemon：SSE 实时输出渲染、diff 视图、评审条（通过/打回/合并）
 - [x] diff 内容逐文件预览：左文件列表点选 + 右侧逐行着色（hunk 青 / 新增绿 / 删除玫红）
+- [x] 真实 agent 接入：内置注册表（demo + 自动探测 claude/codex/opencode）+ `-agent` 自定义 + `POST /api/tasks` 一键建任务
 - [ ] 成本跟踪 / 预算、checkpoint 恢复
-- [ ] MyGo 桌面 GUI 打磨（菜单、托盘、快捷键）
-- [ ] 替换 demo-agent 为真实 agent 的一键配置
+- [ ] MyGo 桌面 GUI 打磨（菜单、托盘、快捷键、GUI 内建任务）
+- [ ] Web 控制台（UI 设计稿已出）
 
 ## License
 

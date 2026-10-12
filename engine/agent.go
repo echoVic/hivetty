@@ -1,0 +1,126 @@
+package engine
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// Agent 描述一个可用的 CLI coding agent（BYO agent 适配器）。
+//
+// agentor 对 agent 的唯一要求是"能在 worktree 目录里运行的命令行程序"：
+// 引擎把 prompt 作为命令的最后一个参数注入，agent 在任务自己的 worktree
+// 里以该 prompt 开始工作。内置注册表默认提供 demo（模拟 agent），并自动
+// 探测 PATH 里的真实 CLI agent（claude / codex / opencode）。
+type Agent struct {
+	Name string   // 注册标识，如 "demo"、"claude"
+	Bin  string   // 可执行文件名（走 PATH）或绝对路径
+	Args []string // prompt 之前的固定参数（如 claude: -p）
+	Env  []string // 附加环境变量 "K=V"（可选）
+	Desc string   // 一句话说明（供 UI/CLI 展示）
+}
+
+// Command 返回启动命令：bin + 固定参数 + prompt（prompt 恒为最后一个参数）。
+func (a *Agent) Command(prompt string) []string {
+	cmd := make([]string, 0, 1+len(a.Args)+1)
+	cmd = append(cmd, a.Bin)
+	cmd = append(cmd, a.Args...)
+	cmd = append(cmd, prompt)
+	return cmd
+}
+
+// Available 探测 agent 是否真的可执行（bin 在 PATH 中，或绝对路径存在）。
+func (a *Agent) Available() bool {
+	if strings.ContainsRune(a.Bin, '/') {
+		_, err := os.Stat(a.Bin)
+		return err == nil
+	}
+	_, err := exec.LookPath(a.Bin)
+	return err == nil
+}
+
+// ParseAgentSpec 解析 daemon -agent 参数的自定义 agent 规格：
+//
+//	name=bin[:arg[:arg…]]
+//
+// 例如 "myagent=/opt/bin/agent:-p:--verbose"。bin 与参数中不允许包含
+// ':'（macOS/Linux 路径一般不含），prompt 仍由引擎在运行时追加为最后一个参数。
+func ParseAgentSpec(s string) (Agent, error) {
+	name, rest, ok := strings.Cut(s, "=")
+	name = strings.TrimSpace(name)
+	if !ok || name == "" || rest == "" {
+		return Agent{}, fmt.Errorf("agent 规格 %q 无效，格式应为 name=bin[:arg…]", s)
+	}
+	parts := strings.Split(rest, ":")
+	ag := Agent{Name: name, Bin: parts[0]}
+	if len(parts) > 1 {
+		ag.Args = parts[1:]
+	}
+	return ag, nil
+}
+
+// AgentInfo 是 Agent 的对外只读视图（API/UI 使用，纯数据）。
+type AgentInfo struct {
+	Name      string   `json:"name"`
+	Bin       string   `json:"bin"`
+	Args      []string `json:"args"`
+	Desc      string   `json:"desc"`
+	Available bool     `json:"available"`
+}
+
+// Info 返回对外视图。
+func (a *Agent) Info() AgentInfo {
+	return AgentInfo{Name: a.Name, Bin: a.Bin, Args: a.Args, Desc: a.Desc, Available: a.Available()}
+}
+
+// DefaultAgents 返回内置 agent 注册表：
+//   - demo：恒有，即内置的模拟 coding agent 脚本（用于演示，不依赖外部 CLI）
+//   - claude / codex / opencode：按 PATH 自动探测，找到才注册
+//
+// baseDir 是演示环境根目录（demo-agent 脚本写入位置）。
+func DefaultAgents(baseDir string) []Agent {
+	agents := []Agent{
+		{Name: "demo", Bin: "bash", Args: []string{filepath.Join(baseDir, "demo-agent.sh")},
+			Desc: "内置模拟 agent：演示并行编排，不依赖外部 CLI"},
+	}
+
+	// 真实 CLI coding agent 的常见非交互用法。
+	// prompt 都会作为命令的最后一个参数注入（见 Agent.Command）。
+	known := []Agent{
+		{Name: "claude", Bin: "claude", Args: []string{"-p"},
+			Desc: "Anthropic Claude Code（非交互 -p 模式）；自动写文件需自行加 --permission-mode acceptEdits 或 --dangerously-skip-permissions"},
+		{Name: "codex", Bin: "codex", Args: []string{"exec"},
+			Desc: "OpenAI Codex CLI（exec 模式）"},
+		{Name: "opencode", Bin: "opencode", Args: []string{"run"},
+			Desc: "opencode（run 模式）"},
+	}
+	for _, ag := range known {
+		if ag.Available() {
+			agents = append(agents, ag)
+		}
+	}
+	return agents
+}
+
+// NewTaskID 生成一个稳定的短任务 ID（前缀 + 时间戳十六进制，如 task-1a2b3c4d）。
+func NewTaskID(prefix string) string {
+	if prefix == "" {
+		prefix = "task"
+	}
+	return prefix + "-" + randHex()
+}
+
+func randHex() string {
+	// 用纳秒时间戳的低位生成足够唯一的短 ID（daemon 单进程内够用）。
+	const hexDigit = "0123456789abcdef"
+	n := time.Now().UnixNano()
+	var b [8]byte
+	for i := 0; i < 8; i++ {
+		b[i] = hexDigit[n&0xf]
+		n >>= 4
+	}
+	return string(b[:])
+}
