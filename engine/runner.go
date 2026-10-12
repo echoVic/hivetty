@@ -116,7 +116,7 @@ func (r *Runner) Add(tk Task) error {
 	return nil
 }
 
-// Start 启动任务的 agent 进程（或进程内 RunFunc），异步读取输出并广播给订阅者。
+// Start 启动任务的 agent 进程（真实 CLI agent，含 Task.Env 注入），异步读取输出并广播给订阅者。
 func (r *Runner) Start(id string) error {
 	r.mu.Lock()
 	st, ok := r.states[id]
@@ -136,19 +136,6 @@ func (r *Runner) Start(id string) error {
 	st.output = newRingBuf(64 << 10)
 	// 输出统一走一个线程安全 writer：既进环形缓冲，也广播给订阅者
 	w := &fanoutWriter{st: st}
-
-	// 进程内任务（API agent）：不需要外部二进制，直接 goroutine 执行 RunFunc。
-	if st.RunFunc != nil {
-		runFunc := st.RunFunc
-		r.mu.Unlock()
-		go func() {
-			err := runFunc(ctx, w)
-			r.mu.Lock()
-			r.finalize(st, ctx.Err() != nil, err)
-			r.mu.Unlock()
-		}()
-		return nil
-	}
 
 	cmd := exec.CommandContext(ctx, st.Command[0], st.Command[1:]...)
 	cmd.Dir = st.Dir
