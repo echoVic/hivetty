@@ -41,5 +41,12 @@ func SetupDemoTasksIn(base string) ([]Task, error) {
 		{ID: "task-1", Name: "修复登录 Bug", Branch: "feat/task-1", Command: []string{"bash", script, "修复登录 Bug"}},
 		{ID: "task-2", Name: "新增支付回调", Branch: "feat/task-2", Command: []string{"bash", script, "新增支付回调"}},
 	}
-	return orch.CreateWorktrees(specs)
+	tasks, err := orch.CreateWorktrees(specs)
+	if err != nil {
+		return nil, err
+	}
+	for i := range tasks {
+		tasks[i].Agent = "demo"
+	}
+	return tasks, nil
 }

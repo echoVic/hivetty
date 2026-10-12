@@ -14,9 +14,9 @@ import (
 // 最小状态下能正确渲染任务列表、状态与评审徽标；view 对缺失的终端有守卫。
 func TestView(t *testing.T) {
 	a := &app{
-		cli:   client.New("127.0.0.1:18080"),
+		cli:    client.New("127.0.0.1:18080"),
 		connOK: true,
-		mode:  "term",
+		tab:    0,
 		tasks: []client.Task{
 			{ID: "task-1", Name: "修复登录 Bug", Branch: "feat/task-1", Dir: "wt-task-1", Status: "done", ExitCode: 0,
 				Review: client.Review{Verdict: "approved", Note: "LGTM"}},
@@ -37,9 +37,10 @@ func TestView(t *testing.T) {
 			t.Errorf("任务列表缺少 %s，文本: %q", name, tt.Texts())
 		}
 	}
-	for _, label := range []string{"✔ 已完成", "▶ 运行中"} {
-		if !tt.HasText(label) {
-			t.Errorf("缺少状态标签 %s，文本: %q", label, tt.Texts())
+	// v2.1：侧栏 Tabs 计数（并行度统计唯一位置）
+	for _, tab := range []string{"全部 2", "运行中 1", "待评审 0"} {
+		if !tt.HasText(tab) {
+			t.Errorf("缺少侧栏 Tabs %s，文本: %q", tab, tt.Texts())
 		}
 	}
 	for _, branch := range []string{"feat/task-1", "feat/task-2"} {
@@ -47,18 +48,19 @@ func TestView(t *testing.T) {
 			t.Errorf("缺少分支 %s，文本: %q", branch, tt.Texts())
 		}
 	}
-	if !tt.HasText("✔ 已通过") {
-		t.Errorf("缺少评审徽标，文本: %q", tt.Texts())
+	// v2.1：未评审任务行1右端微型符号 "—"（卡片不再渲染评审文字徽标）
+	if !tt.HasText("—") {
+		t.Errorf("缺少未评审微型符号，文本: %q", tt.Texts())
 	}
 }
 
 // TestStatusLabel 覆盖全部状态的中文标签。
 func TestStatusLabel(t *testing.T) {
 	cases := map[string]string{
-		"pending": "○ 待启动",
-		"running": "▶ 运行中",
-		"done":    "✔ 已完成",
-		"failed":  "✘ 失败",
+		"pending": "待启动",
+		"running": "运行中",
+		"done":    "已完成",
+		"failed":  "失败",
 	}
 	for in, want := range cases {
 		if got := statusLabel(in); got != want {

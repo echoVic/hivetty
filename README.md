@@ -223,9 +223,10 @@ daemon 自定义仓库：`agentord -demo=false -repo /path/to/repo`，之后通�
 
 ```
 agentor/
-├── main.go                 MyGo 原生 UI：daemon 客户端（任务列表 / 终端 / diff / 评审 / 合并）
+├── main.go                 MyGo 原生 UI：Parallel Deck 深色工作台（顶栏并行概览 / 侧栏 Tabs+任务卡 / 终端·Diff / 评审操作条 / 状态栏+Toast / 新建任务面板）
 ├── main_test.go            视图状态与标签测试
 ├── main_feed_test.go       终端 Conn+Feed 渲染测试（SSE 输出注入）
+├── main_term_test.go       终端组件渲染测试
 ├── client/                 daemon 的 Go 客户端（REST + SSE 解析，多行 data 累积）
 ├── cmd/
 │   ├── agentord/           headless daemon（REST + SSE）+ handler 测试
@@ -252,7 +253,8 @@ agentor/
 - [x] 真实 agent 接入：内置注册表（demo + 自动探测 claude/codex/opencode）+ `-agent` 自定义 + `POST /api/tasks` 一键建任务
 - [x] 真实 agent + 自定义 base URL/API key：`-agentenv name=KEY=VAL` 注入子进程（Claude Code 直连 ANTHROPIC_BASE_URL 等，无 OAuth 无头直连验证通过）
 - [ ] 成本跟踪 / 预算、checkpoint 恢复
-- [ ] MyGo 桌面 GUI 打磨（菜单、托盘、快捷键、GUI 内建任务）
+- [x] Parallel Deck 重设计：深色主题色板 / Split 主分栏 / 顶栏并行概览 / 侧栏 Tabs 筛选+任务卡 / 任务头操作条 / Diff 文件树 / 状态栏+Toast / 新建任务面板（表单校验+两个提交）
+- [ ] MyGo 桌面 GUI 打磨（原生菜单栏、系统托盘、全局快捷键、macOS 通知打包）
 - [ ] Web 控制台（UI 设计稿已出）
 
 ## License

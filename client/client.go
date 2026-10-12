@@ -21,6 +21,7 @@ type Task struct {
 	Name     string `json:"name"`
 	Branch   string `json:"branch"`
 	Dir      string `json:"dir"`
+	Agent    string `json:"agent,omitempty"`
 	Status   string `json:"status"`
 	ExitCode int    `json:"exitCode"`
 	Review   Review `json:"review"`

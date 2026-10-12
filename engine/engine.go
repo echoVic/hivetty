@@ -18,6 +18,8 @@ type Task struct {
 	Branch  string   // worktree 对应的分支，如 feat/task-1
 	Dir     string   // worktree 的绝对路径
 	Command []string // 启动 agent 的命令（首个元素为可执行文件）
+	// Agent 是跑这个任务的 agent 注册表名（GUI 徽标展示用，仅记录不控制行为）。
+	Agent string `json:"agent,omitempty"`
 	// Env 是本任务 agent 进程的附加环境变量（"K=V"），叠加在 daemon 进程环境之上。
 	// 真实 agent 用它们直连自定义端点：ANTHROPIC_BASE_URL+ANTHROPIC_API_KEY（claude）、
 	// OPENAI_BASE_URL+OPENAI_API_KEY（codex/opencode 等）。
@@ -196,5 +198,6 @@ func (o *Orchestrator) SetupTask(id, name, branch string, ag Agent, prompt strin
 	}
 	tk := tasks[0]
 	tk.Env = ag.Env // 真实 agent 的端点/密钥等附加环境变量注入子进程
+	tk.Agent = ag.Name
 	return tk, nil
 }

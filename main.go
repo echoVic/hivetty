@@ -1,12 +1,13 @@
-// agentor — 并行 agent 编排工作台（MyGo native UI）。
+// agentor — 并行 agent 编排工作台「Parallel Deck」（MyGo native UI）。
 //
-// 阶段3：UI 与引擎完全解耦 —— 本程序是 headless daemon（agentord）的纯客户端：
+// GUI 与引擎完全解耦：本程序是 headless daemon（agentord）的纯客户端：
 //   - 通过 REST 拉取任务列表、控制生命周期、提交评审、合并分支
 //   - 通过 SSE 把任务实时输出喂进终端渲染器（terminal.Options.Conn + Feed）
 //
 // 用法：先启动 agentord（默认 127.0.0.1:18080），再运行本程序。
-//   agentord -demo &
-//   agentor
+//
+//	agentord -demo -port 18080 &
+//	agentor 127.0.0.1:18080
 package main
 
 import (
@@ -25,68 +26,189 @@ import (
 	"agentor/client"
 )
 
+// ── Design Tokens（规格 §3.1，深色 Parallel Deck）──
+const (
+	tkBg           = "#0D1117"
+	tkSurface      = "#151B23"
+	tkSurfaceHov   = "#1B232E"
+	tkBorder       = "#272F3A"
+	tkBorderStrong = "#3A4552"
+	tkText         = "#E6EDF3"
+	tkMuted        = "#9AA7B4"
+	tkAccent       = "#2DD4BF"
+	tkAccentHover  = "#1FB8A5"
+	tkAccentPress  = "#17A092"
+	tkAccentText   = "#052E2B"
+	tkSuccess      = "#3FB950"
+	tkWarn         = "#E3B341"
+	tkDanger       = "#F85149"
+	tkTerminalBg   = "#0A0E13"
+)
+
+// agentBadgeColor 按 agent 名给徽标上色（规格 §3.5）。
+func agentBadgeColor(name string) ui.Color {
+	switch name {
+	case "claude":
+		return ui.Hex("#E58C4B")
+	case "codex":
+		return ui.Hex("#2DD4BF")
+	case "opencode":
+		return ui.Hex("#B085F5")
+	case "demo":
+		return ui.Hex("#8B98A5")
+	default:
+		return ui.Hex("#7BA7D9")
+	}
+}
+
 // app 是窗口状态的唯一权威来源。view 是它的纯函数：
 // MyGo 在主线程上每帧调用 view，从其他 goroutine 改状态必须经 win.Update。
 type app struct {
-	cli    *client.Client
-	tasks  []client.Task
-	terms  map[string]*terminal.Terminal
-	selID  string
-	mode   string // "term" | "diff"
-	diff   client.Diff
-	diffFile string // diff 视图当前预览的文件路径
-	msg    string // 状态栏提示
-	errMsg string // 连接错误（非空时展示错误横幅）
+	cli *client.Client
 
+	tasks  []client.Task
+	agents []client.Agent // /api/agents 注册表
+	terms  map[string]*terminal.Terminal
+
+	// 布局
+	leftSize float32 // 主分栏左宽（拖拽持久，会话内）
+	filter   int     // 侧栏 Tabs：0 全部 / 1 运行中 / 2 待评审
+
+	// 选中与视图
+	selID string
+	tab   int // 0 终端 / 1 Diff
+
+	// Diff 缓存
+	diffMap  map[string]*client.Diff
+	diffFile map[string]string
+	diffLoad map[string]bool // 正在采集
+
+	// 创建任务面板
+	createOpen bool
+	fName      string
+	fAgent     string
+	fBranch    string
+	fPrompt    string
+	fErr       string // 表单校验错误（红字）
+	formFocus  bool   // 焦点是否在表单输入里（快捷键拦截）
+
+	// 内联二次确认（3s 文案切换）
+	confirmRerun bool
+	confirmMerge bool
+	confirmUntil time.Time
+
+	// 连接与反馈
 	connOK bool
+	errMsg string
+	msg    string
+	sseAct int // 活跃 SSE 流数
+
 	win    *mygo.Window
 	ctx    context.Context
 	cancel context.CancelFunc
 }
 
-// statusColor 返回状态对应的强调色。
-func statusColor(t *ui.Theme, st string) ui.Color {
+// ── 状态四通道表达（规格 §6.1）──
+
+func statusColor(st string) ui.Color {
 	switch st {
 	case "running":
-		return t.Warning
+		return ui.Hex(tkWarn)
 	case "done":
-		return t.Success
+		return ui.Hex(tkSuccess)
 	case "failed":
-		return t.Danger
+		return ui.Hex(tkDanger)
 	default:
-		return t.TextMuted
+		return ui.Hex(tkMuted)
 	}
 }
 
-// statusLabel 返回状态的中文标签（符号 + 文字，不依赖颜色传达）。
+func statusSymbol(st string) string {
+	switch st {
+	case "pending":
+		return "○"
+	case "running":
+		return "▶"
+	case "done":
+		return "✔"
+	case "failed":
+		return "✘"
+	default:
+		return "·"
+	}
+}
+
 func statusLabel(st string) string {
 	switch st {
 	case "pending":
-		return "○ 待启动"
+		return "待启动"
 	case "running":
-		return "▶ 运行中"
+		return "运行中"
 	case "done":
-		return "✔ 已完成"
+		return "已完成"
 	case "failed":
-		return "✘ 失败"
+		return "失败"
 	default:
-		return "· " + st
+		return st
 	}
 }
 
-// reviewMark 返回评审徽标。
-func reviewMark(v string) string {
+func reviewBadge(v string) (string, ui.Color) {
 	switch v {
 	case "approved":
-		return "✔ 已通过"
+		return "✔ 已通过", ui.Hex(tkSuccess)
 	case "rejected":
-		return "✘ 已打回"
+		return "✘ 已打回", ui.Hex(tkDanger)
+	case "merged":
+		return "⇥ 已合并", ui.Hex(tkText)
 	default:
-		return "— 未评审"
+		return "— 未评审", ui.Hex(tkMuted)
 	}
 }
 
-// connect 检查 daemon 健康并拉取任务列表，为每个任务建立终端 + SSE 订阅。
+// filtered 返回当前 Tabs 下应显示的任务索引。
+func (a *app) filtered() []int {
+	out := []int{}
+	for i := range a.tasks {
+		switch a.filter {
+		case 1:
+			if a.tasks[i].Status != "running" {
+				continue
+			}
+		case 2:
+			if a.tasks[i].Status != "done" || a.tasks[i].Review.Verdict != "none" {
+				continue
+			}
+		}
+		out = append(out, i)
+	}
+	return out
+}
+
+func (a *app) counts() (all, running, reviewPending int) {
+	for i := range a.tasks {
+		all++
+		if a.tasks[i].Status == "running" {
+			running++
+		}
+		if a.tasks[i].Status == "done" && a.tasks[i].Review.Verdict == "none" {
+			reviewPending++
+		}
+	}
+	return
+}
+
+func (a *app) sel() *client.Task {
+	for i := range a.tasks {
+		if a.tasks[i].ID == a.selID {
+			return &a.tasks[i]
+		}
+	}
+	return nil
+}
+
+// ── 连接 / SSE ──
+
 func (a *app) connect() {
 	if a.cancel != nil {
 		a.cancel()
@@ -96,9 +218,25 @@ func (a *app) connect() {
 	_, err := a.cli.Health()
 	if err != nil {
 		a.connOK = false
-		a.errMsg = fmt.Sprintf("无法连接 daemon（%s）: %v", a.cli.Base, err)
+		a.errMsg = fmt.Sprintf("无法连接 daemon: %v", err)
 		return
 	}
+	a.connOK = true
+	a.errMsg = ""
+
+	// agent 注册表（创建面板 Combobox 数据源）
+	if ags, err := a.cli.Agents(); err == nil {
+		a.agents = ags
+		if a.fAgent == "" {
+			for _, ag := range ags {
+				if ag.Available {
+					a.fAgent = "● " + ag.Name // Combobox 选项文案，与表单里拼接格式一致
+					break
+				}
+			}
+		}
+	}
+
 	tasks, err := a.cli.List()
 	if err != nil {
 		a.connOK = false
@@ -106,28 +244,28 @@ func (a *app) connect() {
 		return
 	}
 
-	a.connOK = true
-	a.errMsg = ""
 	a.tasks = tasks
 	if a.selID == "" && len(tasks) > 0 {
 		a.selID = tasks[0].ID
 	}
-	a.terms = make(map[string]*terminal.Terminal, len(tasks))
+	if a.terms == nil {
+		a.terms = map[string]*terminal.Terminal{}
+	}
 	for _, tk := range tasks {
-		// Conn 模式：终端不跑本地进程，输出完全来自 daemon（Feed 注入）
-		term, err := terminal.New(terminal.Options{
-			Conn: &daemonConn{closed: make(chan struct{})},
-			Font: terminal.Font{Size: 13},
-		})
-		if err != nil {
-			log.Printf("终端创建失败（%s）: %v", tk.ID, err)
-			continue
+		if _, ok := a.terms[tk.ID]; !ok {
+			term, err := terminal.New(terminal.Options{
+				Conn: &daemonConn{closed: make(chan struct{})},
+				Font: terminal.Font{Size: 13},
+			})
+			if err != nil {
+				log.Printf("终端创建失败（%s）: %v", tk.ID, err)
+				continue
+			}
+			a.terms[tk.ID] = term
 		}
-		a.terms[tk.ID] = term
 		a.tail(tk.ID)
 	}
 
-	// 定期刷新任务状态（轻量轮询，状态变化即时性足够）
 	go func() {
 		tick := time.NewTicker(2 * time.Second)
 		defer tick.Stop()
@@ -154,31 +292,36 @@ func (a *app) connect() {
 			}
 		}
 	}()
-	a.msg = fmt.Sprintf("已连接 daemon（%s），%d 个任务", a.cli.Base, len(tasks))
+	a.msg = fmt.Sprintf("已连接 %s，%d 个任务", a.cli.Base, len(a.tasks))
 }
 
-// tail 订阅一个任务的 SSE 输出流。
 func (a *app) tail(id string) {
+	a.win.Update(func() { a.sseAct++ })
 	a.cli.Tail(a.ctx, id,
-		func(t client.Task) { // snapshot
+		func(t client.Task) {
 			a.win.Update(func() { a.upsert(t) })
 		},
-		func(b []byte) { // output
-			log.Printf("FEED %s %d bytes", id, len(b))
+		func(b []byte) {
 			if term, ok := a.terms[id]; ok {
 				term.Feed(b)
 			}
 		},
-		func(t client.Task) { // exit
-			a.win.Update(func() { a.upsert(t) })
+		func(t client.Task) {
+			a.win.Update(func() {
+				a.upsert(t)
+				a.sseAct--
+				delete(a.diffMap, id) // 任务终态：diff 缓存失效
+			})
 		},
-		func(err error) { // error
-			a.win.Update(func() { a.msg = fmt.Sprintf("任务 %s 流中断: %v", id, err) })
+		func(err error) {
+			a.win.Update(func() {
+				a.sseAct--
+				a.msg = fmt.Sprintf("任务 %s 输出流中断", id)
+			})
 		},
 	)
 }
 
-// upsert 用最新状态更新任务列表（保留顺序）。
 func (a *app) upsert(t client.Task) {
 	for i := range a.tasks {
 		if a.tasks[i].ID == t.ID {
@@ -189,231 +332,550 @@ func (a *app) upsert(t client.Task) {
 	a.tasks = append(a.tasks, t)
 }
 
-// sel 返回当前选中任务。
-func (a *app) sel() *client.Task {
-	for i := range a.tasks {
-		if a.tasks[i].ID == a.selID {
-			return &a.tasks[i]
-		}
-	}
-	return nil
-}
-
-// act 在后台执行 daemon 操作并更新提示。
-func (a *app) act(label string, fn func() error) {
+// act 后台执行 daemon 操作并 Toast 反馈（规格 §5.8：失败不乐观更新）。
+func (a *app) act(c *ui.Context, okMsg, failLabel string, fn func() error) {
 	go func() {
 		err := fn()
 		a.win.Update(func() {
 			if err != nil {
-				a.msg = fmt.Sprintf("%s失败: %v", label, err)
+				c.AddToast(ui.Toast{Title: failLabel + "失败", Description: err.Error(), Type: "error"})
 			} else {
-				a.msg = label + "成功"
+				c.Toast(okMsg)
 			}
 		})
 	}()
 }
 
-func (a *app) view(c *ui.Context) {
-	t := c.Theme()
-
-	ui.Column(c).Fill().Children(func() {
-		// ── 顶栏：标题 + 连接状态 ──
-		ui.Row(c).FillWidth().Padding(12, 14, 8, 14).Gap(16).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "agentor").FontSize(18).Bold()
-			ui.Text(c, "并行 agent 编排工作台").TextColor(t.TextMuted)
-			conn := "● daemon 正常"
-			connColor := t.Success
-			if !a.connOK {
-				conn = "● daemon 未连接"
-				connColor = t.Danger
-			}
-			ui.Text(c, conn).TextColor(connColor).FontSize(12)
-			ui.Spacer(c)
-			if a.connOK {
-				if ui.Button(c, "刷新").FontSize(12).Clicked() {
-					go func() {
-						tasks, err := a.cli.List()
-						a.win.Update(func() {
-							if err == nil {
-								a.tasks = tasks
-							}
-						})
-					}()
+// loadDiff 首次切 Diff 时采集，带 Progress。
+func (a *app) loadDiff(c *ui.Context, id string) {
+	if _, ok := a.diffMap[id]; ok || a.diffLoad[id] {
+		return
+	}
+	a.diffLoad[id] = true
+	go func() {
+		d, err := a.cli.Diff(id)
+		a.win.Update(func() {
+			delete(a.diffLoad, id)
+			if err == nil {
+				a.diffMap[id] = &d
+				if _, has := a.diffFile[id]; !has && len(d.Files) > 0 {
+					a.diffFile[id] = d.Files[0].Path
 				}
 			} else {
-				if ui.Button(c, "重连").FontSize(12).Clicked() {
-					a.connect()
-				}
+				c.AddToast(ui.Toast{Title: "采集 diff 失败", Description: err.Error(), Type: "error"})
 			}
 		})
+	}()
+}
 
-		// ── 主体：左任务列表 + 右侧工作区 ──
-		ui.Row(c).Grow(1).FillWidth().Padding(0, 14, 0, 14).Gap(14).Children(func() {
-			// 左侧任务列表
-			ui.Column(c).Width(280).FillHeight().Gap(8).Children(func() {
-				ui.Text(c, "任务").FontSize(13).Bold().TextColor(t.TextMuted)
-				if len(a.tasks) == 0 {
-					ui.Text(c, "（无任务，请先启动 agentord -demo）").FontSize(12).TextColor(t.TextMuted)
-				}
-				for i := range a.tasks {
-					tk := &a.tasks[i]
-					sel := tk.ID == a.selID
-					bg := t.Surface
-					title := t.Text
-					if sel {
-						bg = t.Accent.Alpha(0.16)
-						title = t.Accent
+// ── 品牌点缀绘制：logo mark（圆角 teal 方块 + 三条平行线）──
+func logoMark(c *ui.Context, size float32) {
+	ui.Box(c).Size(size, size).Draw(func(p *ui.Painter, r ui.Rect) {
+		p.Fill(r, ui.Hex(tkAccent), 6)
+		cx := r.X + r.W/2
+		y := r.Y + r.H*0.28
+		lw := r.W * 0.42
+		p.Fill(ui.Rect{X: cx - lw/2, Y: y, W: lw, H: 2.5}, ui.Hex(tkAccentText), 0)
+		p.Fill(ui.Rect{X: cx - lw*0.62, Y: y + r.H*0.22, W: lw * 1.24, H: 2.5}, ui.Hex(tkAccentText), 0)
+		p.Fill(ui.Rect{X: cx - lw/2, Y: y + r.H*0.44, W: lw, H: 2.5}, ui.Hex(tkAccentText), 0)
+	})
+}
+
+// ── 主视图 ──
+
+func (a *app) view(c *ui.Context) {
+	// 强制深色 Parallel Deck 色板（规格 §3.1）
+	t := ui.DarkTheme()
+	t.Background = ui.Hex(tkBg)
+	t.Surface = ui.Hex(tkSurface)
+	t.SurfaceHover = ui.Hex(tkSurfaceHov)
+	t.SurfacePressed = ui.Hex(tkBorder)
+	t.Border = ui.Hex(tkBorder)
+	t.Text = ui.Hex(tkText)
+	t.TextMuted = ui.Hex(tkMuted)
+	t.Accent = ui.Hex(tkAccent)
+	t.AccentHover = ui.Hex(tkAccentHover)
+	t.AccentPressed = ui.Hex(tkAccentPress)
+	t.AccentText = ui.Hex(tkAccentText)
+	t.Danger = ui.Hex(tkDanger)
+	t.Warning = ui.Hex(tkWarn)
+	t.Success = ui.Hex(tkSuccess)
+	t.Selection = ui.Hex(tkAccent).Alpha(0.15)
+	t.Focus = ui.Hex(tkAccent)
+	t.Radius = 6
+	t.FontSize = 13
+	c.SetTheme(t)
+
+	// 快捷键（规格 §5.6；输入态拦截）
+	if !a.formFocus {
+		if c.Shortcut(ui.Cmd, ui.KeyN) {
+			a.win.Update(func() { a.openCreate() })
+		}
+		if c.Shortcut(ui.Cmd, ui.KeyR) {
+			a.win.Update(func() { a.connect() })
+		}
+		if c.Shortcut(ui.Cmd, ui.Key1) {
+			a.win.Update(func() { a.tab = 0 })
+		}
+		if c.Shortcut(ui.Cmd, ui.Key2) {
+			a.win.Update(func() { a.tab = 1 })
+		}
+		if c.Shortcut(ui.Cmd, ui.KeyEscape) {
+			a.win.Update(func() { a.createOpen = false })
+		}
+	}
+
+	ui.Column(c).Fill().Children(func() {
+		a.topBar(c, t)
+		// 主分栏 Split：左 300 [240,420]
+		ui.Split(c, &a.leftSize,
+			func() { a.sidebar(c, t) },
+			func() { a.workspace(c, t) },
+		).Grow(1).FillWidth()
+	})
+
+	// 创建任务面板（scrim + 居中）
+	ui.Modal(c, &a.createOpen, func() { a.createForm(c, t) })
+}
+
+// topBar v2.1 §1：logo + wordmark + Spacer + 连接点 + 刷新 + 新建。
+func (a *app) topBar(c *ui.Context, t *ui.Theme) {
+	ui.Row(c).FillWidth().Height(48).Padding(0, 20, 0, 20).Gap(8).AlignItems(ui.Center).Children(func() {
+		logoMark(c, 24)
+		ui.Text(c, "agentor").FontSize(20).Bold()
+
+		ui.Spacer(c)
+
+		// 连接区：色点 + "daemon"，悬停 Tooltip 显示地址/错误
+		dotColor := ui.Hex(tkDanger)
+		tip := a.errMsg
+		if a.connOK {
+			dotColor = ui.Hex(tkSuccess)
+			tip = a.cli.Base
+		}
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Tooltip(tip).Children(func() {
+			ui.Text(c, "●").FontSize(12).TextColor(dotColor)
+			ui.Text(c, "daemon").FontSize(12).TextColor(t.TextMuted)
+		})
+
+		// 刷新 / 重连：28×28 图标按钮
+		if a.connOK {
+			if ui.Button(c, "↻").Size(28, 28).Tooltip("刷新 ⌘R").Clicked() {
+				a.act(c, "已刷新", "刷新 ", func() error {
+					tasks, err := a.cli.List()
+					if err == nil {
+						a.win.Update(func() { a.tasks = tasks })
 					}
-					card := ui.Column(c).Padding(10).Gap(3).Radius(8).Background(bg)
-					card.Children(func() {
-						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, statusLabel(tk.Status)).FontSize(13).Bold().
-								TextColor(statusColor(t, tk.Status))
-							ui.Text(c, reviewMark(tk.Review.Verdict)).FontSize(11).TextColor(t.TextMuted)
-						})
-						ui.Text(c, tk.Name).FontSize(14).Bold().TextColor(title)
-						ui.Text(c, "分支 "+tk.Branch).FontSize(12).TextColor(t.TextMuted)
-						ui.Text(c, "worktree "+tk.Dir).FontSize(12).TextColor(t.TextMuted)
-					})
-					if card.Clicked() {
-						a.win.Update(func() { a.selID = tk.ID })
-					}
+					return err
+				})
+			}
+		} else {
+			if ui.Button(c, "重连").Size(28, 28).Clicked() {
+				a.win.Update(func() { a.connect() })
+			}
+		}
+
+		if ui.PrimaryButton(c, "＋ 新建任务").Height(32).Radius(6).FontSize(13).Clicked() {
+			a.win.Update(func() { a.openCreate() })
+		}
+	})
+}
+
+// sidebar v2.1 §4：筛选 Tabs（首行 36px）+ 任务卡列表 + agent 摘要脚 28px。
+func (a *app) sidebar(c *ui.Context, t *ui.Theme) {
+	ui.Column(c).FillHeight().Gap(8).Padding(0, 12, 0, 12).Children(func() {
+		all, running, reviewPending := a.counts()
+		// B1.2 筛选 Tabs（带计数，唯一并行度统计位置）
+		ui.Tabs(c, &a.filter,
+			fmt.Sprintf("全部 %d", all),
+			fmt.Sprintf("运行中 %d", running),
+			fmt.Sprintf("待评审 %d", reviewPending),
+		).FillWidth().Height(36)
+
+		// B1.3 任务卡列表（上下 padding 12）
+		idx := a.filtered()
+		if len(idx) == 0 {
+			ui.Column(c).Grow(1).FillWidth().AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "还没有任务").FontSize(14).TextColor(t.TextMuted)
+				if ui.Button(c, "＋ 新建任务").Clicked() {
+					a.win.Update(func() { a.openCreate() })
 				}
 			})
-
-			// 右侧：操作栏 + 内容区
-			ui.Column(c).Grow(1).FillHeight().Gap(10).Children(func() {
-				tk := a.sel()
-				if tk == nil {
-					ui.Text(c, "选中一个任务查看输出").TextColor(t.TextMuted).FontSize(13)
-					return
-				}
-
-				// 操作栏（按钮紧凑：间距 6、字号 11，保证 5 个按钮+任务名在 900px 最小宽度内）
-				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, tk.Name).FontSize(14).Bold()
-					ui.Text(c, statusLabel(tk.Status)).FontSize(12).
-						TextColor(statusColor(t, tk.Status))
-					ui.Text(c, reviewMark(tk.Review.Verdict)).FontSize(12).TextColor(t.TextMuted)
-					ui.Spacer(c)
-
-					if a.mode == "diff" {
-						if ui.Button(c, "终端").FontSize(11).Clicked() {
-							a.win.Update(func() { a.mode = "term" })
-						}
-					} else {
-						if ui.Button(c, "查看 diff").FontSize(11).Clicked() {
-							a.win.Update(func() { a.mode = "diff" })
-							a.act("拉取 diff ", func() error {
-								d, err := a.cli.Diff(tk.ID)
-								if err == nil {
-									a.win.Update(func() {
-										a.diff = d
-										// 默认预览第一个文件
-										if len(d.Files) > 0 {
-											a.diffFile = d.Files[0].Path
-										} else {
-											a.diffFile = ""
-										}
-									})
-								}
-								return err
-							})
-						}
-					}
-					if tk.Status == "running" {
-						if ui.Button(c, "停止").FontSize(11).Clicked() {
-							a.act("停止 ", func() error { return a.cli.Stop(tk.ID) })
-						}
-					} else {
-						if ui.Button(c, "启动").FontSize(11).Clicked() {
-							a.act("启动 ", func() error { return a.cli.Start(tk.ID) })
-						}
+		} else {
+			ui.Scroll(c).Grow(1).FillWidth().Children(func() {
+				ui.Column(c).Gap(8).Padding(12, 0, 12, 0).Children(func() {
+					for _, i := range idx {
+						a.taskCard(c, t, &a.tasks[i])
 					}
 				})
+			})
+		}
 
-				// 评审条：通过 / 打回 / 合并（独立一行，避免操作栏按钮溢出窗口）
-				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "评审").FontSize(12).Bold().TextColor(t.TextMuted)
-					if ui.Button(c, "通过").FontSize(11).Clicked() {
-						a.act("评审 ", func() error {
-							_, err := a.cli.SetReview(tk.ID, "approve", "GUI 评审通过")
-							return err
-						})
-					}
-					if ui.Button(c, "打回").FontSize(11).Clicked() {
-						a.act("评审 ", func() error {
-							_, err := a.cli.SetReview(tk.ID, "reject", "GUI 评审打回")
-							return err
-						})
-					}
-					if ui.Button(c, "合并").FontSize(11).Clicked() {
-						a.act("合并 ", func() error {
+		// B1.4 agent 注册表摘要（全界面唯一位置）
+		avail := 0
+		for _, ag := range a.agents {
+			if ag.Available {
+				avail++
+			}
+		}
+		ui.Row(c).FillWidth().Height(28).AlignItems(ui.Center).Children(func() {
+			ui.Textf(c, "%d agents · %d 可用", len(a.agents), avail).
+				FontSize(11).TextColor(t.TextMuted)
+		})
+	})
+}
+
+// taskCard v2.1 §5：两行制，高 52。
+func (a *app) taskCard(c *ui.Context, t *ui.Theme, tk *client.Task) {
+	sel := tk.ID == a.selID
+	bg := ui.Hex(tkSurface)
+	if sel {
+		bg = t.Accent.Alpha(0.14)
+	}
+	card := ui.Row(c).FillWidth().Radius(8).Background(bg).Padding(8, 12, 8, 12)
+	if sel {
+		card = card.Border(2, ui.Hex(tkAccent))
+	}
+	card.Children(func() {
+		ui.Column(c).Gap(4).Grow(1).Children(func() {
+			// 行1：状态符号 + 任务名 + Spacer + 评审微型符号
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				if tk.Status == "running" {
+					ui.Spinner(c)
+				} else {
+					ui.Text(c, statusSymbol(tk.Status)).TextColor(statusColor(tk.Status)).Bold()
+				}
+				ui.Text(c, tk.Name).FontSize(14).Bold()
+				ui.Spacer(c)
+				sym, col := reviewMini(tk.Review.Verdict)
+				ui.Text(c, sym).FontSize(11).TextColor(col)
+			})
+			// 行2：agent 徽标 + 分支（11px 等宽，降权）
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				if tk.Agent != "" {
+					ui.Text(c, "["+tk.Agent+"]").FontSize(11).Font("monospace").
+						TextColor(agentBadgeColor(tk.Agent))
+				}
+				ui.Text(c, tk.Branch).FontSize(11).Font("monospace").TextColor(t.TextMuted)
+			})
+		})
+	})
+	if card.Clicked() {
+		a.win.Update(func() { a.selID = tk.ID })
+	}
+}
+
+// reviewMini 行1右端评审微型符号（无文字，v2.1 §5）。
+func reviewMini(v string) (string, ui.Color) {
+	switch v {
+	case "approved":
+		return "✔", ui.Hex(tkSuccess)
+	case "rejected":
+		return "✘", ui.Hex(tkDanger)
+	case "merged":
+		return "⇥", ui.Hex(tkText)
+	default:
+		return "—", ui.Hex(tkMuted)
+	}
+}
+
+// workspace 规格 §1 B2：任务头 + 操作条 + 内容。
+func (a *app) workspace(c *ui.Context, t *ui.Theme) {
+	if !a.connOK {
+		a.errorState(c, t)
+		return
+	}
+	tk := a.sel()
+	if tk == nil {
+		ui.Column(c).Grow(1).FillWidth().AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "从左侧选择一个任务").FontSize(14).TextColor(t.TextMuted)
+		})
+		return
+	}
+
+	ui.Column(c).Grow(1).FillWidth().Gap(12).Padding(0, 16, 0, 16).Children(func() {
+		// B2.1 任务头单行 44px（v2.1 §6：删状态章）
+		ui.Row(c).FillWidth().Height(44).AlignItems(ui.Center).Gap(8).Children(func() {
+			ui.Text(c, tk.Name).FontSize(16).Bold()
+			if tk.Agent != "" {
+				ui.Text(c, "["+tk.Agent+"]").FontSize(11).Font("monospace").
+					TextColor(agentBadgeColor(tk.Agent))
+			}
+			ui.Text(c, tk.Branch).FontSize(12).Font("monospace").
+				TextColor(t.TextMuted).Tooltip(tk.Dir)
+			ui.Spacer(c)
+			a.lifecycleButton(c, t, tk)
+		})
+
+		// B2.2 上下文操作条 44px（按钮统一 28 高）
+		ui.Row(c).FillWidth().Height(44).AlignItems(ui.Center).Gap(8).Children(func() {
+			ui.Tabs(c, &a.tab, "终端", "Diff")
+			ui.Spacer(c)
+			// 评审组仅 done/failed 显示
+			if tk.Status == "done" || tk.Status == "failed" {
+				if ui.Button(c, "✔ 通过").Height(28).Radius(6).FontSize(12).Clicked() {
+					a.act(c, "已通过", "评审 ", func() error {
+						_, err := a.cli.SetReview(tk.ID, "approve", "GUI 评审通过")
+						return err
+					})
+				}
+				if ui.Button(c, "✘ 打回").Height(28).Radius(6).FontSize(12).Clicked() {
+					a.act(c, "已打回", "评审 ", func() error {
+						_, err := a.cli.SetReview(tk.ID, "reject", "GUI 评审打回")
+						return err
+					})
+				}
+				// 合并：仅 approved 可用；内联二次确认
+				canMerge := tk.Review.Verdict == "approved"
+				label := "⇥ 合并"
+				if a.confirmMerge && time.Since(a.confirmUntil) < 3*time.Second {
+					label = "确认合并到 main？"
+				}
+				b := ui.PrimaryButton(c, label).Height(28).Radius(6).FontSize(12)
+				if !canMerge {
+					b = b.Background(ui.Hex("#222A33")).TextColor(t.TextMuted)
+				}
+				if b.Clicked() && canMerge {
+					if a.confirmMerge && time.Since(a.confirmUntil) < 3*time.Second {
+						a.confirmMerge = false
+						a.act(c, tk.Branch+" → main 已合并", "合并 ", func() error {
 							_, err := a.cli.Merge(tk.ID)
 							return err
 						})
+					} else {
+						a.confirmMerge = true
+						a.confirmUntil = time.Now()
 					}
-					ui.Spacer(c)
-					if a.diff.Text != "" {
-						ui.Text(c, "有待合并改动，评审通过后合并").FontSize(11).TextColor(t.TextMuted)
-					}
-				})
+				}
+			}
+		})
 
-				// 内容区：终端或 diff
-				if a.mode == "diff" {
-					ui.Column(c).Grow(1).FillWidth().Background(t.Surface).Radius(8).Padding(12).Children(func() {
-						if len(a.diff.Files) == 0 {
-							ui.Text(c, "（该任务暂无改动）").TextColor(t.TextMuted).FontSize(12)
-						} else {
-							stat := fmt.Sprintf("%d 个文件  +%d -%d", len(a.diff.Files), a.diff.Add, a.diff.Del)
-							ui.Text(c, stat).FontSize(12).TextColor(t.TextMuted)
-							ui.Text(c, "点击左侧文件查看内容").FontSize(11).TextColor(t.TextMuted)
-							ui.Spacer(c)
-							// 左：文件列表（可点选）｜右：选中文件的着色内容预览
-							ui.Row(c).Grow(1).FillWidth().Gap(10).Children(func() {
-								ui.Column(c).Width(236).FillHeight().Gap(3).Children(func() {
-									for _, f := range a.diff.Files {
-										sel := f.Path == a.diffFile
-										label := fmt.Sprintf("+%d -%d  %s", f.Add, f.Del, shortPath(f.Path))
-										bg, fg := t.Surface, t.Text
-										if sel {
-											bg, fg = t.Accent.Alpha(0.16), t.Accent
-										}
-										if ui.Button(c, label).FontSize(11).Font("monospace").Background(bg).TextColor(fg).Clicked() {
-											a.win.Update(func() { a.diffFile = f.Path })
-										}
-									}
-								})
-								ui.Scroll(c).Grow(1).FillHeight().Background(t.Background).Radius(6).Padding(10, 8, 10, 8).Children(func() {
-									for _, ln := range diffLines(a.diff, a.diffFile) {
-										col := diffLineColor(t, ln)
-										ui.Text(c, ln).FontSize(12).Font("monospace").TextColor(col)
-									}
-								})
-							})
-						}
+		// B2.3 内容区
+		if a.tab == 1 {
+			a.loadDiff(c, tk.ID)
+			a.diffView(c, t, tk)
+		} else if term, ok := a.terms[tk.ID]; ok {
+			terminal.View(c, term).Grow(1).FillWidth()
+		} else {
+			ui.Text(c, "终端未就绪").TextColor(t.TextMuted)
+		}
+	})
+}
+
+// lifecycleButton v2.1 §7：单按钮位 28 高；重跑内联二次确认。
+func (a *app) lifecycleButton(c *ui.Context, t *ui.Theme, tk *client.Task) {
+	switch tk.Status {
+	case "pending":
+		if ui.PrimaryButton(c, "▶ 启动").Height(28).Radius(6).FontSize(12).Clicked() {
+			a.act(c, "已启动", "启动 ", func() error { return a.cli.Start(tk.ID) })
+		}
+	case "running":
+		if ui.Button(c, "■ 停止").Height(28).Radius(6).FontSize(12).TextColor(ui.Hex(tkDanger)).Clicked() {
+			a.act(c, "已停止", "停止 ", func() error { return a.cli.Stop(tk.ID) })
+		}
+	default: // done / failed → 重跑（引擎 stop 终态也是 failed）
+		label := "↻ 重跑"
+		if a.confirmRerun && time.Since(a.confirmUntil) < 3*time.Second {
+			label = "确认重跑？输出将清空"
+		}
+		b := ui.Button(c, label).Height(28).Radius(6).FontSize(12).TextColor(ui.Hex(tkDanger))
+		if b.Clicked() {
+			if a.confirmRerun && time.Since(a.confirmUntil) < 3*time.Second {
+				a.confirmRerun = false
+				a.confirmUntil = time.Time{}
+				a.act(c, "已重跑", "重跑 ", func() error { return a.cli.Start(tk.ID) })
+			} else {
+				a.confirmRerun = true
+				a.confirmUntil = time.Now()
+			}
+		}
+	}
+}
+
+// diffView 规格 §5.4：统计条 + 文件列表 + 着色预览（行首符号列）。
+func (a *app) diffView(c *ui.Context, t *ui.Theme, tk *client.Task) {
+	if a.diffLoad[tk.ID] {
+		ui.Column(c).Grow(1).FillWidth().AlignItems(ui.Center).Children(func() {
+			ui.Progress(c, -1)
+			ui.Text(c, "正在采集 diff…").TextColor(t.TextMuted)
+		})
+		return
+	}
+	d := a.diffMap[tk.ID]
+	if d == nil || len(d.Files) == 0 {
+		ui.Column(c).Grow(1).FillWidth().Background(ui.Hex(tkTerminalBg)).Radius(8).Padding(12).Children(func() {
+			ui.Text(c, "该任务暂无改动 — agent 尚未写入文件").TextColor(t.TextMuted)
+		})
+		return
+	}
+
+	ui.Column(c).Grow(1).FillWidth().Background(ui.Hex(tkTerminalBg)).Radius(8).Padding(12).Gap(8).Children(func() {
+		// 统计条
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+			ui.Textf(c, "%d 个文件 · +%d −%d", len(d.Files), d.Add, d.Del).
+				FontSize(12).TextColor(t.TextMuted)
+			ui.Spacer(c)
+			if ui.Button(c, "复制 diff").FontSize(11).Clicked() {
+				mygo.Clipboard.WriteText(d.Text)
+				c.Toast("已复制 diff")
+			}
+		})
+
+		// 文件树 + 内容
+		ui.Row(c).Grow(1).FillWidth().Gap(10).Children(func() {
+			ui.Column(c).Width(220).FillHeight().Gap(2).Children(func() {
+				for _, f := range d.Files {
+					sel := a.diffFile[tk.ID] == f.Path
+					bg, fg := ui.Hex(tkSurface), t.Text
+					if sel {
+						bg = t.Accent.Alpha(0.14)
+						fg = t.Accent
+					}
+					label := fmt.Sprintf("[+%d −%d] %s", f.Add, f.Del, shortPath(f.Path))
+					if ui.Button(c, label).FontSize(11).Font("monospace").Background(bg).TextColor(fg).Clicked() {
+						a.win.Update(func() { a.diffFile[tk.ID] = f.Path })
+					}
+				}
+			})
+			ui.Scroll(c).Grow(1).FillHeight().Background(ui.Hex(tkTerminalBg)).Radius(6).Padding(10, 8, 10, 8).Children(func() {
+				for _, ln := range diffLines(*d, a.diffFile[tk.ID]) {
+					ui.Row(c).Gap(6).Children(func() {
+						ui.Text(c, diffSign(ln)).FontSize(12).Font("monospace").TextColor(diffLineColor(t, ln))
+						ui.Text(c, ln).FontSize(12).Font("monospace").TextColor(diffLineColor(t, ln))
 					})
-				} else if term, ok := a.terms[tk.ID]; ok {
-					terminal.View(c, term).Grow(1).FillWidth()
-				} else {
-					ui.Text(c, "终端未就绪").TextColor(t.TextMuted)
 				}
 			})
 		})
+	})
+}
 
-		// ── 底部状态栏 ──
-		ui.Row(c).FillWidth().Padding(14, 10, 14, 10).Gap(12).AlignItems(ui.Center).Children(func() {
-			if a.errMsg != "" {
-				ui.Text(c, a.errMsg).FontSize(12).TextColor(t.Danger)
-			} else {
-				ui.Text(c, "●").TextColor(t.Success)
-				ui.Text(c, a.msg).FontSize(12).TextColor(t.TextMuted)
+// diffSign 返回行首符号列（+/−/空），强化色弱可读。
+func diffSign(ln string) string {
+	switch {
+	case strings.HasPrefix(ln, "+"):
+		return "+"
+	case strings.HasPrefix(ln, "-"):
+		return "−"
+	default:
+		return " "
+	}
+}
+
+// errorState 规格 §6.3 断连错误卡。
+func (a *app) errorState(c *ui.Context, t *ui.Theme) {
+	ui.Column(c).Grow(1).FillWidth().AlignItems(ui.Center).Gap(12).Children(func() {
+		ui.Text(c, "✘ 无法连接 daemon").FontSize(16).Bold().TextColor(ui.Hex(tkDanger))
+		ui.Text(c, a.errMsg).FontSize(12).TextColor(t.TextMuted)
+		ui.Text(c, "agentord -demo -port 18080 &").
+			FontSize(12).Font("monospace").Background(ui.Hex(tkSurface)).Padding(6, 10, 6, 10)
+		if ui.PrimaryButton(c, "重连").Clicked() {
+			a.win.Update(func() { a.connect() })
+		}
+	})
+}
+
+// openCreate 打开创建面板。
+func (a *app) openCreate() {
+	a.createOpen = true
+	a.fErr = ""
+}
+
+// createForm 规格 §5.1：scrim + 居中面板表单。
+func (a *app) createForm(c *ui.Context, t *ui.Theme) {
+	ui.Column(c).Width(560).Background(ui.Hex(tkSurface)).Radius(10).Padding(24).Gap(14).Children(func() {
+		ui.Text(c, "新建任务").FontSize(18).Bold()
+		ui.Text(c, "在独立 worktree 里并行跑一个 agent").FontSize(12).TextColor(t.TextMuted)
+
+		// 任务名（必填）
+		nameBox := ui.TextInput(c, &a.fName).Placeholder("任务名（必填）")
+		a.formFocus = a.formFocus || nameBox.FocusWithin()
+
+		// agent（Combobox，●可用/○未安装）
+		opts := []string{}
+		for _, ag := range a.agents {
+			tag := "●"
+			if !ag.Available {
+				tag = "○"
+			}
+			opts = append(opts, fmt.Sprintf("%s %s", tag, ag.Name))
+		}
+		ui.Combobox(c, &a.fAgent, opts).Label("Agent")
+
+		// 分支（可选）
+		branchBox := ui.TextInput(c, &a.fBranch).Placeholder("留空自动 feat/<id>")
+		a.formFocus = a.formFocus || branchBox.FocusWithin()
+
+		// prompt（必填，等宽）
+		promptBox := ui.TextArea(c, &a.fPrompt).Placeholder("给 agent 的提示词（必填）…").
+			Font("monospace").FontSize(13).Height(120)
+		a.formFocus = a.formFocus || promptBox.FocusWithin()
+
+		if a.fErr != "" {
+			ui.Text(c, a.fErr).FontSize(12).TextColor(ui.Hex(tkDanger))
+		}
+
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Spacer(c)
+			if ui.Button(c, "取消").Clicked() {
+				a.win.Update(func() { a.createOpen = false })
+			}
+			if ui.Button(c, "创建").Clicked() {
+				a.submitCreate(c, false)
+			}
+			if ui.PrimaryButton(c, "创建并启动").Clicked() {
+				a.submitCreate(c, true)
 			}
 		})
 	})
 }
 
-// shortPath 截断超长路径，保留尾部（diff 文件路径通常尾部最有辨识度）。
+// submitCreate 前端校验 + POST 创建/创建并启动。
+func (a *app) submitCreate(c *ui.Context, start bool) {
+	if strings.TrimSpace(a.fName) == "" || strings.TrimSpace(a.fPrompt) == "" {
+		a.fErr = "任务名与提示词为必填"
+		return
+	}
+	// Combobox 值是 "● demo" 形式，剥掉前缀拿 agent 名
+	agName := a.fAgent
+	if i := strings.Index(agName, " "); i >= 0 {
+		agName = agName[i+1:]
+	}
+	name, prompt, branch := a.fName, a.fPrompt, a.fBranch
+	go func() {
+		tk, err := a.cli.CreateTask(name, prompt, agName, branch)
+		a.win.Update(func() {
+			if err != nil {
+				c.AddToast(ui.Toast{Title: "创建失败", Description: err.Error(), Type: "error"})
+				return
+			}
+			a.createOpen = false
+			a.upsert(tk)
+			a.selID = tk.ID
+			a.tab = 0
+			c.Toast("任务已创建：" + tk.Name)
+			if start {
+				if err := a.cli.Start(tk.ID); err != nil {
+					c.AddToast(ui.Toast{Title: "启动失败", Description: err.Error(), Type: "error"})
+					return
+				}
+				c.Toast("已启动：" + tk.Name)
+			}
+			// 新任务终端 + SSE
+			if _, ok := a.terms[tk.ID]; !ok {
+				if term, err := terminal.New(terminal.Options{
+					Conn: &daemonConn{closed: make(chan struct{})},
+					Font: terminal.Font{Size: 13},
+				}); err == nil {
+					a.terms[tk.ID] = term
+				}
+			}
+			a.tail(tk.ID)
+		})
+	}()
+}
+
+// ── diff 行着色（保留原 helper）──
+
 func shortPath(p string) string {
 	const max = 30
 	if len(p) <= max {
@@ -422,7 +884,6 @@ func shortPath(p string) string {
 	return "…" + p[len(p)-max+1:]
 }
 
-// diffLines 返回当前预览文件的逐行内容；未选中或内容为空时返回空。
 func diffLines(d client.Diff, path string) []string {
 	for _, f := range d.Files {
 		if f.Path == path && f.Content != "" {
@@ -432,26 +893,19 @@ func diffLines(d client.Diff, path string) []string {
 	return nil
 }
 
-// diffLineColor 按 diff 行类型着色：
-//   hunk（@@）→ 强调青；文件头（diff --git / index / mode / +++ / ---）→ 弱化灰
-//   新增行（+）→ 绿；删除行（-）→ 玫红；其余 → 正文色
 func diffLineColor(t *ui.Theme, ln string) ui.Color {
 	switch {
 	case strings.HasPrefix(ln, "@@"):
-		return t.Accent
+		return ui.Hex(tkAccent)
 	case strings.HasPrefix(ln, "diff --git "),
 		strings.HasPrefix(ln, "index "),
-		strings.HasPrefix(ln, "new file mode"),
-		strings.HasPrefix(ln, "old mode"),
-		strings.HasPrefix(ln, "new mode"),
-		strings.HasPrefix(ln, "similarity index"),
 		strings.HasPrefix(ln, "+++ "),
 		strings.HasPrefix(ln, "--- "):
 		return t.TextMuted
 	case strings.HasPrefix(ln, "+"):
-		return t.Success
+		return ui.Hex(tkSuccess)
 	case strings.HasPrefix(ln, "-"):
-		return t.Danger
+		return ui.Hex(tkDanger)
 	default:
 		return t.Text
 	}
@@ -464,7 +918,7 @@ type daemonConn struct {
 	closed chan struct{}
 }
 
-func (c *daemonConn) Read(p []byte) (int, error) { <-c.closed; return 0, io.EOF }
+func (c *daemonConn) Read(p []byte) (int, error)  { <-c.closed; return 0, io.EOF }
 func (c *daemonConn) Write(p []byte) (int, error) { return len(p), nil }
 func (c *daemonConn) Close() error {
 	select {
@@ -482,9 +936,12 @@ func main() {
 	}
 
 	a := &app{
-		cli:   client.New(addr),
-		selID: "",
-		mode:  "term",
+		cli:      client.New(addr),
+		leftSize: 300,
+		tab:      0,
+		diffMap:  map[string]*client.Diff{},
+		diffFile: map[string]string{},
+		diffLoad: map[string]bool{},
 	}
 
 	mygo.App.WhenReady(func() {
@@ -492,15 +949,13 @@ func main() {
 			Title:     "agentor — 并行 agent 编排工作台",
 			Width:     1180,
 			Height:    760,
-			MinWidth:  900,
-			MinHeight: 560,
+			MinWidth:  960,
+			MinHeight: 600,
+			Vibrancy:  mygo.VibrancySidebar,
 			Content:   ui.View(a.view),
 		})
-		// 窗口居中：不持久化位置（StateKey 会把窗口留在屏幕外，例如 1280 宽屏上
-		// 1180 宽的窗口靠右时右侧操作按钮整列被裁剪）。
 		win.Center()
 		a.win = win
-
 		a.connect()
 
 		win.OnClosed(func() {

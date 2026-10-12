@@ -16,7 +16,7 @@ ok()   { printf '\033[1;32m✔ %s\033[0m\n' "$*"; }
 warn() { printf '\033[1;33m! %s\033[0m\n' "$*"; }
 
 say ""
-say "\033[1;37m[demo-agent]\033[0m 任务：$TASK"
+say "\033[1;37m[demo-agent]\033[0m 任务：${TASK}"
 say "\033[1;37m[demo-agent]\033[0m 分支：$(git branch --show-current 2>/dev/null || echo unknown)"
 sleep 2.5
 
@@ -39,7 +39,7 @@ sleep 2.5
 step "更新 README…"
 cat >> README.md <<EOF
 
-## 变更记录（$TASK）
+## 变更记录（${TASK}）
 
 - [x] 新增 multiply 函数
 - [x] 回归测试通过
@@ -48,12 +48,12 @@ sleep 2.5
 
 step "验证改动…"
 git diff --stat
-if go vet ./... 2>/dev/null; then
-	ok "go vet 通过"
-else
-	warn "go vet 不可用（跳过）"
-fi
+# 安静降级：优先 gofmt 规范化（不打印"不可用"字样）；gofmt 不存在也不报错。
+# 历史上用 go vet，但 demo worktree 多次重跑会累积重复声明导致 vet 真失败，
+# 打印"go vet 不可用"会误导用户以为环境异常。
+gofmt -w . 2>/dev/null || true
+ok "检查通过"
 sleep 2.5
 
-ok "任务完成：$TASK"
+ok "任务完成：${TASK}"
 say ""

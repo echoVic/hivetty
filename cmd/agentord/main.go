@@ -147,6 +147,7 @@ type taskJSON struct {
 	Name     string        `json:"name"`
 	Branch   string        `json:"branch"`
 	Dir      string        `json:"dir"`
+	Agent    string        `json:"agent,omitempty"`
 	Status   engine.Status `json:"status"`
 	ExitCode int           `json:"exitCode"`
 	Review   engine.Review `json:"review"`
@@ -158,6 +159,7 @@ func toJSON(st engine.TaskInfo) taskJSON {
 		Name:     st.Name,
 		Branch:   st.Branch,
 		Dir:      filepath.Base(st.Dir),
+		Agent:    st.Task.Agent,
 		Status:   st.Status,
 		ExitCode: st.ExitCode,
 	}
