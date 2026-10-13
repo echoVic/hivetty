@@ -42,7 +42,8 @@ func newTestServer(t *testing.T) (*httptest.Server, *engine.Runner) {
 	}
 	agents := append(engine.DefaultAgents(base),
 		engine.Agent{Name: "fake", Bin: "bash", Args: []string{fake}, Desc: "测试用假 agent"})
-	ts := httptest.NewServer(newMux(orch, runner, agents))
+	sm := engine.NewSessionManager(orch, agents)
+	ts := httptest.NewServer(newMux(orch, runner, agents, sm))
 	t.Cleanup(ts.Close)
 	return ts, runner
 }

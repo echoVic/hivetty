@@ -12,9 +12,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -102,6 +104,21 @@ type app struct {
 	errMsg string
 	msg    string
 	sseAct int // 活跃 SSE 流数
+
+	// v3 M0：PTY 会话
+	ptySessions []struct {
+		ID       string `json:"id"`
+		Name     string `json:"name"`
+		Branch   string `json:"branch"`
+		Dir      string `json:"dir"`
+		Agent    string `json:"agent"`
+		Alive    bool   `json:"alive"`
+		ExitCode int    `json:"exit_code"`
+	}
+	ptyActiveID string
+	ptyTerm     *terminal.Terminal
+	ptyConn     *wsConn
+	ptyNewAgent string // 新建 PTY 时选的 agent
 
 	win    *mygo.Window
 	ctx    context.Context
@@ -248,6 +265,7 @@ func (a *app) connect() {
 	if a.selID == "" && len(tasks) > 0 {
 		a.selID = tasks[0].ID
 	}
+	a.fetchSessions()
 	if a.terms == nil {
 		a.terms = map[string]*terminal.Terminal{}
 	}
@@ -478,6 +496,15 @@ func (a *app) topBar(c *ui.Context, t *ui.Theme) {
 		if ui.PrimaryButton(c, "＋ 新建任务").Height(32).Radius(6).FontSize(13).Clicked() {
 			a.win.Update(func() { a.openCreate() })
 		}
+		// v3 M0：PTY 会话入口（按 agent 起）
+		if ui.Button(c, "＋ PTY demo").Height(32).Radius(6).FontSize(13).Tooltip("起一个 demo 交互终端").Clicked() {
+			a.ptyNewAgent = "demo"
+			a.newPTYSession(c)
+		}
+		if ui.Button(c, "＋ PTY claude").Height(32).Radius(6).FontSize(13).Tooltip("起一个 claude 交互终端").Clicked() {
+			a.ptyNewAgent = "claude"
+			a.newPTYSession(c)
+		}
 	})
 }
 
@@ -518,6 +545,43 @@ func (a *app) sidebar(c *ui.Context, t *ui.Theme) {
 				avail++
 			}
 		}
+
+		// B1.5 v3 PTY 会话列表（M0 最小入口）
+		if len(a.ptySessions) > 0 {
+			ui.Text(c, "终端会话").FontSize(11).Bold().TextColor(t.TextMuted)
+			for _, s := range a.ptySessions {
+				alive := "●"
+				col := ui.Hex(tkSuccess)
+				if !s.Alive {
+					alive = "○"
+					col = ui.Hex(tkMuted)
+				}
+				row := ui.Row(c).FillWidth().Radius(6).Padding(6, 10, 6, 10).Background(ui.Hex(tkSurface))
+				if s.ID == a.ptyActiveID {
+					row = row.Border(2, ui.Hex(tkAccent))
+				}
+				row.Children(func() {
+					ui.Text(c, alive).FontSize(11).TextColor(col)
+					ui.Text(c, s.Name).FontSize(12).Bold()
+					ui.Spacer(c)
+					ui.Text(c, "["+s.Agent+"]").FontSize(11).Font("monospace").TextColor(t.TextMuted)
+				})
+				if row.Clicked() {
+					a.win.Update(func() {
+						if a.ptyTerm != nil {
+							a.ptyTerm.Close()
+						}
+						if a.ptyConn != nil {
+							a.ptyConn.Close()
+						}
+						a.ptyConn = nil
+						a.ptyTerm = nil
+						a.ptyActiveID = s.ID
+					})
+				}
+			}
+		}
+
 		ui.Row(c).FillWidth().Height(28).AlignItems(ui.Center).Children(func() {
 			ui.Textf(c, "%d agents · %d 可用", len(a.agents), avail).
 				FontSize(11).TextColor(t.TextMuted)
@@ -580,7 +644,88 @@ func reviewMini(v string) (string, ui.Color) {
 }
 
 // workspace 规格 §1 B2：任务头 + 操作条 + 内容。
+// ptyView 渲染 v3 PTY 会话：顶部栏（返回 + 会话 id）+ MyGo terminal 占满。
+func (a *app) ptyView(c *ui.Context, t *ui.Theme) {
+	if a.ptyTerm == nil {
+		conn, err := newWSConn(a.cli.Base, a.ptyActiveID)
+		if err != nil {
+			ui.Column(c).Grow(1).FillWidth().AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "PTY 连接失败: "+err.Error()).TextColor(ui.Hex(tkDanger))
+			})
+			return
+		}
+		term, err := terminal.New(terminal.Options{
+			Conn: conn,
+			Font: terminal.Font{Size: 13},
+		})
+		if err != nil {
+			ui.Column(c).Grow(1).FillWidth().AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "terminal.New: "+err.Error()).TextColor(ui.Hex(tkDanger))
+			})
+			return
+		}
+		a.ptyConn = conn
+		a.ptyTerm = term
+	}
+	ui.Column(c).Grow(1).FillWidth().Children(func() {
+		ui.Row(c).FillWidth().Height(36).Padding(0, 12, 0, 12).Gap(8).AlignItems(ui.Center).Children(func() {
+			if ui.Button(c, "← 返回").Clicked() {
+				if a.ptyTerm != nil {
+					a.ptyTerm.Close()
+				}
+				if a.ptyConn != nil {
+					a.ptyConn.Close()
+				}
+				a.win.Update(func() {
+					a.ptyActiveID = ""
+					a.ptyConn = nil
+					a.ptyTerm = nil
+				})
+			}
+			ui.Text(c, "PTY 会话: "+a.ptyActiveID).FontSize(13).TextColor(t.TextMuted)
+		})
+		terminal.View(c, a.ptyTerm).Grow(1).FillWidth()
+	})
+}
+
+// newPTYSession 创建一个 v3 PTY 会话（agent 由 a.ptyNewAgent 指定，默认 demo）。
+func (a *app) newPTYSession(c *ui.Context) {
+	agent := a.ptyNewAgent
+	if agent == "" {
+		agent = "demo"
+	}
+	a.act(c, "已创建 PTY 会话", "启动 PTY ", func() error {
+		body, _ := json.Marshal(map[string]string{
+			"agent": agent, "name": agent + " session",
+		})
+		req, _ := http.NewRequest("POST", a.cli.Base+"/api/v1/sessions", strings.NewReader(string(body)))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := (&http.Client{}).Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		var s struct {
+			ID string `json:"id"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&s); err != nil {
+			return err
+		}
+		a.win.Update(func() {
+			a.ptyActiveID = s.ID
+			a.ptyConn = nil
+			a.ptyTerm = nil
+		})
+		return nil
+	})
+}
+
 func (a *app) workspace(c *ui.Context, t *ui.Theme) {
+	// v3 M0：PTY 会话视图优先
+	if a.ptyActiveID != "" {
+		a.ptyView(c, t)
+		return
+	}
 	if !a.connOK {
 		a.errorState(c, t)
 		return
@@ -772,6 +917,28 @@ func (a *app) errorState(c *ui.Context, t *ui.Theme) {
 			a.win.Update(func() { a.connect() })
 		}
 	})
+}
+
+// fetchSessions 拉取 v3 PTY 会话列表。
+func (a *app) fetchSessions() {
+	resp, err := http.Get(a.cli.Base + "/api/v1/sessions")
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	var ss []struct {
+		ID       string `json:"id"`
+		Name     string `json:"name"`
+		Branch   string `json:"branch"`
+		Dir      string `json:"dir"`
+		Agent    string `json:"agent"`
+		Alive    bool   `json:"alive"`
+		ExitCode int    `json:"exit_code"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&ss) != nil {
+		return
+	}
+	a.win.Update(func() { a.ptySessions = ss })
 }
 
 // openCreate 打开创建面板。

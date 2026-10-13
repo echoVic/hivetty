@@ -13,7 +13,6 @@ TASK="${1:-未命名任务}"
 say()  { printf '%b\n' "$*"; }
 step() { printf '\033[1;36m▶ %s\033[0m\n' "$*"; }
 ok()   { printf '\033[1;32m✔ %s\033[0m\n' "$*"; }
-warn() { printf '\033[1;33m! %s\033[0m\n' "$*"; }
 
 say ""
 say "\033[1;37m[demo-agent]\033[0m 任务：${TASK}"
@@ -49,11 +48,24 @@ sleep 2.5
 step "验证改动…"
 git diff --stat
 # 安静降级：优先 gofmt 规范化（不打印"不可用"字样）；gofmt 不存在也不报错。
-# 历史上用 go vet，但 demo worktree 多次重跑会累积重复声明导致 vet 真失败，
-# 打印"go vet 不可用"会误导用户以为环境异常。
 gofmt -w . 2>/dev/null || true
 ok "检查通过"
 sleep 2.5
 
 ok "任务完成：${TASK}"
 say ""
+
+# ── M0 交互模式（v3 PTY 会话专用，由 AGENTOR_DEMO_INTERACTIVE=1 触发）──
+# 旧 /api/tasks 管道模式不会设置这个变量，行为与之前完全一致。
+if [ "${AGENTOR_DEMO_INTERACTIVE:-0}" = "1" ]; then
+    say ""
+    say "\033[1;33m[demo-agent]\033[0m 进入交互模式（输入 exit 退出）"
+    PS1='demo> '
+    while IFS= read -r -p "$PS1" line; do
+        case "$line" in
+            exit|quit) say "再见！"; exit 0 ;;
+            "") ;;
+            *) say "你输入了: $line" ;;
+        esac
+    done
+fi

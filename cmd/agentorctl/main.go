@@ -42,6 +42,8 @@ func main() {
 	case "create":
 		need(args, 2)
 		cmdCreate(base, args[1:])
+	case "sessions":
+		cmdSessions(base, args[1:])
 	case "status":
 		need(args, 2)
 		cmdStatus(base, args[1])

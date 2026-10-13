@@ -54,6 +54,11 @@ func main() {
 		// -repo 指定主仓库目录：演示环境根目录取其父目录，保证 worktree 相邻
 		base = filepath.Dir(*repo)
 	}
+	// 启动时把内嵌的 demo-agent.sh 写到磁盘（v3 PTY 会话会直接跑这个脚本，
+	// 不能依赖旧的 demo 模式残留文件）。
+	if _, err := engine.WriteDemoAgent(base); err != nil {
+		log.Fatalf("agentord: 写入 demo-agent.sh: %v", err)
+	}
 	agents, err := buildAgents(base, customAgents.specs, agentEnvFlag.specs)
 	if err != nil {
 		log.Fatalf("agentord: %v", err)
@@ -80,9 +85,10 @@ func main() {
 
 	addr := fmt.Sprintf("127.0.0.1:%d", *port)
 	log.Printf("agentord: 监听 %s", addr)
+	sm := engine.NewSessionManager(orch, agents)
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           newMux(orch, runner, agents),
+		Handler:           newMux(orch, runner, agents, sm),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -188,8 +194,9 @@ func toAgentView(a engine.Agent) agentView {
 	}
 }
 
-func newMux(orch *engine.Orchestrator, runner *engine.Runner, agents []engine.Agent) http.Handler {
+func newMux(orch *engine.Orchestrator, runner *engine.Runner, agents []engine.Agent, sm *engine.SessionManager) http.Handler {
 	mux := http.NewServeMux()
+	addSessionRoutes(mux, sm)
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

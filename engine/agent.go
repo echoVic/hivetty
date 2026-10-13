@@ -16,11 +16,12 @@ import (
 // 里以该 prompt 开始工作。内置注册表默认提供 demo（模拟 agent），并自动
 // 探测 PATH 里的真实 CLI agent（claude / codex / opencode）。
 type Agent struct {
-	Name string   // 注册标识，如 "demo"、"claude"
-	Bin  string   // 可执行文件名（走 PATH）或绝对路径
-	Args []string // prompt 之前的固定参数（如 claude: -p）
-	Env  []string // 附加环境变量 "K=V"（可选）
-	Desc string   // 一句话说明（供 UI/CLI 展示）
+	Name        string   // 注册标识，如 "demo"、"claude"
+	Bin         string   // 可执行文件名（走 PATH）或绝对路径
+	Args        []string // 管道模式（v2）：prompt 之前的固定参数（如 claude: -p）
+	Interactive []string // 交互模式（v3 PTY）：交互 TUI 的固定参数（claude/codex/opencode 默认空，直接跑 bin）
+	Env         []string // 附加环境变量 "K=V"（可选）
+	Desc        string   // 一句话说明（供 UI/CLI 展示）
 }
 
 // Command 返回启动命令：bin + 固定参数 + prompt（prompt 恒为最后一个参数）。
@@ -84,7 +85,8 @@ func (a *Agent) Info() AgentInfo {
 func DefaultAgents(baseDir string) []Agent {
 	agents := []Agent{
 		{Name: "demo", Bin: "bash", Args: []string{filepath.Join(baseDir, "demo-agent.sh")},
-			Desc: "内置模拟 agent：演示并行编排，不依赖外部 CLI"},
+			Interactive: []string{filepath.Join(baseDir, "demo-agent.sh")},
+			Desc:        "内置模拟 agent：演示并行编排，不依赖外部 CLI"},
 	}
 
 	// 真实 CLI coding agent 的常见非交互用法。
