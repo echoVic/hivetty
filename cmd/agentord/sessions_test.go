@@ -347,3 +347,65 @@ func TestSessionMultiTerminalDiffSendBackMergeAndArchive(t *testing.T) {
 	}
 	archResp2.Body.Close()
 }
+
+func TestSessionPatchNotifyAndReadRoutes(t *testing.T) {
+	ts, sm := newV3TestServer(t)
+	s, err := sm.Create(engine.CreateSessionRequest{Name: "orig", Agent: "test-sh", Kind: engine.SessionKindLocal})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// PATCH rename + status_text
+	patchReq, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/v1/sessions/"+s.ID,
+		strings.NewReader(`{"name":"前端服务","status_text":"vite :5173"}`))
+	patchReq.Header.Set("Content-Type", "application/json")
+	patchResp, err := http.DefaultClient.Do(patchReq)
+	if err != nil || patchResp.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH 失败: err=%v resp=%v", err, patchResp)
+	}
+	var sj server.SessionJSON
+	_ = json.NewDecoder(patchResp.Body).Decode(&sj)
+	patchResp.Body.Close()
+	if sj.Name != "前端服务" || sj.StatusText != "vite :5173" {
+		t.Fatalf("PATCH 后字段异常: %+v", sj)
+	}
+
+	// 清除 status_text
+	clrReq, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/v1/sessions/"+s.ID,
+		strings.NewReader(`{"status_text":""}`))
+	clrReq.Header.Set("Content-Type", "application/json")
+	clrResp, err := http.DefaultClient.Do(clrReq)
+	if err != nil || clrResp.StatusCode != http.StatusOK {
+		t.Fatalf("清除 status_text 失败: err=%v resp=%v", err, clrResp)
+	}
+	sj = server.SessionJSON{}
+	_ = json.NewDecoder(clrResp.Body).Decode(&sj)
+	clrResp.Body.Close()
+	if sj.StatusText != "" || sj.Name != "前端服务" {
+		t.Fatalf("清除 status_text 后字段异常: %+v", sj)
+	}
+
+	// POST /notify & POST /read
+	nResp, err := http.Post(ts.URL+"/api/v1/sessions/"+s.ID+"/notify", "application/json",
+		strings.NewReader(`{"title":"Claude","body":"需要审批"}`))
+	if err != nil || nResp.StatusCode != http.StatusOK {
+		t.Fatalf("notify 失败: err=%v resp=%v", err, nResp)
+	}
+	sj = server.SessionJSON{}
+	_ = json.NewDecoder(nResp.Body).Decode(&sj)
+	nResp.Body.Close()
+	if sj.UnreadCount != 1 || sj.LastNotify == nil || sj.LastNotify.Body != "需要审批" {
+		t.Fatalf("notify 后字段异常: %+v", sj)
+	}
+
+	rResp, err := http.Post(ts.URL+"/api/v1/sessions/"+s.ID+"/read", "application/json", nil)
+	if err != nil || rResp.StatusCode != http.StatusOK {
+		t.Fatalf("read 失败: err=%v resp=%v", err, rResp)
+	}
+	sj = server.SessionJSON{}
+	_ = json.NewDecoder(rResp.Body).Decode(&sj)
+	rResp.Body.Close()
+	if sj.UnreadCount != 0 {
+		t.Fatalf("read 后 unread_count 应为 0，实际 %d", sj.UnreadCount)
+	}
+}

@@ -361,3 +361,107 @@ func TestSessionAgentKeepShellFallback(t *testing.T) {
 		return !s.Alive() && st == AgentStateExited
 	})
 }
+
+func TestSessionWorkspaceMetadataNotifyRenameStatus(t *testing.T) {
+	repoA := newGitRepoForSessions(t)
+	repoB := filepath.Join(t.TempDir(), "other-proj")
+	if err := os.MkdirAll(repoB, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, repoB, "init", "-b", "dev")
+	gitCmd(t, repoB, "config", "user.email", "t@example.com")
+	gitCmd(t, repoB, "config", "user.name", "t")
+	writeFile(t, filepath.Join(repoB, "f.txt"), "hi\n")
+	gitCmd(t, repoB, "add", ".")
+	gitCmd(t, repoB, "commit", "-m", "init")
+
+	sm := newSessionTestManager(t, repoA, Agent{Name: "shell", Bin: "sh", Desc: "sh"})
+	// 不传 Name 的 shell 默认随初始目录命名为 "repo"，且指定 Dir 可打开任意项目
+	s, err := sm.Create(CreateSessionRequest{Agent: "shell", Kind: SessionKindLocal, Dir: repoA})
+	if err != nil {
+		t.Fatalf("Create local shell: %v", err)
+	}
+	info := s.Info()
+	if info.Name != "repo" || info.Cwd != repoA || info.Branch != "main" {
+		t.Fatalf("初始元数据异常: %+v", info)
+	}
+
+	// 通过 OSC 7 切目录到 repoB：Name、Cwd 与 Branch 自动更新
+	_, _ = s.PTY().Write([]byte("printf '\\033]7;file://localhost" + repoB + "\\007'\n"))
+	waitFor(t, 3*time.Second, "OSC 7 更新 CWD/Branch", func() bool {
+		inf := s.Info()
+		return inf.Cwd == repoB && inf.Branch == "dev" && inf.Name == "other-proj" && !inf.Dirty
+	})
+
+	// 写入未跟踪文件，验证 Dirty 标记与 DirEntries 多终端去重聚合
+	writeFile(t, filepath.Join(repoB, "dirty.txt"), "wip\n")
+	if _, err := sm.AddTerminal(s.ID, "shell", "aux", []string{"sh"}); err != nil {
+		t.Fatalf("AddTerminal: %v", err)
+	}
+	// aux 默认继承 repoB；把它切到 repoA（并再发应用标题）
+	terms := s.Terminals()
+	_, _ = terms[1].PTY.Write([]byte("printf '\\033]7;file://localhost" + repoA + "\\007'\n"))
+	waitFor(t, 3*time.Second, "多窗格 DirEntries 聚合并标记 dirty", func() bool {
+		s.mu.Lock()
+		s.dirBranchCache = nil
+		s.mu.Unlock()
+		inf := s.Info()
+		return len(inf.DirEntries) == 2 && inf.Dirty
+	})
+
+	// 验证 meaningfulTermTitle 过滤 user@host:path，采纳应用标题
+	if got := meaningfulTermTitle("bytedance@MacBook:~/Documents/GitHub/agentor"); got != "" {
+		t.Fatalf("user@host:path 应过滤: %q", got)
+	}
+	if got := meaningfulTermTitle("agy --conversation=abc"); got != "agy --conversation=abc" {
+		t.Fatalf("应用标题应保留: %q", got)
+	}
+
+	// Rename 后锁定名称，再设自定义状态与通知
+	if _, err := sm.Rename(s.ID, "后端联调"); err != nil {
+		t.Fatalf("Rename: %v", err)
+	}
+	if _, err := sm.SetStatus(s.ID, "API running"); err != nil {
+		t.Fatalf("SetStatus: %v", err)
+	}
+	if _, err := sm.Notify(s.ID, "Claude", "等待权限确认"); err != nil {
+		t.Fatalf("Notify: %v", err)
+	}
+	info = s.Info()
+	if info.Name != "后端联调" || info.StatusText != "API running" || info.UnreadCount != 1 || info.LastNotify == nil || info.LastNotify.Body != "等待权限确认" {
+		t.Fatalf("重命名/状态/通知元数据异常: %+v", info)
+	}
+	if _, err := sm.ClearUnread(s.ID); err != nil {
+		t.Fatalf("ClearUnread: %v", err)
+	}
+	if got := s.Info().UnreadCount; got != 0 {
+		t.Fatalf("ClearUnread 后 unread 应为 0，实际 %d", got)
+	}
+}
+
+func TestParseLsofListeningPortsAndDescendants(t *testing.T) {
+	children := map[int][]int{
+		100: {101, 102},
+		102: {103},
+		200: {201},
+	}
+	desc := collectDescendantPIDs([]int{100}, children)
+	if len(desc) != 4 || desc[0] != 100 || desc[1] != 101 || desc[2] != 102 || desc[3] != 103 {
+		t.Fatalf("collectDescendantPIDs 结果异常: %v", desc)
+	}
+
+	raw := strings.Join([]string{
+		"p101",
+		"f5",
+		"n127.0.0.1:3000",
+		"n*:5173",
+		"p103",
+		"f8",
+		"n[::1]:3000",
+		"n[::]:8080",
+	}, "\n")
+	ports := parseLsofListeningPorts(raw)
+	if len(ports) != 3 || ports[0] != 3000 || ports[1] != 5173 || ports[2] != 8080 {
+		t.Fatalf("parseLsofListeningPorts 结果异常: %v", ports)
+	}
+}

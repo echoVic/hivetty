@@ -9,7 +9,7 @@ import (
 	"agentor/client"
 )
 
-// openCreate 打开新建会话弹窗，并按当前仓库是否为 git 自动挑选默认会话类型和 agent。
+// openCreate 打开新建 Worktree / Agent 会话弹窗（⇧⌘N），并按当前仓库与选中工作区预填默认项。
 func (a *app) openCreate() {
 	a.createOpen = true
 	a.fErr = ""
@@ -17,6 +17,11 @@ func (a *app) openCreate() {
 		a.fKind = 0 // Worktree 隔离
 	} else {
 		a.fKind = 1 // 本地目录
+	}
+	if s := a.selSession(); s != nil && liveSessionDir(s) != "" {
+		a.fDir = liveSessionDir(s)
+	} else {
+		a.fDir = a.repoDir
 	}
 	if a.fAgent == "" {
 		a.fAgent = a.defaultModalAgent()
@@ -57,8 +62,8 @@ func parseAgentOption(opt string) string {
 // newSessionModal 渲染新建 Worktree / Agent 会话弹窗（ui.Modal + ui.Field）。
 func (a *app) newSessionModal(c *ui.Context, t *ui.Theme) {
 	ui.Column(c).Width(540).Background(ui.Hex(tkSurface)).Radius(10).Padding(24).Gap(14).Children(func() {
-		ui.Text(c, "新建会话").FontSize(18).Bold()
-		ui.Text(c, "每个 Worktree 会话在独立分支和目录中运行真实终端或 coding agent").
+		ui.Text(c, "新建 Worktree / Agent 会话").FontSize(18).Bold()
+		ui.Text(c, "日常打开本地终端直接按 ⌘N；这里用于创建 Worktree 并行分支或指定 Agent 会话").
 			FontSize(12).TextColor(t.TextMuted)
 
 		ui.Field(c, "模式", func() {
@@ -70,7 +75,7 @@ func (a *app) newSessionModal(c *ui.Context, t *ui.Theme) {
 			if a.fKind == 0 {
 				return "自动创建独立 git worktree 与分支，可随时 ⌘D Diff 评审、回传批注、合并回 main"
 			}
-			return "直接在当前仓库目录里开一个新的独立终端会话"
+			return "在指定项目目录直接开启一个会话（可手动切换任意项目路径）"
 		}())
 
 		opts := make([]string, 0, len(a.agents))
@@ -88,6 +93,10 @@ func (a *app) newSessionModal(c *ui.Context, t *ui.Theme) {
 		if a.fKind == 0 {
 			ui.Field(c, "分支（可选）", func() {
 				ui.TextInput(c.Key("ns-branch"), &a.fBranch).Placeholder("留空自动 feat/<id>")
+			})
+		} else {
+			ui.Field(c, "工作目录（可选）", func() {
+				ui.TextInput(c.Key("ns-dir"), &a.fDir).Placeholder(a.repoDir)
 			})
 		}
 
@@ -134,6 +143,9 @@ func (a *app) submitNewSession() {
 		Branch: strings.TrimSpace(a.fBranch),
 		Prompt: a.fPrompt,
 		Kind:   kind,
+	}
+	if kind == "local" {
+		req.Dir = strings.TrimSpace(a.fDir)
 	}
 
 	go func() {

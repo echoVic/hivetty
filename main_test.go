@@ -111,14 +111,14 @@ func TestWorkbenchRenderAndSessionSwitch(t *testing.T) {
 
 	tt := ui.NewTester(a.view, 1100, 700)
 
-	for _, want := range []string{"agentor", "demo-repo", "feat/login", "空闲", "待确认", "2 会话 · 3 agents"} {
+	for _, want := range []string{"demo-repo", "修复登录超时", "feat/login", "⏳ Waiting", "● Idle", "＋ Worktree"} {
 		if !tt.HasText(want) {
 			t.Errorf("缺少文本 %q，实际: %q", want, tt.Texts())
 		}
 	}
 
 	// 点击切换到第二个 worktree 会话
-	if err := tt.Click("feat/login"); err != nil {
+	if err := tt.Click("修复登录超时"); err != nil {
 		t.Fatalf("点击会话失败: %v", err)
 	}
 	if a.selID != "s-2" {
@@ -131,21 +131,41 @@ func TestWorkbenchRenderAndSessionSwitch(t *testing.T) {
 		t.Fatalf("⌘1 应切回 s-1，实际 %q", a.selID)
 	}
 
-	// ⌘B 收起再展开左侧会话栏
+	// ⌘B 收起再展开左侧工作区栏；收起后顶部终端标签栏左侧仍保留展开按钮
 	tt.Key(ui.Cmd, ui.KeyB)
 	if a.sidebarOpen {
-		t.Fatalf("⌘B 应收起会话栏")
+		t.Fatalf("⌘B 应收起工作区栏")
 	}
-	if tt.HasText("2 会话 · 3 agents") {
-		t.Errorf("收起后不应渲染侧栏底部计数")
+	if tt.HasText("＋ Worktree") {
+		t.Errorf("收起后不应渲染侧栏底部 Worktree 入口")
+	}
+	if err := tt.Click("切换工作区栏"); err != nil {
+		t.Fatalf("收起侧栏后点击顶部展开按钮失败: %v", err)
+	}
+	if !a.sidebarOpen {
+		t.Fatalf("点击顶部切换工作区栏按钮应恢复展开侧栏")
+	}
+	tt.Key(ui.Cmd, ui.KeyB)
+	if a.sidebarOpen {
+		t.Fatalf("⌘B 应再次收起工作区栏")
 	}
 	tt.Key(ui.Cmd, ui.KeyB)
 	if !a.sidebarOpen {
-		t.Fatalf("再次 ⌘B 应展开会话栏")
+		t.Fatalf("再次 ⌘B 应展开工作区栏")
 	}
 }
 
-// TestTerminalTabsAndSplitPane 验证多终端 Tab 切换、水平/垂直分屏（⌘\ / ⇧⌘\）与 ⌘F 终端查找栏。
+func countRoleName(tt *ui.Tester, role ui.Role, name string) int {
+	n := 0
+	for _, info := range tt.AccessAll() {
+		if info.Role == role && info.Name == name {
+			n++
+		}
+	}
+	return n
+}
+
+// TestTerminalTabsAndSplitPane 验证多终端 Tab 切换、递归左右/上下分屏（⌘D / ⇧⌘D）、无重复按钮与 ⌘F 终端查找栏。
 func TestTerminalTabsAndSplitPane(t *testing.T) {
 	a := newTestWorkbench()
 	attachFakeTerm(t, a, "s-1", "agent", "alpha\nbeta needle\n")
@@ -153,26 +173,50 @@ func TestTerminalTabsAndSplitPane(t *testing.T) {
 
 	tt := ui.NewTester(a.view, 1100, 700)
 
+	// 单窗格时顶部分屏与 Diff 按钮各自仅渲染 1 处（无多余全局顶栏重复）
+	for _, btn := range []string{"左右分屏", "上下分屏", "Diff"} {
+		if got := countRoleName(tt, ui.RoleButton, btn); got != 1 {
+			t.Fatalf("初始单窗格按钮 %q 应仅出现 1 次，实际 %d 次", btn, got)
+		}
+	}
+
 	// 切换到第二个终端 Tab "build"
 	if err := tt.Click("build"); err != nil {
 		t.Fatalf("点击终端 Tab 失败: %v", err)
 	}
-	if su := a.sessionViewState(&a.sessions[0]); su.activeTID != "t-2" {
-		t.Fatalf("期望 activeTID=t-2，实际 %q", su.activeTID)
-	}
-
-	// ⌘\ 开启左右分屏（s-1 已有 2 个终端，应直接绑定另一个终端到 splitTID）
-	tt.Key(ui.Cmd, ui.KeyBackslash)
 	su := a.sessionViewState(&a.sessions[0])
-	if su.splitMode != 1 || su.splitTID == "" {
-		t.Fatalf("⌘\\ 应开启左右分屏并选中第二终端，实际 mode=%d splitTID=%q", su.splitMode, su.splitTID)
+	if su.activeTID() != "t-2" {
+		t.Fatalf("期望 activeTID=t-2，实际 %q", su.activeTID())
 	}
 
-	// ⇧⌘\ 切换为上下分屏
-	tt.Key(ui.Cmd|ui.Shift, ui.KeyBackslash)
-	if su.splitMode != 2 {
-		t.Fatalf("⇧⌘\\ 应切换为上下分屏，实际 mode=%d", su.splitMode)
+	// Ctrl+D 不应触发 GUI 分屏（应保留透传给终端做 EOF）
+	tt.Key(ui.Ctrl, ui.KeyD)
+	if su.isSplit() {
+		t.Fatalf("Ctrl+D 不应触发分屏")
 	}
+
+	// ⌘D 左右分屏（把另一标签拆分到右侧窗格）
+	tt.Key(ui.Cmd, ui.KeyD)
+	if !su.isSplit() || su.root.dir != splitHorizontal || len(su.leaves()) != 2 {
+		t.Fatalf("⌘D 应建立左右 2 窗格，实际 isSplit=%v leaves=%d", su.isSplit(), len(su.leaves()))
+	}
+
+	// 在聚焦的副窗格再按 ⇧⌘D 嵌套上下分屏（树里达到 3 个叶子窗格）
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyD)
+	if len(su.leaves()) != 3 {
+		t.Fatalf("嵌套 ⇧⌘D 后应有 3 个叶子窗格，实际 %d", len(su.leaves()))
+	}
+
+	// 切回左窗格（t-2）再切回 agent 窗格，然后 ⌘F 打开查找栏
+	tt.Key(ui.Cmd, ui.KeyBracketLeft)
+	tt.Key(ui.Cmd, ui.KeyBracketLeft)
+	if su.activeTID() != "t-2" && su.activeTID() != "agent" {
+		t.Fatalf("切回窗格后 activeTID 异常: %q", su.activeTID())
+	}
+	if leaf := su.findLeafByTID("agent"); leaf != nil {
+		su.focusedPaneID = leaf.id
+	}
+	tt.Frame()
 
 	// ⌘F 打开终端查找栏，输入关键词后 Escape 关闭
 	tt.Key(ui.Cmd, ui.KeyF)
@@ -186,6 +230,18 @@ func TestTerminalTabsAndSplitPane(t *testing.T) {
 	tt.Key(0, ui.KeyEscape)
 	if a.termFinding {
 		t.Fatalf("Escape 应关闭终端查找栏")
+	}
+
+	// 即使在 3 窗格分屏 + 收起侧栏时，Diff 按钮也只出现在右上窗格且可点击打开
+	tt.Key(ui.Cmd, ui.KeyB)
+	if got := countRoleName(tt, ui.RoleButton, "Diff"); got != 1 {
+		t.Fatalf("分屏且收起侧栏后 Diff 按钮仍应只出现 1 次，实际 %d 次", got)
+	}
+	if err := tt.Click("Diff"); err != nil {
+		t.Fatalf("点击 Diff 按钮失败: %v", err)
+	}
+	if !a.diffOpen {
+		t.Fatalf("点击 Diff 按钮应打开 Diff 抽屉")
 	}
 }
 
@@ -220,10 +276,10 @@ func TestDiffDrawerAndInlineAnnotations(t *testing.T) {
 
 	tt := ui.NewTester(a.view, 1240, 760)
 
-	// ⌘D 呼出右侧 Diff 评审抽屉
-	tt.Key(ui.Cmd, ui.KeyD)
+	// ⇧⌘G 呼出右侧 Diff 评审抽屉
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyG)
 	if !a.diffOpen {
-		t.Fatalf("⌘D 应打开右侧 Diff 抽屉")
+		t.Fatalf("⇧⌘G 应打开右侧 Diff 抽屉")
 	}
 	if !tt.HasText("Diff 评审") || !tt.HasText("1 文件 · +2 −0") {
 		t.Errorf("缺少 Diff 抽屉标题或统计，文本: %q", tt.Texts())
@@ -294,21 +350,21 @@ func TestDiffDrawerAndInlineAnnotations(t *testing.T) {
 	}
 }
 
-// TestNewSessionModal 验证 ⌘N 打开新建会话弹窗、非 git 仓库自动回退本地目录以及 Escape 关闭。
+// TestNewSessionModal 验证 ⇧⌘N 打开新建 Worktree / Agent 会话弹窗、非 git 仓库自动回退本地目录以及 Escape 关闭。
 func TestNewSessionModal(t *testing.T) {
 	a := newTestWorkbench()
 	a.repoIsGit = false
 	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
 
 	tt := ui.NewTester(a.view, 1100, 700)
-	tt.Key(ui.Cmd, ui.KeyN)
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyN)
 	if !a.createOpen {
-		t.Fatalf("⌘N 应打开新建会话弹窗")
+		t.Fatalf("⇧⌘N 应打开新建会话弹窗")
 	}
 	if a.fKind != 1 {
 		t.Errorf("非 git 目录默认应选本地目录(1)，实际 %d", a.fKind)
 	}
-	if !tt.HasText("新建会话") {
+	if !tt.HasText("新建 Worktree / Agent 会话") {
 		t.Errorf("弹窗未渲染，文本: %q", tt.Texts())
 	}
 
@@ -317,10 +373,10 @@ func TestNewSessionModal(t *testing.T) {
 		t.Fatalf("Escape 应关闭弹窗")
 	}
 
-	// 弹窗关闭后外部快捷键（⌘D）仍正常生效
-	tt.Key(ui.Cmd, ui.KeyD)
+	// 弹窗关闭后外部快捷键（⇧⌘G）仍正常生效
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyG)
 	if !a.diffOpen {
-		t.Fatalf("关闭弹窗后 ⌘D 应正常切换 Diff 抽屉")
+		t.Fatalf("关闭弹窗后 ⇧⌘G 应正常切换 Diff 抽屉")
 	}
 }
 
@@ -384,7 +440,9 @@ func TestExitedTerminalActionBarAndResumeExtract(t *testing.T) {
 	a.sessions[0].Terminals[1].Alive = false
 	a.sessions[0].Terminals[1].ExitCode = 1
 	su := a.sessionViewState(&a.sessions[0])
-	su.activeTID = "t-2"
+	if leaf := su.focusedLeaf(); leaf != nil {
+		leaf.activeTID = "t-2"
+	}
 	attachFakeTerm(t, a, "s-1", "t-2", "bye\n")
 	if entry := a.termViews[termKey("s-1", "t-2")]; entry != nil {
 		entry.exited = true
@@ -405,36 +463,41 @@ func TestTerminalShortcutsTabsSplitAndZoom(t *testing.T) {
 
 	tt := ui.NewTester(a.view, 1100, 700)
 	su := a.sessionViewState(&a.sessions[0])
-	if su.activeTID != "agent" {
-		t.Fatalf("初始应选中主终端，实际 %q", su.activeTID)
+	if su.activeTID() != "agent" {
+		t.Fatalf("初始应选中主终端，实际 %q", su.activeTID())
 	}
 
 	// ⇧⌘] 切换到下一个 Tab，⇧⌘[ 切回
 	tt.Key(ui.Cmd|ui.Shift, ui.KeyBracketRight)
-	if su.activeTID != "t-2" {
-		t.Fatalf("⇧⌘] 应切到 t-2，实际 %q", su.activeTID)
+	if su.activeTID() != "t-2" {
+		t.Fatalf("⇧⌘] 应切到 t-2，实际 %q", su.activeTID())
 	}
 	tt.Key(ui.Cmd|ui.Shift, ui.KeyBracketLeft)
-	if su.activeTID != "agent" {
-		t.Fatalf("⇧⌘[ 应切回 agent，实际 %q", su.activeTID)
+	if su.activeTID() != "agent" {
+		t.Fatalf("⇧⌘[ 应切回 agent，实际 %q", su.activeTID())
 	}
 
-	// 开启分屏后 ⌘] 切换窗格焦点；聚焦主终端时 ⌘W 优雅退出分屏不崩溃
-	tt.Key(ui.Cmd, ui.KeyBackslash)
-	if su.splitMode != 1 || su.focusedPane != 0 {
-		t.Fatalf("⌘\\ 后状态异常: mode=%d pane=%d", su.splitMode, su.focusedPane)
+	// ⌘D 左右分屏，⌘] / ⌘[ 切换窗格焦点，⌘W 关闭当前分屏窗格
+	tt.Key(ui.Cmd, ui.KeyD)
+	ls := su.leaves()
+	if len(ls) != 2 {
+		t.Fatalf("⌘D 后应有 2 个窗格，实际 %d", len(ls))
 	}
-	tt.Key(ui.Cmd, ui.KeyBracketRight)
-	if su.focusedPane != 1 {
-		t.Fatalf("⌘] 应切换焦点到副窗格，实际 %d", su.focusedPane)
+	firstPaneID, secondPaneID := ls[0].id, ls[1].id
+	if su.focusedPaneID != secondPaneID {
+		t.Fatalf("分屏后应聚焦新窗格 %s，实际 %s", secondPaneID, su.focusedPaneID)
 	}
 	tt.Key(ui.Cmd, ui.KeyBracketLeft)
-	if su.focusedPane != 0 {
-		t.Fatalf("⌘[ 应切回主窗格，实际 %d", su.focusedPane)
+	if su.focusedPaneID != firstPaneID {
+		t.Fatalf("⌘[ 应切回左窗格 %s，实际 %s", firstPaneID, su.focusedPaneID)
+	}
+	tt.Key(ui.Cmd, ui.KeyBracketRight)
+	if su.focusedPaneID != secondPaneID {
+		t.Fatalf("⌘] 应切到右窗格 %s，实际 %s", secondPaneID, su.focusedPaneID)
 	}
 	tt.Key(ui.Cmd, ui.KeyW)
-	if su.splitMode != 0 || su.focusedPane != 0 {
-		t.Fatalf("分屏下 ⌘W 应退出分屏，实际 mode=%d pane=%d", su.splitMode, su.focusedPane)
+	if su.isSplit() {
+		t.Fatalf("⌘W 应关闭当前分屏窗格，实际仍处于分屏 leaves=%d", len(su.leaves()))
 	}
 
 	// 字体缩放上限/下限/重置
@@ -449,5 +512,81 @@ func TestTerminalShortcutsTabsSplitAndZoom(t *testing.T) {
 	a.applyTermZoom(terminal.Zoom{Reset: true})
 	if a.currentTermFontSize() != defaultTermFontSize {
 		t.Fatalf("Reset 应回到 %v，实际 %v", defaultTermFontSize, a.currentTermFontSize())
+	}
+}
+
+func TestCmuxSidebarMetadataAndUnreadJump(t *testing.T) {
+	a := newTestWorkbench()
+	now := time.Now()
+	a.sessions[0].Cwd = "/tmp/web-app"
+	a.sessions[0].Branch = "dev"
+	a.sessions[0].Dirty = true
+	a.sessions[0].DirEntries = []client.DirEntry{
+		{Cwd: "/tmp/web-app", Branch: "dev", Dirty: true},
+		{Cwd: "/tmp/api-srv", Branch: "main", Dirty: false},
+	}
+	a.sessions[0].Ports = []int{3000, 5173}
+	a.sessions[0].StatusText = "vite dev server"
+
+	a.sessions[1].UnreadCount = 2
+	a.sessions[1].LastNotify = &client.SessionNotification{
+		Title: "Claude",
+		Body:  "请确认文件写入",
+		At:    now,
+	}
+
+	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+	attachFakeTerm(t, a, "s-2", "agent", "waiting\n")
+
+	tt := ui.NewTester(a.view, 1200, 700)
+	for _, want := range []string{"/tmp/web-app", "dev*", "/tmp/api-srv", "main", ":3000 :5173", "· vite dev server", "● 2", "🔔 1", "Claude: 请确认文件写入"} {
+		if !tt.HasText(want) {
+			t.Errorf("cmux 侧栏/顶栏缺少 %q，实际: %q", want, tt.Texts())
+		}
+	}
+
+	// ⇧⌘U 跳转到最新未读工作区并清零未读计数
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyU)
+	if a.selID != "s-2" {
+		t.Fatalf("⇧⌘U 应跳转到未读工作区 s-2，实际 %q", a.selID)
+	}
+	if a.sessions[1].UnreadCount != 0 {
+		t.Fatalf("跳转后 s-2 未读计数应清零，实际 %d", a.sessions[1].UnreadCount)
+	}
+	if tt.HasText("● 2") || tt.HasText("🔔 1") {
+		t.Errorf("清零后不应再显示未读角标，文本: %q", tt.Texts())
+	}
+}
+
+func TestCmuxQuickNewAndRenameModal(t *testing.T) {
+	a := newTestWorkbench()
+	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+
+	tt := ui.NewTester(a.view, 1100, 700)
+	// ⌘N 零弹窗秒开（不打开 createOpen）
+	tt.Key(ui.Cmd, ui.KeyN)
+	if a.createOpen {
+		t.Fatalf("⌘N 不应弹出新建模态框")
+	}
+
+	// ⇧⌘R 打开重命名弹窗，Escape 取消；再打开并提交
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyR)
+	if !a.renameOpen || !tt.HasText("重命名工作区") {
+		t.Fatalf("⇧⌘R 应打开重命名工作区弹窗")
+	}
+	tt.Key(0, ui.KeyEscape)
+	if a.renameOpen {
+		t.Fatalf("Escape 应关闭重命名弹窗")
+	}
+
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyR)
+	a.renameName = "我的核心工作区"
+	a.submitRename()
+	tt.Frame()
+	if a.renameOpen {
+		t.Fatalf("提交后重命名弹窗应关闭")
+	}
+	if a.sessions[0].Name != "我的核心工作区" || !tt.HasText("我的核心工作区") {
+		t.Errorf("工作区名称未更新，实际 name=%q texts=%q", a.sessions[0].Name, tt.Texts())
 	}
 }

@@ -20,7 +20,7 @@ import (
 // cmdSessions 处理 `agentorctl sessions ...` 子命令。
 func cmdSessions(base string, args []string) {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "用法: agentorctl sessions new|list|attach|term|diff|merge|archive")
+		fmt.Fprintln(os.Stderr, "用法: agentorctl sessions new|list|attach|term|diff|merge|archive|rename|status|notify|read")
 		os.Exit(2)
 	}
 	switch args[0] {
@@ -57,6 +57,27 @@ func cmdSessions(base string, args []string) {
 			fatal(fmt.Errorf("archive 需要 <sid>"))
 		}
 		ctlSessionsArchive(base, args[1])
+	case "rename":
+		if len(args) < 3 {
+			fatal(fmt.Errorf("rename 需要 <sid> <name>"))
+		}
+		ctlSessionsPatch(base, args[1], map[string]string{"name": strings.Join(args[2:], " ")})
+	case "status":
+		if len(args) < 2 {
+			fatal(fmt.Errorf("status 需要 <sid> [text]"))
+		}
+		txt := ""
+		if len(args) >= 3 {
+			txt = strings.Join(args[2:], " ")
+		}
+		ctlSessionsPatch(base, args[1], map[string]string{"status_text": txt})
+	case "notify":
+		ctlSessionsNotify(base, args[1:])
+	case "read":
+		if len(args) < 2 {
+			fatal(fmt.Errorf("read 需要 <sid>"))
+		}
+		ctlSessionsRead(base, args[1])
 	default:
 		fmt.Fprintf(os.Stderr, "未知 sessions 子命令 %q\n", args[0])
 		os.Exit(2)
@@ -69,6 +90,10 @@ type sessionView struct {
 	Kind        string `json:"kind"`
 	Branch      string `json:"branch"`
 	Dir         string `json:"dir"`
+	Cwd         string `json:"cwd"`
+	Ports       []int  `json:"ports"`
+	StatusText  string `json:"status_text"`
+	UnreadCount int    `json:"unread_count"`
 	Agent       string `json:"agent"`
 	AgentState  string `json:"agent_state"`
 	ReviewState string `json:"review_state"`
@@ -86,7 +111,7 @@ func ctlSessionsList(base string) {
 		fmt.Println("（无 v3 会话）")
 		return
 	}
-	fmt.Printf("%-10s %-14s %-9s %-16s %-8s %-8s %-6s %s\n", "ID", "名称", "类型", "分支", "agent", "状态", "终端", "评审")
+	fmt.Printf("%-10s %-14s %-9s %-16s %-8s %-8s %-6s %-12s %s\n", "ID", "名称", "类型", "分支", "agent", "状态", "终端", "端口", "未读/状态")
 	for _, s := range ss {
 		kind := s.Kind
 		if kind == "" {
@@ -96,12 +121,23 @@ func ctlSessionsList(base string) {
 		if st == "" {
 			st = "-"
 		}
-		rv := s.ReviewState
-		if rv == "" {
-			rv = "-"
+		var portStrs []string
+		for _, p := range s.Ports {
+			portStrs = append(portStrs, fmt.Sprintf(":%d", p))
 		}
-		fmt.Printf("%-10s %-14s %-9s %-16s %-8s %-8s %-6d %s\n",
-			s.ID, s.Name, kind, s.Branch, s.Agent, st, len(s.Terminals), rv)
+		portsCol := "-"
+		if len(portStrs) > 0 {
+			portsCol = strings.Join(portStrs, ",")
+		}
+		note := s.StatusText
+		if s.UnreadCount > 0 {
+			note = fmt.Sprintf("[%d未读] %s", s.UnreadCount, note)
+		}
+		if strings.TrimSpace(note) == "" {
+			note = s.ReviewState
+		}
+		fmt.Printf("%-10s %-14s %-9s %-16s %-8s %-8s %-6d %-12s %s\n",
+			s.ID, s.Name, kind, s.Branch, s.Agent, st, len(s.Terminals), portsCol, strings.TrimSpace(note))
 	}
 }
 
@@ -109,14 +145,15 @@ func ctlSessionsNew(base string, args []string) {
 	fs := flag.NewFlagSet("sessions new", flag.ExitOnError)
 	var (
 		name   = fs.String("name", "", "会话名")
-		agent  = fs.String("agent", "demo", "agent 名（shell / demo / claude …）")
+		agent  = fs.String("agent", "shell", "agent 名（shell / claude / codex / demo …）")
 		kind   = fs.String("kind", "", "会话类型：local | worktree（空则自动）")
+		dir    = fs.String("dir", "", "工作目录（仅 local 会话）")
 		branch = fs.String("branch", "", "分支（空则自动）")
 		prompt = fs.String("prompt", "", "初始 prompt（bracketed paste 预填，不自动回车）")
 	)
 	_ = fs.Parse(args)
 	body, _ := json.Marshal(map[string]string{
-		"name": *name, "agent": *agent, "kind": *kind, "branch": *branch, "prompt": *prompt,
+		"name": *name, "agent": *agent, "kind": *kind, "dir": *dir, "branch": *branch, "prompt": *prompt,
 	})
 	resp, err := http.Post(base+"/api/v1/sessions", "application/json", strings.NewReader(string(body)))
 	if err != nil {
@@ -129,8 +166,62 @@ func ctlSessionsNew(base string, args []string) {
 	}
 	var s sessionView
 	_ = json.NewDecoder(resp.Body).Decode(&s)
-	fmt.Printf("✔ 会话 %s（kind=%s，agent=%s，branch=%s）\n", s.ID, s.Kind, s.Agent, s.Branch)
+	fmt.Printf("✔ 会话 %s（kind=%s，agent=%s，branch=%s，dir=%s）\n", s.ID, s.Kind, s.Agent, s.Branch, s.Dir)
 	fmt.Printf("  attach: agentorctl sessions attach %s\n", s.ID)
+}
+
+func ctlSessionsPatch(base, sid string, payload map[string]string) {
+	body, _ := json.Marshal(payload)
+	req, _ := http.NewRequest(http.MethodPatch, base+"/api/v1/sessions/"+sid, bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		fatal(fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b))))
+	}
+	var s sessionView
+	_ = json.NewDecoder(resp.Body).Decode(&s)
+	fmt.Printf("✔ %s（name=%q, status=%q）\n", s.ID, s.Name, s.StatusText)
+}
+
+func ctlSessionsNotify(base string, args []string) {
+	fs := flag.NewFlagSet("sessions notify", flag.ExitOnError)
+	title := fs.String("title", "", "通知标题")
+	_ = fs.Parse(args)
+	rest := fs.Args()
+	if len(rest) < 2 {
+		fatal(fmt.Errorf("notify 需要 <sid> <message>"))
+	}
+	sid := rest[0]
+	msg := strings.Join(rest[1:], " ")
+	body, _ := json.Marshal(map[string]string{"title": *title, "body": msg})
+	resp, err := http.Post(base+"/api/v1/sessions/"+sid+"/notify", "application/json", bytes.NewReader(body))
+	if err != nil {
+		fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		fatal(fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b))))
+	}
+	fmt.Printf("✔ 已向 %s 发送通知\n", sid)
+}
+
+func ctlSessionsRead(base, sid string) {
+	resp, err := http.Post(base+"/api/v1/sessions/"+sid+"/read", "application/json", nil)
+	if err != nil {
+		fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		fatal(fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b))))
+	}
+	fmt.Printf("✔ 已清除 %s 未读标记\n", sid)
 }
 
 func ctlSessionsTerm(base, sid string) {

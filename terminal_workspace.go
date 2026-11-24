@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/egoist/mygo"
@@ -19,26 +21,332 @@ import (
 // termEntry 持有单个后台 PTY 的前端 Terminal 渲染实例与 WebSocket 连接，
 // 按 sid/tid 缓存，切会话或切 Tab 时不中断渲染与 scrollback。
 type termEntry struct {
-	key        string
-	sid        string
-	tid        string
-	gen        int
-	term       *terminal.Terminal
-	conn       *wsConn
-	connecting bool
-	err        string
-	exited     bool
-	exitCode   int
-	liveTitle  string
+	key             string
+	sid             string
+	tid             string
+	gen             int
+	term            *terminal.Terminal
+	conn            *wsConn
+	connecting      bool
+	err             string
+	exited          bool
+	exitCode        int
+	liveTitle       string
+	notifyRingUntil time.Time
 }
 
-// sessionUI 保存每个会话在前端的终端视图状态（选中 Tab、分屏模式与比例）。
+type splitDir int
+
+const (
+	splitNone       splitDir = iota
+	splitHorizontal          // 左右分屏 [ | ] → ui.SplitPercent
+	splitVertical            // 上下分屏 [ - ] → ui.SplitVerticalPercent
+)
+
+// paneNode 表示工作区内部的递归分屏树：分支节点持有 Split 方向与比例，叶子节点持有独立标签页列表。
+type paneNode struct {
+	id        string
+	dir       splitDir
+	pct       float32
+	first     *paneNode
+	second    *paneNode
+	tabs      []string
+	activeTID string
+}
+
+// sessionUI 保存每个会话在前端的递归分屏树与聚焦窗格。
 type sessionUI struct {
-	activeTID   string
-	splitMode   int     // 0=单屏, 1=左右分屏, 2=上下分屏
-	splitTID    string  // 第二窗格展示的终端 ID
-	splitPct    float32 // 主窗格占比（0..100）
-	focusedPane int     // 0=主窗格, 1=副窗格
+	root          *paneNode
+	focusedPaneID string
+	paneSeq       int
+}
+
+func (su *sessionUI) nextPaneID() string {
+	su.paneSeq++
+	return fmt.Sprintf("p%d", su.paneSeq)
+}
+
+func (su *sessionUI) leaves() []*paneNode {
+	var out []*paneNode
+	var walk func(*paneNode)
+	walk = func(n *paneNode) {
+		if n == nil {
+			return
+		}
+		if n.dir == splitNone {
+			out = append(out, n)
+			return
+		}
+		walk(n.first)
+		walk(n.second)
+	}
+	walk(su.root)
+	return out
+}
+
+func (su *sessionUI) findLeaf(id string) *paneNode {
+	for _, l := range su.leaves() {
+		if l.id == id {
+			return l
+		}
+	}
+	return nil
+}
+
+func (su *sessionUI) focusedLeaf() *paneNode {
+	if l := su.findLeaf(su.focusedPaneID); l != nil {
+		return l
+	}
+	ls := su.leaves()
+	if len(ls) > 0 {
+		su.focusedPaneID = ls[0].id
+		return ls[0]
+	}
+	return nil
+}
+
+func (su *sessionUI) findLeafByTID(tid string) *paneNode {
+	if tid == "" {
+		return nil
+	}
+	for _, l := range su.leaves() {
+		if slices.Contains(l.tabs, tid) {
+			return l
+		}
+	}
+	return nil
+}
+
+func (su *sessionUI) isSplit() bool {
+	return su.root != nil && su.root.dir != splitNone
+}
+
+func (su *sessionUI) activeTID() string {
+	if l := su.focusedLeaf(); l != nil {
+		return l.activeTID
+	}
+	return ""
+}
+
+func (su *sessionUI) splitLeaf(leafID string, dir splitDir, newTID string) string {
+	if dir == splitNone || newTID == "" {
+		return ""
+	}
+	leaf := su.findLeaf(leafID)
+	if leaf == nil {
+		leaf = su.focusedLeaf()
+	}
+	if leaf == nil {
+		return ""
+	}
+	// 移除可能已在其他窗格里的同名 TID（例如单测中把 t-2 从当前窗格拆出去分屏）
+	for _, l := range su.leaves() {
+		if l == leaf {
+			continue
+		}
+		if idx := slices.Index(l.tabs, newTID); idx >= 0 {
+			l.tabs = slices.Delete(l.tabs, idx, idx+1)
+			if l.activeTID == newTID && len(l.tabs) > 0 {
+				l.activeTID = l.tabs[0]
+			}
+		}
+	}
+	leftTabs := append([]string(nil), leaf.tabs...)
+	leftActive := leaf.activeTID
+	if idx := slices.Index(leftTabs, newTID); idx >= 0 && len(leftTabs) > 1 {
+		leftTabs = slices.Delete(leftTabs, idx, idx+1)
+		if leftActive == newTID {
+			leftActive = leftTabs[0]
+		}
+	}
+
+	left := &paneNode{
+		id:        su.nextPaneID(),
+		pct:       50,
+		tabs:      leftTabs,
+		activeTID: leftActive,
+	}
+	right := &paneNode{
+		id:        su.nextPaneID(),
+		pct:       50,
+		tabs:      []string{newTID},
+		activeTID: newTID,
+	}
+	leaf.dir = dir
+	leaf.pct = 50
+	leaf.first = left
+	leaf.second = right
+	leaf.tabs = nil
+	leaf.activeTID = ""
+	su.focusedPaneID = right.id
+	return right.id
+}
+
+func (su *sessionUI) prune() {
+	var walk func(*paneNode) *paneNode
+	walk = func(n *paneNode) *paneNode {
+		if n == nil {
+			return nil
+		}
+		if n.dir == splitNone {
+			if len(n.tabs) == 0 {
+				return nil
+			}
+			if !slices.Contains(n.tabs, n.activeTID) {
+				n.activeTID = n.tabs[0]
+			}
+			return n
+		}
+		n.first = walk(n.first)
+		n.second = walk(n.second)
+		if n.first == nil && n.second == nil {
+			return nil
+		}
+		if n.first == nil {
+			return n.second
+		}
+		if n.second == nil {
+			return n.first
+		}
+		if n.pct <= 5 || n.pct >= 95 {
+			n.pct = 50
+		}
+		return n
+	}
+	su.root = walk(su.root)
+	if su.root == nil {
+		su.root = &paneNode{id: su.nextPaneID(), pct: 50}
+		su.focusedPaneID = su.root.id
+	} else if su.findLeaf(su.focusedPaneID) == nil {
+		ls := su.leaves()
+		if len(ls) > 0 {
+			su.focusedPaneID = ls[0].id
+		}
+	}
+}
+
+func (su *sessionUI) closeLeafKeepMain(leafID string) []string {
+	ls := su.leaves()
+	if len(ls) <= 1 {
+		return nil
+	}
+	target := su.findLeaf(leafID)
+	if target == nil {
+		return nil
+	}
+	var sibling *paneNode
+	for _, l := range ls {
+		if l.id != target.id {
+			sibling = l
+			break
+		}
+	}
+	if sibling == nil {
+		return nil
+	}
+	var toClose []string
+	for _, tid := range target.tabs {
+		if tid == "agent" {
+			if !slices.Contains(sibling.tabs, "agent") {
+				sibling.tabs = append(sibling.tabs, "agent")
+			}
+			if sibling.activeTID == "" {
+				sibling.activeTID = "agent"
+			}
+		} else {
+			toClose = append(toClose, tid)
+		}
+	}
+	target.tabs = nil
+	target.activeTID = ""
+	su.focusedPaneID = sibling.id
+	su.prune()
+	return toClose
+}
+
+func (su *sessionUI) reconcile(terms []client.SessionTerminal) {
+	if su.root == nil {
+		su.root = &paneNode{id: su.nextPaneID(), pct: 50}
+		su.focusedPaneID = su.root.id
+	}
+	valid := make(map[string]bool, len(terms))
+	for _, tm := range terms {
+		valid[tm.ID] = true
+	}
+
+	var filter func(*paneNode) *paneNode
+	filter = func(n *paneNode) *paneNode {
+		if n == nil {
+			return nil
+		}
+		if n.dir == splitNone {
+			seen := make(map[string]bool, len(n.tabs))
+			kept := n.tabs[:0]
+			for _, tid := range n.tabs {
+				if valid[tid] && !seen[tid] {
+					seen[tid] = true
+					kept = append(kept, tid)
+				}
+			}
+			n.tabs = kept
+			if len(n.tabs) == 0 {
+				return nil
+			}
+			if !slices.Contains(n.tabs, n.activeTID) {
+				n.activeTID = n.tabs[0]
+			}
+			return n
+		}
+		n.first = filter(n.first)
+		n.second = filter(n.second)
+		if n.first == nil && n.second == nil {
+			return nil
+		}
+		if n.first == nil {
+			return n.second
+		}
+		if n.second == nil {
+			return n.first
+		}
+		if n.pct <= 5 || n.pct >= 95 {
+			n.pct = 50
+		}
+		return n
+	}
+
+	su.root = filter(su.root)
+	if su.root == nil {
+		su.root = &paneNode{id: su.nextPaneID(), pct: 50}
+		su.focusedPaneID = su.root.id
+	}
+
+	placed := make(map[string]bool, len(terms))
+	for _, l := range su.leaves() {
+		for _, tid := range l.tabs {
+			placed[tid] = true
+		}
+	}
+
+	target := su.focusedLeaf()
+	if target == nil {
+		target = su.leaves()[0]
+	}
+	for _, tm := range terms {
+		if !placed[tm.ID] {
+			target.tabs = append(target.tabs, tm.ID)
+			if target.activeTID == "" {
+				target.activeTID = tm.ID
+			}
+		}
+	}
+	if target.activeTID == "" && len(target.tabs) > 0 {
+		target.activeTID = target.tabs[0]
+	}
+	if su.findLeaf(su.focusedPaneID) == nil {
+		if ls := su.leaves(); len(ls) > 0 {
+			su.focusedPaneID = ls[0].id
+		}
+	}
 }
 
 func (a *app) sessionViewState(s *client.Session) *sessionUI {
@@ -47,48 +355,11 @@ func (a *app) sessionViewState(s *client.Session) *sessionUI {
 	}
 	su, ok := a.sessionUIs[s.ID]
 	if !ok {
-		su = &sessionUI{splitPct: 50}
+		su = &sessionUI{}
 		a.sessionUIs[s.ID] = su
 	}
-	if su.splitPct <= 0 || su.splitPct >= 100 {
-		su.splitPct = 50
-	}
-	if len(s.Terminals) > 0 {
-		if !hasTerminalID(s.Terminals, su.activeTID) {
-			su.activeTID = s.Terminals[0].ID
-		}
-		if su.splitMode != 0 {
-			if len(s.Terminals) < 2 {
-				su.splitMode = 0
-				su.focusedPane = 0
-				su.splitTID = ""
-			} else if !hasTerminalID(s.Terminals, su.splitTID) || su.splitTID == su.activeTID {
-				su.splitTID = pickSecondTerminalID(s.Terminals, su.activeTID)
-			}
-		}
-	}
+	su.reconcile(s.Terminals)
 	return su
-}
-
-func hasTerminalID(terms []client.SessionTerminal, tid string) bool {
-	if tid == "" {
-		return false
-	}
-	for _, t := range terms {
-		if t.ID == tid {
-			return true
-		}
-	}
-	return false
-}
-
-func pickSecondTerminalID(terms []client.SessionTerminal, first string) string {
-	for _, t := range terms {
-		if t.ID != first {
-			return t.ID
-		}
-	}
-	return first
 }
 
 func termKey(sid, tid string) string { return sid + "/" + tid }
@@ -156,7 +427,7 @@ func (a *app) dialTermEntry(e *termEntry, sessionDir string) {
 		term, err := terminal.New(terminal.Options{
 			Conn:             conn,
 			NoExitMessage:    true,
-			ShellIntegration: true,
+			ShellIntegration: false,
 			Font:             a.terminalFont(),
 			Padding:          terminal.Padding{X: 10, Y: 8},
 			PaddingColor:     terminal.PaddingExtend,
@@ -170,17 +441,10 @@ func (a *app) dialTermEntry(e *termEntry, sessionDir string) {
 				})
 			},
 			OnNotify: func(title, body string) {
-				msg := strings.TrimSpace(title)
-				if b := strings.TrimSpace(body); b != "" {
-					if msg != "" {
-						msg += "：" + b
-					} else {
-						msg = b
-					}
-				}
-				if msg != "" {
-					a.update(func() { a.notify(msg) })
-				}
+				a.handleTerminalAlert(sid, tid, title, body, true)
+			},
+			OnBell: func() {
+				a.handleTerminalAlert(sid, tid, "", "终端提醒", false)
 			},
 			OnZoom: func(z terminal.Zoom) bool {
 				a.applyTermZoom(z)
@@ -351,8 +615,11 @@ func (a *app) focusMainTerminal(sid string) {
 		return
 	}
 	su := a.sessionViewState(s)
-	su.focusedPane = 0
-	su.activeTID = s.Terminals[0].ID
+	mainID := s.Terminals[0].ID
+	if leaf := su.findLeafByTID(mainID); leaf != nil {
+		leaf.activeTID = mainID
+		su.focusedPaneID = leaf.id
+	}
 }
 
 // activeTerminal 返回当前聚焦窗格对应的 Terminal 实例。
@@ -362,19 +629,27 @@ func (a *app) activeTerminal() *terminal.Terminal {
 		return nil
 	}
 	su := a.sessionViewState(s)
-	tid := su.activeTID
-	if su.splitMode != 0 && su.focusedPane == 1 && su.splitTID != "" {
-		tid = su.splitTID
-	}
+	tid := su.activeTID()
 	if e := a.termViews[termKey(s.ID, tid)]; e != nil {
 		return e.term
 	}
 	return nil
 }
 
-// ── 终端动作（开新 shell、关 Tab、分屏、重启）──
+// ── 终端动作（开新 shell、关 Tab、递归分屏、重启）──
 
 func (a *app) addShellTab(sid string) {
+	s := a.findSession(sid)
+	paneID := ""
+	if s != nil {
+		if leaf := a.sessionViewState(s).focusedLeaf(); leaf != nil {
+			paneID = leaf.id
+		}
+	}
+	a.addShellTabInPane(sid, paneID)
+}
+
+func (a *app) addShellTabInPane(sid, paneID string) {
 	if sid == "" {
 		return
 	}
@@ -386,16 +661,22 @@ func (a *app) addShellTab(sid string) {
 		}
 		s, gErr := a.cli.GetSession(sid)
 		a.update(func() {
-			if gErr == nil {
-				a.upsertSession(s)
-			}
 			if cur := a.findSession(sid); cur != nil {
 				su := a.sessionViewState(cur)
-				if su.splitMode != 0 && su.focusedPane == 1 {
-					su.splitTID = tm.ID
-				} else {
-					su.activeTID = tm.ID
+				target := su.findLeaf(paneID)
+				if target == nil {
+					target = su.focusedLeaf()
 				}
+				if target != nil {
+					if !slices.Contains(target.tabs, tm.ID) {
+						target.tabs = append(target.tabs, tm.ID)
+					}
+					target.activeTID = tm.ID
+					su.focusedPaneID = target.id
+				}
+			}
+			if gErr == nil {
+				a.upsertSession(s)
 			}
 		})
 	}()
@@ -403,6 +684,20 @@ func (a *app) addShellTab(sid string) {
 
 func (a *app) closeTerminalTab(sid, tid string) {
 	if sid == "" || tid == "" || tid == "agent" {
+		return
+	}
+	if a.skipDial || a.cli == nil {
+		if cur := a.findSession(sid); cur != nil {
+			out := cur.Terminals[:0]
+			for _, tm := range cur.Terminals {
+				if tm.ID != tid {
+					out = append(out, tm)
+				}
+			}
+			cur.Terminals = out
+			a.closeTermEntry(termKey(sid, tid))
+			a.sessionViewState(cur)
+		}
 		return
 	}
 	go func() {
@@ -420,26 +715,57 @@ func (a *app) closeTerminalTab(sid, tid string) {
 	}()
 }
 
-func (a *app) toggleSplit(mode int) {
+func (a *app) splitFocusedPane(dir splitDir) {
 	s := a.selSession()
 	if s == nil {
 		return
 	}
 	su := a.sessionViewState(s)
-	if su.splitMode == mode {
-		su.splitMode = 0
-		su.focusedPane = 0
+	paneID := ""
+	if leaf := su.focusedLeaf(); leaf != nil {
+		paneID = leaf.id
+	}
+	a.splitPane(s.ID, paneID, dir)
+}
+
+func (a *app) splitPane(sid, paneID string, dir splitDir) {
+	if sid == "" || dir == splitNone {
 		return
 	}
-	su.splitMode = mode
-	if len(s.Terminals) >= 2 {
-		if su.splitTID == "" || su.splitTID == su.activeTID || !hasTerminalID(s.Terminals, su.splitTID) {
-			su.splitTID = pickSecondTerminalID(s.Terminals, su.activeTID)
+	s := a.findSession(sid)
+	if s == nil {
+		return
+	}
+	su := a.sessionViewState(s)
+	leaf := su.findLeaf(paneID)
+	if leaf == nil {
+		leaf = su.focusedLeaf()
+	}
+	if leaf == nil {
+		return
+	}
+	targetPaneID := leaf.id
+
+	// 离线/单测模式：优先拆出同窗格里未激活的终端，其次创建虚拟测试终端支持任意嵌套。
+	if a.skipDial || a.cli == nil {
+		var splitTID string
+		for _, tid := range leaf.tabs {
+			if tid != leaf.activeTID {
+				splitTID = tid
+				break
+			}
 		}
+		if splitTID == "" {
+			splitTID = fmt.Sprintf("t-sim-%d", su.paneSeq+1)
+			s.Terminals = append(s.Terminals, client.SessionTerminal{
+				ID: splitTID, Role: "shell", Title: "shell", Alive: true,
+			})
+		}
+		su.splitLeaf(targetPaneID, dir, splitTID)
+		su.reconcile(s.Terminals)
 		return
 	}
-	// 当前只有 1 个终端时，自动开一个伴随 shell 作为第二窗格。
-	sid := s.ID
+
 	go func() {
 		tm, err := a.cli.AddTerminal(sid, "shell", "shell")
 		if err != nil {
@@ -448,15 +774,76 @@ func (a *app) toggleSplit(mode int) {
 		}
 		updated, gErr := a.cli.GetSession(sid)
 		a.update(func() {
-			if gErr == nil {
-				a.upsertSession(updated)
-			}
 			if cur := a.findSession(sid); cur != nil {
 				csu := a.sessionViewState(cur)
-				csu.splitTID = tm.ID
+				csu.splitLeaf(targetPaneID, dir, tm.ID)
+			}
+			if gErr == nil {
+				a.upsertSession(updated)
+				if cur := a.findSession(sid); cur != nil {
+					a.sessionViewState(cur)
+				}
 			}
 		})
 	}()
+}
+
+func (a *app) closeSpecificPane(sid, paneID string) {
+	s := a.findSession(sid)
+	if s == nil {
+		return
+	}
+	su := a.sessionViewState(s)
+	closed := su.closeLeafKeepMain(paneID)
+	for _, tid := range closed {
+		a.closeTerminalTab(sid, tid)
+	}
+}
+
+func (a *app) handleTerminalAlert(sid, tid, title, body string, showToast bool) {
+	title = strings.TrimSpace(title)
+	body = strings.TrimSpace(body)
+	if title == "" && body == "" {
+		return
+	}
+	msg := body
+	if title != "" && body != "" {
+		msg = title + "：" + body
+	} else if msg == "" {
+		msg = title
+	}
+
+	var shouldPushServer bool
+	a.update(func() {
+		s := a.findSession(sid)
+		if sid != a.selID {
+			a.markLocalUnread(sid, title, body)
+			shouldPushServer = !a.skipDial && a.cli != nil
+		} else if s != nil {
+			su := a.sessionViewState(s)
+			activePaneTID := su.activeTID()
+			if su.isSplit() && tid != activePaneTID {
+				if entry := a.termViews[termKey(sid, tid)]; entry != nil {
+					entry.notifyRingUntil = time.Now().Add(4 * time.Second)
+				}
+			}
+		}
+		if showToast {
+			prefix := ""
+			if s != nil && s.Name != "" {
+				prefix = "[" + s.Name + "] "
+			}
+			a.notify(prefix + msg)
+		}
+	})
+
+	if shouldPushServer {
+		go func() {
+			if updated, err := a.cli.NotifySession(sid, title, body); err == nil {
+				a.update(func() { a.upsertSession(updated) })
+			}
+		}()
+	}
 }
 
 func (a *app) restartSessionMain(sid string) {
@@ -489,87 +876,89 @@ func (a *app) reopenShellTab(sid, oldTID string) {
 		s, gErr := a.cli.GetSession(sid)
 		a.update(func() {
 			a.closeTermEntry(termKey(sid, oldTID))
-			if gErr == nil {
-				a.upsertSession(s)
-			}
 			if cur := a.findSession(sid); cur != nil {
 				su := a.sessionViewState(cur)
-				if su.splitMode != 0 && su.splitTID == oldTID {
-					su.splitTID = tm.ID
-				} else {
-					su.activeTID = tm.ID
+				if leaf := su.findLeafByTID(oldTID); leaf != nil {
+					if idx := slices.Index(leaf.tabs, oldTID); idx >= 0 {
+						leaf.tabs[idx] = tm.ID
+					} else {
+						leaf.tabs = append(leaf.tabs, tm.ID)
+					}
+					leaf.activeTID = tm.ID
+					su.focusedPaneID = leaf.id
+				}
+			}
+			if gErr == nil {
+				a.upsertSession(s)
+				if cur := a.findSession(sid); cur != nil {
+					a.sessionViewState(cur)
 				}
 			}
 		})
 	}()
 }
 
-// closeActivePaneOrTab 关闭当前分屏或辅助终端标签页（主终端标签页不会被误删）。
+// closeActivePaneOrTab 关闭当前聚焦标签（多标签时）或当前分屏窗格（⌘W，主终端不会被删）。
 func (a *app) closeActivePaneOrTab() {
 	s := a.selSession()
 	if s == nil {
 		return
 	}
 	su := a.sessionViewState(s)
-	if su.splitMode != 0 {
-		targetTID := su.activeTID
-		otherTID := su.splitTID
-		if su.focusedPane == 1 {
-			targetTID = su.splitTID
-			otherTID = su.activeTID
-		}
-		su.splitMode = 0
-		su.focusedPane = 0
-		su.splitTID = ""
-		if otherTID != "" && otherTID != targetTID {
-			su.activeTID = otherTID
-		}
-		if targetTID != "" && targetTID != "agent" {
-			a.closeTerminalTab(s.ID, targetTID)
-		}
+	leaf := su.focusedLeaf()
+	if leaf == nil {
 		return
 	}
-	if su.activeTID != "" && su.activeTID != "agent" {
-		a.closeTerminalTab(s.ID, su.activeTID)
+	if len(leaf.tabs) > 1 && leaf.activeTID != "" && leaf.activeTID != "agent" {
+		a.closeTerminalTab(s.ID, leaf.activeTID)
+		return
+	}
+	if su.isSplit() {
+		a.closeSpecificPane(s.ID, leaf.id)
+		return
+	}
+	if leaf.activeTID != "" && leaf.activeTID != "agent" {
+		a.closeTerminalTab(s.ID, leaf.activeTID)
 	}
 }
 
 func (a *app) switchTabDelta(delta int) {
 	s := a.selSession()
-	if s == nil || len(s.Terminals) <= 1 {
+	if s == nil {
 		return
 	}
 	su := a.sessionViewState(s)
-	target := &su.activeTID
-	if su.splitMode != 0 && su.focusedPane == 1 {
-		target = &su.splitTID
+	leaf := su.focusedLeaf()
+	if leaf == nil || len(leaf.tabs) <= 1 {
+		return
 	}
-	idx := 0
-	for i, tm := range s.Terminals {
-		if tm.ID == *target {
-			idx = i
-			break
-		}
+	idx := slices.Index(leaf.tabs, leaf.activeTID)
+	if idx < 0 {
+		idx = 0
 	}
-	n := len(s.Terminals)
-	next := (idx + delta%n + n) % n
-	*target = s.Terminals[next].ID
+	n := len(leaf.tabs)
+	leaf.activeTID = leaf.tabs[(idx+delta%n+n)%n]
 }
 
-func (a *app) toggleSplitFocus() {
+func (a *app) focusPaneDelta(delta int) {
 	s := a.selSession()
 	if s == nil {
 		return
 	}
 	su := a.sessionViewState(s)
-	if su.splitMode == 0 {
+	ls := su.leaves()
+	if len(ls) <= 1 {
 		return
 	}
-	if su.focusedPane == 0 {
-		su.focusedPane = 1
-	} else {
-		su.focusedPane = 0
+	idx := 0
+	for i, l := range ls {
+		if l.id == su.focusedPaneID {
+			idx = i
+			break
+		}
 	}
+	n := len(ls)
+	su.focusedPaneID = ls[(idx+delta%n+n)%n].id
 }
 
 const (
@@ -634,208 +1023,269 @@ func shortenTabTitle(title string, maxRunes int) string {
 	return string(rs[:maxRunes-1]) + "…"
 }
 
-// ── 终端工作区视图 ──
+// ── 终端工作区视图（cmux 分窗格标签条，无全局冗余顶栏）──
+
+func (a *app) termTabLabel(s *client.Session, tm *client.SessionTerminal) string {
+	if tm == nil {
+		return "shell"
+	}
+	if entry := a.termViews[termKey(s.ID, tm.ID)]; entry != nil && entry.liveTitle != "" {
+		if mt := meaningfulTabTitle(entry.liveTitle); mt != "" {
+			return shortenTabTitle(mt, 22)
+		}
+	}
+	if mt := meaningfulTabTitle(tm.LiveTitle); mt != "" {
+		return shortenTabTitle(mt, 22)
+	}
+	if tm.Title != "" && tm.Title != "shell" {
+		return tm.Title
+	}
+	dir := tm.Cwd
+	if dir == "" {
+		dir = liveSessionDir(s)
+	}
+	if dir != "" {
+		return compactTailPath(dir)
+	}
+	if tm.Role != "" {
+		return tm.Role
+	}
+	return "shell"
+}
+
+func meaningfulTabTitle(raw string) string {
+	t := strings.TrimSpace(raw)
+	if t == "" {
+		return ""
+	}
+	low := strings.ToLower(t)
+	switch low {
+	case "zsh", "-zsh", "bash", "-bash", "fish", "-fish", "sh", "-sh", "shell":
+		return ""
+	}
+	if strings.Contains(t, "@") && strings.Contains(t, ":") {
+		return ""
+	}
+	if strings.HasPrefix(t, "/") || strings.HasPrefix(t, "~/") || t == "~" || strings.HasPrefix(t, "..") {
+		return ""
+	}
+	return t
+}
+
+func compactTailPath(p string) string {
+	cleaned := filepath.Clean(p)
+	base := filepath.Base(cleaned)
+	parent := filepath.Base(filepath.Dir(cleaned))
+	if parent != "" && parent != "." && parent != string(filepath.Separator) && base != "" {
+		return "../" + parent + "/" + base
+	}
+	if base == "" || base == "." {
+		return "shell"
+	}
+	return base
+}
 
 func (a *app) terminalWorkspace(c *ui.Context, t *ui.Theme, s *client.Session) {
 	su := a.sessionViewState(s)
 
 	ui.Column(c).Fill().Background(ui.Hex(tkTerminalBg)).Children(func() {
-		a.terminalHeaderBar(c, t, s, su)
-		a.terminalFindBar(c, a.activeTerminal())
-
 		if len(s.Terminals) == 0 {
 			ui.Column(c).Grow(1).FillWidth().Center().Children(func() {
-				ui.Text(c, "会话暂无终端").TextColor(t.TextMuted)
+				ui.Text(c, "工作区暂无终端").TextColor(t.TextMuted)
 			})
 			return
 		}
-
-		if su.splitMode == 0 {
-			tm := a.findTerminal(s, su.activeTID)
-			a.renderTermPane(c, t, s, tm, 0, false)
-			return
-		}
-
-		tm0 := a.findTerminal(s, su.activeTID)
-		tm1 := a.findTerminal(s, su.splitTID)
-		pane0 := func() { a.renderTermPane(c, t, s, tm0, 0, true) }
-		pane1 := func() { a.renderTermPane(c, t, s, tm1, 1, true) }
-
-		if su.splitMode == 2 {
-			ui.SplitVerticalPercent(c.Key("term-split-v-"+s.ID), &su.splitPct, pane0, pane1).
-				SplitReset(50).Grow(1).FillWidth()
-		} else {
-			ui.SplitPercent(c.Key("term-split-h-"+s.ID), &su.splitPct, pane0, pane1).
-				SplitReset(50).Grow(1).FillWidth()
-		}
+		a.renderPaneTree(c, t, s, su, su.root, su.isSplit(), true, true, true)
 	})
 }
 
-func (a *app) terminalHeaderBar(c *ui.Context, t *ui.Theme, s *client.Session, su *sessionUI) {
-	ui.Row(c).FillWidth().Height(36).Padding(0, 10, 0, 10).Gap(6).AlignItems(ui.Center).
-		Background(ui.Hex(tkSurface)).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
-		// 多终端 Tab（ui.TabsBase）
-		if len(s.Terminals) > 0 {
-			activeIdx := 0
-			targetID := su.activeTID
-			if su.splitMode != 0 && su.focusedPane == 1 && su.splitTID != "" {
-				targetID = su.splitTID
-			}
-			for i, tm := range s.Terminals {
-				if tm.ID == targetID {
-					activeIdx = i
-					break
-				}
-			}
-			prevIdx := activeIdx
-			tabs := ui.TabsBase(c.Key("term-tabs-"+s.ID), &activeIdx, len(s.Terminals))
-			tabs.List.Gap(4).AlignItems(ui.Center).Children(func() {
-				for i, tm := range s.Terminals {
-					tm := tm
-					glyph := "❯"
-					if tm.Role == "agent" {
-						glyph = "✳"
-					}
-					title := tm.Title
-					if title == "" {
-						title = tm.Role
-					}
-					alive := tm.Alive
-					tipTitle := ""
-					if entry := a.termViews[termKey(s.ID, tm.ID)]; entry != nil {
-						if entry.exited {
-							alive = false
-						}
-						if entry.liveTitle != "" {
-							tipTitle = entry.liveTitle
-							if tm.Title == "" || tm.Title == "shell" {
-								title = shortenTabTitle(entry.liveTitle, 22)
-							}
-						}
-					}
-					tab := tabs.Tab(i).Padding(3, 8, 3, 8).Radius(6).Gap(5).AlignItems(ui.Center)
-					if tipTitle != "" && tipTitle != title {
-						tab.Tooltip(tipTitle)
-					}
-					if i == prevIdx {
-						tab.Background(ui.Hex(tkSurfaceHov)).Border(1, ui.Hex(tkBorderStrong))
-					}
-					tab.Children(func() {
-						dotCol := ui.Hex(tkSuccess)
-						if !alive {
-							dotCol = ui.Hex(tkMuted)
-						}
-						ui.Text(c, glyph).FontSize(11).TextColor(dotCol)
-						ui.Text(c, title).FontSize(12).SingleLine()
-						if tm.ID != "agent" {
-							ui.Button(c.Key("close-tab-"+tm.ID), "×").Size(16, 16).Radius(4).FontSize(11).
-								Label("关闭终端 "+title).
-								OnClick(func() { a.closeTerminalTab(s.ID, tm.ID) })
-						}
-					})
-				}
-			})
-			if tabs.List.Changed() && activeIdx >= 0 && activeIdx < len(s.Terminals) {
-				chosen := s.Terminals[activeIdx].ID
-				if su.splitMode != 0 && su.focusedPane == 1 {
-					su.splitTID = chosen
-				} else {
-					su.activeTID = chosen
-				}
-			}
+func (a *app) renderPaneTree(c *ui.Context, t *ui.Theme, s *client.Session, su *sessionUI, node *paneNode, multiPane, atTop, atLeft, atRight bool) {
+	if node == nil {
+		return
+	}
+	if node.dir == splitNone {
+		tm := a.findTerminal(s, node.activeTID)
+		a.renderTermPane(c, t, s, su, node, tm, multiPane, atTop, atLeft, atRight)
+		return
+	}
+	var first, second func()
+	if node.dir == splitVertical {
+		first = func() { a.renderPaneTree(c, t, s, su, node.first, true, atTop, atLeft, atRight) }
+		second = func() { a.renderPaneTree(c, t, s, su, node.second, true, false, atLeft, atRight) }
+		ui.SplitVerticalPercent(c.Key("sp-v-"+s.ID+"-"+node.id), &node.pct, first, second).
+			SplitReset(50).Grow(1).Fill()
+		return
+	}
+	first = func() { a.renderPaneTree(c, t, s, su, node.first, true, atTop, atLeft, false) }
+	second = func() { a.renderPaneTree(c, t, s, su, node.second, true, atTop, false, atRight) }
+	ui.SplitPercent(c.Key("sp-h-"+s.ID+"-"+node.id), &node.pct, first, second).
+		SplitReset(50).Grow(1).Fill()
+}
+
+func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Session, su *sessionUI, leaf *paneNode, multiPane, atTop, atLeft, atRight, hasTopAccent bool) {
+	barH := float32(30)
+	if atTop {
+		barH = titleBarHeight
+	}
+	if hasTopAccent {
+		barH -= 2
+	}
+	leftPad := float32(8)
+	collapsedTopLeft := atTop && atLeft && !a.sidebarOpen
+	if collapsedTopLeft {
+		if bar := c.TitleBar(); bar.Left > 0 {
+			leftPad = bar.Left + 8
+		}
+	}
+
+	row := ui.Row(c).FillWidth().Height(barH).Padding(0, 8, 0, leftPad).Gap(4).AlignItems(ui.Center).
+		Background(ui.Hex(tkSidebarBg)).BorderWidth(0, 0, 1, 0).BorderColor(t.Border)
+	if atTop {
+		row = row.DragWindow()
+	}
+	row.Children(func() {
+		if collapsedTopLeft {
+			a.titleBarQuickControls(c, t)
+			ui.Box(c).Size(1, 16).Background(t.Border)
 		}
 
-		ui.Button(c.Key("add-term-tab"), "＋").Size(24, 24).Radius(5).FontSize(13).
-			Label("新建终端标签页").Tooltip("在当前目录新开 Shell 终端 ⌘T").
-			OnClick(func() { a.addShellTab(s.ID) })
+		activeIdx := slices.Index(leaf.tabs, leaf.activeTID)
+		if activeIdx < 0 {
+			activeIdx = 0
+		}
+		prevIdx := activeIdx
+		tabs := ui.TabsBase(c.Key("pane-tabs-"+s.ID+"-"+leaf.id), &activeIdx, len(leaf.tabs))
+		tabs.List.Gap(4).AlignItems(ui.Center).Children(func() {
+			for i, tid := range leaf.tabs {
+				item := a.findTerminal(s, tid)
+				if item == nil {
+					continue
+				}
+				label := a.termTabLabel(s, item)
+				alive := item.Alive
+				tip := item.LiveTitle
+				if entry := a.termViews[termKey(s.ID, item.ID)]; entry != nil {
+					if entry.exited {
+						alive = false
+					}
+					if entry.liveTitle != "" {
+						tip = entry.liveTitle
+					}
+				}
+				if tip == "" {
+					tip = item.Cwd
+				}
+				tab := tabs.Tab(i).Padding(2, 8, 2, 8).Radius(6).Gap(5).AlignItems(ui.Center)
+				if tip != "" && tip != label {
+					tab.Tooltip(tip)
+				}
+				if i == prevIdx {
+					tab.Background(ui.Hex(tkSurface)).Border(1, ui.Hex(tkBorderStrong))
+				}
+				tab.Children(func() {
+					dotCol := ui.Hex(tkSuccess)
+					if !alive {
+						dotCol = ui.Hex(tkMuted)
+					}
+					ui.Text(c, "●").FontSize(8).TextColor(dotCol)
+					fg := t.TextMuted
+					if i == prevIdx {
+						fg = ui.Hex(tkText)
+					}
+					ui.Text(c, label).FontSize(12).TextColor(fg).SingleLine()
+					if item.ID != "agent" {
+						ui.Button(c.Key("close-tab-"+leaf.id+"-"+item.ID), "×").Size(16, 16).Radius(4).FontSize(11).
+							Background(ui.Transparent).TextColor(t.TextMuted).
+							Label("关闭终端 "+label).
+							OnClick(func() { a.closeTerminalTab(s.ID, item.ID) })
+					}
+				})
+			}
+		})
+		if tabs.List.Changed() && activeIdx >= 0 && activeIdx < len(leaf.tabs) {
+			leaf.activeTID = leaf.tabs[activeIdx]
+			su.focusedPaneID = leaf.id
+		}
+
+		iconButton(c, "pane-add-"+leaf.id, iconPlus, 13, 22, 22, "新建终端标签页", "在此窗格新建标签页 ⌘T",
+			t.TextMuted, ui.Transparent, false, func() {
+				su.focusedPaneID = leaf.id
+				a.addShellTabInPane(s.ID, leaf.id)
+			})
 
 		ui.Spacer(c)
 
-		// 当前目录 / 分支轻提示
-		dirHint := s.Branch
-		if dirHint == "" {
-			dirHint = filepath.Base(s.Dir)
-		}
-		ui.Text(c, dirHint).FontSize(11).Font("monospace").TextColor(t.TextMuted).Tooltip(s.Dir)
-
-		// 分屏按钮（左右 ◫ / 上下 ⬓）
-		hBg := ui.Transparent
-		if su.splitMode == 1 {
-			hBg = ui.Hex(tkAccent).Alpha(0.18)
-		}
-		ui.Button(c.Key("split-h-btn"), "◫").Size(24, 24).Radius(5).FontSize(12).
-			Background(hBg).Label("左右分屏").Tooltip("左右分屏 ⌘\\").
-			OnClick(func() { a.toggleSplit(1) })
-
-		vBg := ui.Transparent
-		if su.splitMode == 2 {
-			vBg = ui.Hex(tkAccent).Alpha(0.18)
-		}
-		ui.Button(c.Key("split-v-btn"), "⬓").Size(24, 24).Radius(5).FontSize(12).
-			Background(vBg).Label("上下分屏").Tooltip("上下分屏 ⇧⌘\\").
-			OnClick(func() { a.toggleSplit(2) })
-
-		if !s.Alive {
-			ui.Button(c.Key("restart-main-btn"), "↻ 重启").Height(24).Radius(5).FontSize(11).
+		if !s.Alive && slices.Contains(leaf.tabs, "agent") {
+			ui.Button(c.Key("pane-restart-main-"+leaf.id), "↻ 重启").Height(22).Radius(5).FontSize(11).
 				Tooltip("主终端已退出，重新拉起（epoch +1）").
 				OnClick(func() { a.restartSessionMain(s.ID) })
 		}
 
-		ui.Button(c.Key("term-find-btn"), "查找").Height(24).Radius(5).FontSize(11).
-			Disabled(a.activeTerminal() == nil).Tooltip("在当前终端查找 ⌘F").
-			OnClick(func() { a.termFinding = true })
+		iconButton(c, "pane-split-h-"+leaf.id, iconSplitRight, 14, 24, 22, "左右分屏", "左右分屏 ⌘D",
+			t.TextMuted, ui.Transparent, !a.connOK, func() {
+				a.splitPane(s.ID, leaf.id, splitHorizontal)
+			})
+		iconButton(c, "pane-split-v-"+leaf.id, iconSplitDown, 14, 24, 22, "上下分屏", "上下分屏 ⇧⌘D",
+			t.TextMuted, ui.Transparent, !a.connOK, func() {
+				a.splitPane(s.ID, leaf.id, splitVertical)
+			})
+
+		if multiPane {
+			iconButton(c, "pane-close-"+leaf.id, iconClose, 12, 22, 22, "关闭窗格", "关闭当前窗格 ⌘W",
+				t.TextMuted, ui.Transparent, false, func() {
+					a.closeSpecificPane(s.ID, leaf.id)
+				})
+		}
+
+		if atTop && atRight {
+			diffBg := ui.Transparent
+			diffFg := t.TextMuted
+			if a.diffOpen {
+				diffBg = ui.Hex(tkAccent).Alpha(0.18)
+				diffFg = ui.Hex(tkAccent)
+			}
+			ui.Button(c.Key("pane-diff"), "Diff").Height(24).Radius(6).FontSize(11).
+				Background(diffBg).TextColor(diffFg).
+				Disabled(!a.connOK).
+				Tooltip("展开/收起右侧 Diff 评审抽屉 ⇧⌘G").
+				OnClick(func() { a.diffOpen = !a.diffOpen })
+		}
 	})
 }
 
-func (a *app) renderTermPane(c *ui.Context, t *ui.Theme, s *client.Session, tm *client.SessionTerminal, paneIdx int, showPaneBar bool) {
+func (a *app) renderTermPane(c *ui.Context, t *ui.Theme, s *client.Session, su *sessionUI, leaf *paneNode, tm *client.SessionTerminal, multiPane, atTop, atLeft, atRight bool) {
 	if tm == nil {
 		return
 	}
-	su := a.sessionViewState(s)
+	focused := su.focusedPaneID == leaf.id
 	entry := a.ensureTermEntry(s, tm)
 
-	col := ui.Column(c.Key(fmt.Sprintf("pane-%s-%d", s.ID, paneIdx))).Fill().Background(ui.Hex(tkTerminalBg))
-	if showPaneBar && su.focusedPane == paneIdx {
+	hasNotifyRing := entry != nil && !entry.notifyRingUntil.IsZero() && c.Now().Before(entry.notifyRingUntil)
+	if hasNotifyRing {
+		c.After(entry.notifyRingUntil.Sub(c.Now()))
+	} else if entry != nil && !entry.notifyRingUntil.IsZero() {
+		entry.notifyRingUntil = time.Time{}
+	}
+
+	hasTopAccent := hasNotifyRing || (multiPane && focused)
+	col := ui.Column(c.Key(fmt.Sprintf("pane-%s-%s", s.ID, leaf.id))).Fill().Background(ui.Hex(tkTerminalBg))
+	if hasNotifyRing {
+		col.BorderWidth(2, 0, 0, 0).BorderColor(ui.Hex(tkNotify))
+	} else if multiPane && focused {
 		col.BorderWidth(2, 0, 0, 0).BorderColor(ui.Hex(tkAccent))
 	}
 	if col.PressedInside() {
-		su.focusedPane = paneIdx
+		su.focusedPaneID = leaf.id
+		if entry != nil {
+			entry.notifyRingUntil = time.Time{}
+		}
 	}
 
 	col.Children(func() {
-		if showPaneBar {
-			ui.Row(c).FillWidth().Height(24).Padding(0, 8, 0, 8).Gap(6).AlignItems(ui.Center).
-				Background(ui.Hex(tkSurface)).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
-				label := tm.Title
-				if label == "" {
-					label = tm.Role
-				}
-				ui.PopoverMenuButton(c.Key(fmt.Sprintf("pane-pick-%s-%d", s.ID, paneIdx)), label, func(m *ui.Menu) {
-					for _, cand := range s.Terminals {
-						cand := cand
-						cLabel := cand.Title
-						if cLabel == "" {
-							cLabel = cand.Role
-						}
-						if m.Item(cLabel).Radio(cand.ID == tm.ID).Chosen() {
-							if paneIdx == 0 {
-								su.activeTID = cand.ID
-							} else {
-								su.splitTID = cand.ID
-							}
-						}
-					}
-				}).Height(20).FontSize(11)
-				ui.Spacer(c)
-				if paneIdx == 1 {
-					ui.Button(c.Key("pane-unsplit"), "✕").Size(18, 18).Radius(4).FontSize(10).
-						Label("关闭分屏").Tooltip("关闭副窗格").
-						OnClick(func() {
-							su.splitMode = 0
-							su.focusedPane = 0
-						})
-				}
-			})
+		a.renderPaneTabBar(c, t, s, su, leaf, multiPane, atTop, atLeft, atRight, hasTopAccent)
+
+		if entry != nil && entry.term != nil && a.termFinding && (!multiPane || focused) {
+			a.terminalFindBar(c, entry.term)
 		}
 
 		if entry == nil {
@@ -870,7 +1320,7 @@ func (a *app) renderTermPane(c *ui.Context, t *ui.Theme, s *client.Session, tm *
 		}
 
 		view := terminal.View(c.Key("tv-"+entry.key), entry.term).Grow(1).FillWidth()
-		if !showPaneBar || su.focusedPane == paneIdx {
+		if !multiPane || focused {
 			view.AutoFocus()
 		}
 

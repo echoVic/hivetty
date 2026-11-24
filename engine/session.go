@@ -66,19 +66,44 @@ type SendBackComment struct {
 
 // TerminalInfo 是终端的只读快照。
 type TerminalInfo struct {
-	ID       string
-	Role     string
-	Title    string
-	Alive    bool
-	ExitCode int
-	Gen      int
-	Cols     int
-	Rows     int
+	ID        string
+	Role      string
+	Title     string
+	Cwd       string
+	Branch    string
+	Dirty     bool
+	LiveTitle string
+	Alive     bool
+	ExitCode  int
+	Gen       int
+	Cols      int
+	Rows      int
+}
+
+// DirEntry 记录工作区里各窗格聚合去重后的目录、Git 分支与脏状态。
+type DirEntry struct {
+	Cwd    string `json:"cwd"`
+	Branch string `json:"branch,omitempty"`
+	Dirty  bool   `json:"dirty,omitempty"`
+}
+
+// SessionNotification 表示工作区收到的一条最近通知（OSC 9/777、Bell、blocked 确认或 CLI 推送）。
+type SessionNotification struct {
+	Title string    `json:"title,omitempty"`
+	Body  string    `json:"body"`
+	At    time.Time `json:"at"`
 }
 
 // SessionInfo 是会话的只读快照（可安全复制，供 API/GUI 使用）。
 type SessionInfo struct {
 	ID, Name, Kind, Branch, Dir, Agent string
+	Cwd                                string
+	Dirty                              bool
+	DirEntries                         []DirEntry
+	Ports                              []int
+	StatusText                         string
+	UnreadCount                        int
+	LastNotify                         *SessionNotification
 	Epoch                              int
 	ReviewState, ReviewNote            string
 	AgentState                         string
@@ -89,8 +114,14 @@ type SessionInfo struct {
 	CreatedAt                          time.Time
 }
 
+type cachedBranchEntry struct {
+	branch string
+	dirty  bool
+	at     time.Time
+}
+
 // Session 是一个工作会话：目录（仓库或 worktree）+ 一个主 agent 终端 + 若干辅助终端 + 评审状态。
-// ID/Name/Kind/Branch/Dir/Agent/CreatedAt 创建后不变；其余字段由 mu 保护，请用 Info() 读取。
+// ID/Kind/Dir/Agent/CreatedAt 创建后不变；Name/Branch 及动态元数据由 mu 保护，请用 Info() 读取。
 type Session struct {
 	ID        string
 	Name      string
@@ -100,13 +131,24 @@ type Session struct {
 	Agent     string
 	CreatedAt time.Time
 
+	orch *Orchestrator
+
 	mu          sync.Mutex
+	customName  bool
+	statusText  string
+	unread      int
+	lastNotify  *SessionNotification
 	Epoch       int
 	ReviewState string
 	ReviewNote  string
 	terminals   []*SessionTerminal
 	argv        []string
 	env         []string
+
+	dirBranchCache  map[string]cachedBranchEntry
+	cachedPorts     []int
+	cachedPortsAt   time.Time
+	portsRefreshing bool
 
 	hookState string
 	hookEpoch int
@@ -159,6 +201,7 @@ type CreateSessionRequest struct {
 	Branch string
 	Prompt string
 	Kind   string // "local" | "worktree"；空则 shell 为 local，其余为 worktree
+	Dir    string // 可选工作目录（local 会话支持直接指定任意项目路径，空则回退 repoDir）
 }
 
 const (
@@ -217,9 +260,6 @@ func (m *SessionManager) Create(req CreateSessionRequest) (*Session, error) {
 	if !ok {
 		return nil, fmt.Errorf("未知 agent %q", req.Agent)
 	}
-	if req.Name == "" {
-		req.Name = req.Agent + " session"
-	}
 	kind := req.Kind
 	switch kind {
 	case "":
@@ -237,9 +277,17 @@ func (m *SessionManager) Create(req CreateSessionRequest) (*Session, error) {
 	var dir, branch string
 	switch kind {
 	case SessionKindLocal:
-		dir = m.orch.RepoDir()
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return nil, err
+		if strings.TrimSpace(req.Dir) != "" {
+			dir = filepath.Clean(strings.TrimSpace(req.Dir))
+			st, err := os.Stat(dir)
+			if err != nil || !st.IsDir() {
+				return nil, fmt.Errorf("工作目录 %s 不存在或不是目录", dir)
+			}
+		} else {
+			dir = m.orch.RepoDir()
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return nil, err
+			}
 		}
 		branch = m.orch.CurrentBranch(dir)
 	default:
@@ -253,7 +301,11 @@ func (m *SessionManager) Create(req CreateSessionRequest) (*Session, error) {
 		if branch == "" {
 			branch = "feat/" + id
 		}
-		tasks, err := m.orch.CreateWorktrees([]TaskSpec{{ID: id, Name: req.Name, Branch: branch}})
+		taskName := strings.TrimSpace(req.Name)
+		if taskName == "" {
+			taskName = req.Agent + " session"
+		}
+		tasks, err := m.orch.CreateWorktrees([]TaskSpec{{ID: id, Name: taskName, Branch: branch}})
 		if err != nil {
 			return nil, err
 		}
@@ -261,8 +313,19 @@ func (m *SessionManager) Create(req CreateSessionRequest) (*Session, error) {
 		branch = tasks[0].Branch
 	}
 
+	name := strings.TrimSpace(req.Name)
+	customName := true
+	if name == "" {
+		if req.Agent == "shell" {
+			name = dirDisplayName(dir)
+			customName = false
+		} else {
+			name = req.Agent + " session"
+		}
+	}
+
 	// 交互模式：用 Agent.Interactive（claude/codex/opencode 默认空，直接跑 bin；KeepShell 时退出后回落交互式 Shell）。
-	argv, env := buildInteractiveCommand(ag, req.Name, DefaultShell())
+	argv, env := buildInteractiveCommand(ag, name, DefaultShell())
 	ps, err := pty.Spawn(dir, env, defaultCols, defaultRows, argv)
 	if err != nil {
 		if kind == SessionKindWorktree {
@@ -272,10 +335,15 @@ func (m *SessionManager) Create(req CreateSessionRequest) (*Session, error) {
 	}
 
 	now := time.Now()
+	_, initDirty := m.orch.BranchStatus(dir)
 	s := &Session{
-		ID: id, Name: req.Name, Kind: kind, Branch: branch, Dir: dir, Agent: req.Agent,
-		CreatedAt: now, Epoch: 1, ReviewState: ReviewNone,
+		ID: id, Name: name, Kind: kind, Branch: branch, Dir: dir, Agent: req.Agent,
+		CreatedAt: now, orch: m.orch, customName: customName,
+		Epoch: 1, ReviewState: ReviewNone,
 		argv: argv, env: env,
+		dirBranchCache: map[string]cachedBranchEntry{
+			dir: {branch: branch, dirty: initDirty, at: now},
+		},
 		terminals: []*SessionTerminal{{
 			ID: MainTerminalID, Role: "agent", Title: req.Agent, PTY: ps, CreatedAt: now,
 		}},
@@ -295,6 +363,14 @@ func (m *SessionManager) Create(req CreateSessionRequest) (*Session, error) {
 		}()
 	}
 	return s, nil
+}
+
+func dirDisplayName(dir string) string {
+	base := filepath.Base(filepath.Clean(dir))
+	if base == "" || base == "." || base == string(filepath.Separator) {
+		return "shell"
+	}
+	return base
 }
 
 // Get 返回会话。
@@ -457,29 +533,186 @@ func (s *Session) DetectState() (string, StateReason) {
 	return AgentStateIdle, StateReason{Source: "heuristic", Rule: "no_output", Detail: "等待输入", At: now}
 }
 
-// Info 返回会话的只读快照（含实时判定的 agent_state）。
-func (s *Session) Info() SessionInfo {
-	s.mu.Lock()
-	info := SessionInfo{
-		ID: s.ID, Name: s.Name, Kind: s.Kind, Branch: s.Branch, Dir: s.Dir, Agent: s.Agent,
-		Epoch: s.Epoch, ReviewState: s.ReviewState, ReviewNote: s.ReviewNote, CreatedAt: s.CreatedAt,
+// EffectiveDir 返回会话当前生效的工作目录（local 会话优先取主终端实时 OSC 7 CWD）。
+func (s *Session) EffectiveDir() string {
+	if s.Kind == SessionKindLocal {
+		if cwd := s.main().PTY.Cwd(); cwd != "" {
+			return cwd
+		}
 	}
+	return s.Dir
+}
+
+func (s *Session) branchStatusCached(cwd string) (string, bool) {
+	if cwd == "" || s.orch == nil {
+		return "", false
+	}
+	s.mu.Lock()
+	if s.dirBranchCache != nil {
+		if ent, ok := s.dirBranchCache[cwd]; ok && time.Since(ent.at) <= 3*time.Second {
+			s.mu.Unlock()
+			return ent.branch, ent.dirty
+		}
+	}
+	s.mu.Unlock()
+
+	branch, dirty := s.orch.BranchStatus(cwd)
+	now := time.Now()
+	s.mu.Lock()
+	if s.dirBranchCache == nil {
+		s.dirBranchCache = make(map[string]cachedBranchEntry)
+	}
+	s.dirBranchCache[cwd] = cachedBranchEntry{branch: branch, dirty: dirty, at: now}
+	s.mu.Unlock()
+	return branch, dirty
+}
+
+// meaningfulTermTitle 过滤 shell 默认的 "user@host:path"、纯路径和通用 shell 名，只保留真实应用/任务标题。
+func meaningfulTermTitle(raw string) string {
+	t := strings.TrimSpace(raw)
+	if t == "" {
+		return ""
+	}
+	low := strings.ToLower(t)
+	switch low {
+	case "zsh", "-zsh", "bash", "-bash", "fish", "-fish", "sh", "-sh", "shell":
+		return ""
+	}
+	if strings.Contains(t, "@") && strings.Contains(t, ":") {
+		return ""
+	}
+	if strings.HasPrefix(t, "/") || strings.HasPrefix(t, "~/") || t == "~" || strings.HasPrefix(t, "..") {
+		return ""
+	}
+	return t
+}
+
+// Info 返回会话的只读快照（含多窗格实时 CWD/Git 分支+脏状态/OSC 标题/监听端口/未读通知与 agent_state）。
+func (s *Session) Info() SessionInfo {
+	liveCwd := s.EffectiveDir()
+
+	s.mu.Lock()
 	terms := append([]*SessionTerminal(nil), s.terminals...)
 	s.mu.Unlock()
 
+	termInfos := make([]TerminalInfo, 0, len(terms))
+	var rootPIDs []int
 	for _, t := range terms {
 		exited, code := t.PTY.Exited()
 		cols, rows := t.PTY.Size()
-		info.Terminals = append(info.Terminals, TerminalInfo{
-			ID: t.ID, Role: t.Role, Title: t.Title, Alive: !exited, ExitCode: code, Gen: t.Gen, Cols: cols, Rows: rows,
+		tCwd := t.PTY.Cwd()
+		if tCwd == "" {
+			tCwd = s.Dir
+		}
+		tTitle := t.PTY.Title()
+		tBranch, tDirty := s.branchStatusCached(tCwd)
+		if !exited {
+			if pid := t.PTY.Pid(); pid > 0 {
+				rootPIDs = append(rootPIDs, pid)
+			}
+		}
+		termInfos = append(termInfos, TerminalInfo{
+			ID: t.ID, Role: t.Role, Title: t.Title,
+			Cwd: tCwd, Branch: tBranch, Dirty: tDirty, LiveTitle: tTitle,
+			Alive: !exited, ExitCode: code, Gen: t.Gen, Cols: cols, Rows: rows,
 		})
 	}
+
+	// 聚合该工作区所有活跃终端的 (Cwd, Branch, Dirty)，按 Cwd 去重保持顺序。
+	seenDirs := make(map[string]struct{}, len(termInfos))
+	var dirEntries []DirEntry
+	hasAlive := false
+	for _, ti := range termInfos {
+		if ti.Alive {
+			hasAlive = true
+			break
+		}
+	}
+	for i, ti := range termInfos {
+		if hasAlive && !ti.Alive {
+			continue
+		}
+		if !hasAlive && i > 0 {
+			continue
+		}
+		if ti.Cwd == "" {
+			continue
+		}
+		if _, ok := seenDirs[ti.Cwd]; ok {
+			continue
+		}
+		seenDirs[ti.Cwd] = struct{}{}
+		dirEntries = append(dirEntries, DirEntry{Cwd: ti.Cwd, Branch: ti.Branch, Dirty: ti.Dirty})
+	}
+
+	branch := s.Branch
+	dirty := false
+	if len(termInfos) > 0 {
+		if s.Kind == SessionKindLocal {
+			branch = termInfos[0].Branch
+			dirty = termInfos[0].Dirty
+		} else {
+			_, dirty = s.branchStatusCached(s.Dir)
+		}
+	}
+
+	s.mu.Lock()
+	if s.Kind == SessionKindLocal && !s.customName {
+		smart := ""
+		for _, ti := range termInfos {
+			if ti.Alive {
+				if mt := meaningfulTermTitle(ti.LiveTitle); mt != "" {
+					smart = mt
+					break
+				}
+			}
+		}
+		if smart != "" {
+			s.Name = smart
+		} else {
+			s.Name = dirDisplayName(liveCwd)
+		}
+	}
+	if len(rootPIDs) == 0 {
+		s.cachedPorts = nil
+	} else if !s.portsRefreshing && (s.cachedPortsAt.IsZero() || time.Since(s.cachedPortsAt) > 4*time.Second) {
+		s.portsRefreshing = true
+		pidsCopy := append([]int(nil), rootPIDs...)
+		go s.refreshPorts(pidsCopy)
+	}
+	var lastNotify *SessionNotification
+	if s.lastNotify != nil {
+		cp := *s.lastNotify
+		lastNotify = &cp
+	}
+	info := SessionInfo{
+		ID: s.ID, Name: s.Name, Kind: s.Kind, Branch: branch, Dirty: dirty,
+		Dir: s.Dir, Cwd: liveCwd, DirEntries: dirEntries, Agent: s.Agent,
+		Ports:       append([]int(nil), s.cachedPorts...),
+		StatusText:  s.statusText,
+		UnreadCount: s.unread,
+		LastNotify:  lastNotify,
+		Epoch:       s.Epoch, ReviewState: s.ReviewState, ReviewNote: s.ReviewNote, CreatedAt: s.CreatedAt,
+		Terminals: termInfos,
+	}
+	s.mu.Unlock()
+
 	if len(info.Terminals) > 0 {
 		info.Alive = info.Terminals[0].Alive
 		info.ExitCode = info.Terminals[0].ExitCode
 	}
 	info.AgentState, info.StateReason = s.DetectState()
 	return info
+}
+
+func (s *Session) refreshPorts(pids []int) {
+	ports := collectListeningPorts(pids)
+	now := time.Now()
+	s.mu.Lock()
+	s.cachedPorts = ports
+	s.cachedPortsAt = now
+	s.portsRefreshing = false
+	s.mu.Unlock()
 }
 
 // ── SessionManager：终端 / 生命周期 / 评审 ──
@@ -509,7 +742,7 @@ func (m *SessionManager) AddTerminal(sid, role, title string, cmd []string) (*Se
 	if title == "" {
 		title = role
 	}
-	ps, err := pty.Spawn(s.Dir, env, defaultCols, defaultRows, cmd)
+	ps, err := pty.Spawn(s.EffectiveDir(), env, defaultCols, defaultRows, cmd)
 	if err != nil {
 		return nil, fmt.Errorf("启动终端: %w", err)
 	}
@@ -604,15 +837,76 @@ func (m *SessionManager) Archive(sid string) error {
 	return nil
 }
 
-// Diff 采集会话目录相对 main 的全部改动。
+// Diff 采集会话当前生效目录相对 main 的全部改动（local 会话跟随实时 CWD）。
 func (m *SessionManager) Diff(sid string) (DiffResult, error) {
 	s, err := m.Get(sid)
 	if err != nil {
 		return DiffResult{}, err
 	}
-	res, err := CollectDiff(s.Dir, s.Branch)
+	info := s.Info()
+	res, err := CollectDiff(s.EffectiveDir(), info.Branch)
 	res.TaskID = s.ID
 	return res, err
+}
+
+// Rename 重命名工作区并锁定自定义名称（不再随 CWD 自动变化）。
+func (m *SessionManager) Rename(sid, name string) (*Session, error) {
+	s, err := m.Get(sid)
+	if err != nil {
+		return nil, err
+	}
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return nil, fmt.Errorf("工作区名称不能为空")
+	}
+	s.mu.Lock()
+	s.Name = trimmed
+	s.customName = true
+	s.mu.Unlock()
+	return s, nil
+}
+
+// SetStatus 设置或清空工作区的自定义状态标签（如 "dev server :3000"）。
+func (m *SessionManager) SetStatus(sid, status string) (*Session, error) {
+	s, err := m.Get(sid)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	s.statusText = strings.TrimSpace(status)
+	s.mu.Unlock()
+	return s, nil
+}
+
+// Notify 为工作区记录一条新通知并递增未读计数。
+func (m *SessionManager) Notify(sid, title, body string) (*Session, error) {
+	s, err := m.Get(sid)
+	if err != nil {
+		return nil, err
+	}
+	title = strings.TrimSpace(title)
+	body = strings.TrimSpace(body)
+	if title == "" && body == "" {
+		return nil, fmt.Errorf("通知标题与内容不能同时为空")
+	}
+	n := &SessionNotification{Title: title, Body: body, At: time.Now()}
+	s.mu.Lock()
+	s.unread++
+	s.lastNotify = n
+	s.mu.Unlock()
+	return s, nil
+}
+
+// ClearUnread 清空工作区的未读通知计数。
+func (m *SessionManager) ClearUnread(sid string) (*Session, error) {
+	s, err := m.Get(sid)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	s.unread = 0
+	s.mu.Unlock()
+	return s, nil
 }
 
 // SetReview 记录评审结论。
@@ -702,7 +996,7 @@ func (m *SessionManager) Merge(sid string) (string, error) {
 		return "", fmt.Errorf("本地目录会话没有独立分支，无需合并")
 	}
 	s.mu.Lock()
-	state := s.ReviewState
+	state, name := s.ReviewState, s.Name
 	s.mu.Unlock()
 	if state == ReviewMerged {
 		return "", fmt.Errorf("会话 %s 已合并", sid)
@@ -710,7 +1004,7 @@ func (m *SessionManager) Merge(sid string) (string, error) {
 	if state != ReviewApproved {
 		return "", ErrNotApproved
 	}
-	out, err := m.orch.MergeDir(s.Dir, s.Branch, s.Name)
+	out, err := m.orch.MergeDir(s.Dir, s.Branch, name)
 	if err != nil {
 		return out, err
 	}

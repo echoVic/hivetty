@@ -5,6 +5,7 @@ package pty
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,6 +24,9 @@ type Session struct {
 	cmd        *exec.Cmd
 	cols       int
 	rows       int
+	cwd        string
+	title      string
+	osc        oscParser
 	scroll     *ringBuf
 	subs       map[chan []byte]struct{}
 	ctrlSubs   map[chan CtrlMsg]struct{}
@@ -70,6 +74,7 @@ func Spawn(dir string, env []string, cols, rows int, argv []string) (*Session, e
 		cmd:        cmd,
 		cols:       cols,
 		rows:       rows,
+		cwd:        dir,
 		scroll:     newRingBuf(1 << 20),
 		subs:       make(map[chan []byte]struct{}),
 		ctrlSubs:   make(map[chan CtrlMsg]struct{}),
@@ -187,7 +192,7 @@ _agentor_mark_prompt() {
   fi
   _agentor_osc7
   [[ -o promptpercent ]] || return
-  local start=$'%{\e]133;A;cl=line;redraw=1\a%}' input=$'%{\e]133;B\a%}'
+  local start=$'%{\e]133;A\a%}' input=$'%{\e]133;B\a%}'
   local continuation=$'%{\e]133;P;k=s\a%}'
   if [[ $PS1 != *$'\e]133;'* ]]; then
     PS1=$start${PS1//$'\n'/$'\n'$continuation}$input
@@ -251,6 +256,14 @@ func (s *Session) copyLoop() {
 			s.scroll.Write(data)
 			s.totalWritten += int64(n)
 			s.lastOutputAt = time.Now()
+			if cwd, title := s.osc.feed(data); cwd != "" || title != "" {
+				if cwd != "" {
+					s.cwd = cwd
+				}
+				if title != "" {
+					s.title = title
+				}
+			}
 			for ch := range s.subs {
 				select {
 				case ch <- data:
@@ -408,6 +421,133 @@ func (s *Session) LastOutputAt() time.Time {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.lastOutputAt
+}
+
+// Cwd 返回进程经 OSC 7 上报的最新工作目录（初始为 Spawn 传入的 dir）。
+func (s *Session) Cwd() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cwd
+}
+
+// Title 返回进程经 OSC 0/2 上报的最新标题。
+func (s *Session) Title() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.title
+}
+
+// Pid 返回底层主进程 PID（已无效时返回 0）。
+func (s *Session) Pid() int {
+	if s.cmd != nil && s.cmd.Process != nil {
+		return s.cmd.Process.Pid
+	}
+	return 0
+}
+
+// oscParser 增量识别跨 Read 边界的 OSC 0/2（标题）与 OSC 7（CWD）序列。
+type oscParser struct {
+	state byte
+	step  byte // 0=读编号, 1=期待 ';'
+	kind  byte // '0', '2', '7'
+	body  []byte
+}
+
+func (p *oscParser) reset() {
+	p.state, p.step, p.kind = 0, 0, 0
+	p.body = p.body[:0]
+}
+
+func (p *oscParser) feed(data []byte) (cwd, title string) {
+	commit := func() {
+		raw := string(p.body)
+		switch p.kind {
+		case '7':
+			if dir := parseOSC7FileURL(raw); dir != "" {
+				cwd = dir
+			}
+		case '0', '2':
+			title = raw
+		}
+		p.reset()
+	}
+	for _, b := range data {
+		if b == 0x18 || b == 0x1a {
+			p.reset()
+			continue
+		}
+		switch p.state {
+		case 0:
+			if b == 0x1b {
+				p.state = 1
+			}
+		case 1:
+			if b == ']' {
+				p.state, p.step, p.kind = 2, 0, 0
+			} else if b == 0x1b {
+				p.state = 1
+			} else {
+				p.state = 0
+			}
+		case 2:
+			switch {
+			case p.step == 0 && (b == '0' || b == '2' || b == '7'):
+				p.kind = b
+				p.step = 1
+			case p.step == 1 && b == ';':
+				p.state = 3
+				p.body = p.body[:0]
+			case b == 0x1b:
+				p.reset()
+				p.state = 1
+			default:
+				p.reset()
+			}
+		case 3:
+			switch b {
+			case 0x07:
+				commit()
+			case 0x1b:
+				p.state = 4
+			default:
+				if len(p.body) < 4096 {
+					p.body = append(p.body, b)
+				} else {
+					p.reset()
+				}
+			}
+		case 4:
+			switch b {
+			case '\\':
+				commit()
+			case ']':
+				p.reset()
+				p.state = 2
+			case 0x1b:
+				p.reset()
+				p.state = 1
+			default:
+				p.reset()
+			}
+		}
+	}
+	return cwd, title
+}
+
+func parseOSC7FileURL(raw string) string {
+	rest, ok := strings.CutPrefix(raw, "file://")
+	if !ok {
+		return ""
+	}
+	slash := strings.IndexByte(rest, '/')
+	if slash < 0 {
+		return ""
+	}
+	unescaped, err := url.PathUnescape(rest[slash:])
+	if err != nil || !filepath.IsAbs(unescaped) {
+		return ""
+	}
+	return filepath.Clean(unescaped)
 }
 
 // Tail 返回 scrollback 末尾最多 maxBytes 字节（状态检测用，避免拷贝整个缓冲）。

@@ -258,3 +258,25 @@ func TestMergeEnvAndZshIntegration(t *testing.T) {
 	}
 	t.Fatalf("进程退出后应自动清理临时 ZDOTDIR %s", fallbackDir)
 }
+
+func TestOSC7CwdTracking(t *testing.T) {
+	var p oscParser
+	// 跨两次 feed 的 BEL 终结 + 空格转义
+	if cwd, _ := p.feed([]byte("\x1b]7;file://macbook/Users/dev/my")); cwd != "" {
+		t.Fatalf("未闭合序列不应提前产出: %q", cwd)
+	}
+	if cwd, _ := p.feed([]byte("%20repo\x07trailing")); cwd != "/Users/dev/my repo" {
+		t.Fatalf("期望 /Users/dev/my repo，实际 %q", cwd)
+	}
+	// OSC 0 / OSC 2 标题识别（BEL 与 ST）
+	if cwd, title := p.feed([]byte("\x1b]0;agy --conversation=abc\x07")); cwd != "" || title != "agy --conversation=abc" {
+		t.Fatalf("OSC 0 标题解析异常: cwd=%q title=%q", cwd, title)
+	}
+	if _, title := p.feed([]byte("\x1b]2;claude\x1b\\")); title != "claude" {
+		t.Fatalf("OSC 2 (ST) 标题解析异常: title=%q", title)
+	}
+	// ST (\x1b\\) 终结 OSC 7
+	if cwd, _ := p.feed([]byte("\x1b]7;file://localhost/tmp/work/\x1b\\")); cwd != "/tmp/work" {
+		t.Fatalf("ST 终结解析失败，实际 %q", cwd)
+	}
+}

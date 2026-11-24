@@ -234,25 +234,40 @@ func (a *app) savedComments(sid string) []*diffComment {
 	return out
 }
 
-// diffDrawer 渲染右侧轻量 Orca Diff 评审抽屉（⌘D 开合）：
+// diffDrawer 渲染右侧轻量 Orca Diff 评审抽屉（⇧⌘G 开合）：
 // 统计工具栏 + 文件列表/DiffView + 行内批注 + 批注回流终端栏 + Worktree 裁决条。
 func (a *app) diffDrawer(c *ui.Context, t *ui.Theme, s *client.Session) {
+	curDir := liveSessionDir(s)
+	if a.diffCwd == nil {
+		a.diffCwd = map[string]string{}
+	}
+	if prevDir := a.diffCwd[s.ID]; prevDir != "" && prevDir != curDir {
+		a.invalidateDiff(s.ID)
+	}
+	a.diffCwd[s.ID] = curDir
 	a.loadDiff(s.ID)
 	d := a.diffMap[s.ID]
 
 	ui.Column(c).FillHeight().Background(ui.Hex(tkSurface)).
 		BorderWidth(0, 0, 0, 1).BorderColor(t.Border).Children(func() {
-		// 抽屉头
-		ui.Row(c).FillWidth().Height(40).Padding(0, 12, 0, 12).Gap(8).AlignItems(ui.Center).
-			BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
+		// 抽屉头（与左侧栏及顶部终端标签栏 38px 齐平）
+		ui.Row(c).FillWidth().Height(titleBarHeight).Padding(0, 12, 0, 12).Gap(8).AlignItems(ui.Center).
+			BorderWidth(0, 0, 1, 0).BorderColor(t.Border).DragWindow().Children(func() {
 			ui.Text(c, "Diff 评审").FontSize(13).Bold()
+			if curDir != "" {
+				dirLabel := a.shortHomePath(curDir)
+				if s.Branch != "" {
+					dirLabel += " · " + s.Branch
+				}
+				ui.Text(c, dirLabel).FontSize(11).Font("monospace").TextColor(t.TextMuted).SingleLine().Tooltip(curDir)
+			}
 			if d != nil && len(d.Files) > 0 {
 				ui.Textf(c, "%d 文件 · +%d −%d", len(d.Files), d.Add, d.Del).
 					FontSize(11).TextColor(t.TextMuted)
 			}
 			ui.Spacer(c)
 			ui.Button(c.Key("diff-close"), "✕").Size(24, 24).Label("关闭 Diff 抽屉").
-				Tooltip("收起 Diff 抽屉 ⌘D").
+				Tooltip("收起 Diff 抽屉 ⇧⌘G").
 				OnClick(func() { a.diffOpen = false })
 		})
 

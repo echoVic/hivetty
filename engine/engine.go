@@ -250,6 +250,47 @@ func (o *Orchestrator) CurrentBranch(dir string) string {
 	return strings.TrimSpace(out)
 }
 
+// BranchStatus 一次执行 git status --porcelain=v1 -b 同时返回当前分支名和是否存在未提交改动（含未跟踪文件）。
+func (o *Orchestrator) BranchStatus(dir string) (branch string, dirty bool) {
+	if strings.TrimSpace(dir) == "" {
+		return "", false
+	}
+	out, err := o.git(dir, "status", "--porcelain=v1", "-b")
+	if err != nil {
+		return "", false
+	}
+	return parseGitStatusPorcelainB(out)
+}
+
+func parseGitStatusPorcelainB(out string) (branch string, dirty bool) {
+	for i, line := range strings.Split(strings.TrimRight(out, "\r\n"), "\n") {
+		line = strings.TrimRight(line, "\r")
+		if i == 0 && strings.HasPrefix(line, "## ") {
+			head := strings.TrimPrefix(line, "## ")
+			switch {
+			case strings.HasPrefix(head, "HEAD (no branch)"):
+				branch = ""
+			case strings.HasPrefix(head, "No commits yet on "):
+				branch = strings.TrimSpace(strings.TrimPrefix(head, "No commits yet on "))
+			case strings.HasPrefix(head, "Initial commit on "):
+				branch = strings.TrimSpace(strings.TrimPrefix(head, "Initial commit on "))
+			default:
+				if br, _, ok := strings.Cut(head, "..."); ok {
+					branch = strings.TrimSpace(br)
+				} else {
+					branch = strings.TrimSpace(head)
+				}
+			}
+			continue
+		}
+		if strings.TrimSpace(line) != "" {
+			dirty = true
+			break
+		}
+	}
+	return branch, dirty
+}
+
 // DirtyFiles 返回 dir 内未提交（含未跟踪）改动的文件列表；干净时为空。
 func (o *Orchestrator) DirtyFiles(dir string) ([]string, error) {
 	out, err := o.git(dir, "status", "--porcelain")

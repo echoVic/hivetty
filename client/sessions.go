@@ -25,35 +25,60 @@ type StateReason struct {
 	At     time.Time `json:"at"`
 }
 
+// DirEntry 描述工作区里一个活跃目录的 Git 分支与脏状态。
+type DirEntry struct {
+	Cwd    string `json:"cwd"`
+	Branch string `json:"branch,omitempty"`
+	Dirty  bool   `json:"dirty,omitempty"`
+}
+
 // SessionTerminal 是会话内一个 PTY 终端。
 type SessionTerminal struct {
-	ID       string `json:"id"`
-	Role     string `json:"role"`
-	Title    string `json:"title"`
-	Alive    bool   `json:"alive"`
-	ExitCode int    `json:"exit_code"`
-	Gen      int    `json:"gen"`
-	Cols     int    `json:"cols"`
-	Rows     int    `json:"rows"`
+	ID        string `json:"id"`
+	Role      string `json:"role"`
+	Title     string `json:"title"`
+	Cwd       string `json:"cwd,omitempty"`
+	Branch    string `json:"branch,omitempty"`
+	Dirty     bool   `json:"dirty,omitempty"`
+	LiveTitle string `json:"live_title,omitempty"`
+	Alive     bool   `json:"alive"`
+	ExitCode  int    `json:"exit_code"`
+	Gen       int    `json:"gen"`
+	Cols      int    `json:"cols"`
+	Rows      int    `json:"rows"`
+}
+
+// SessionNotification 描述工作区的一条最近通知。
+type SessionNotification struct {
+	Title string    `json:"title,omitempty"`
+	Body  string    `json:"body"`
+	At    time.Time `json:"at"`
 }
 
 // Session 是 v3 会话的客户端视图。
 type Session struct {
-	ID          string            `json:"id"`
-	Name        string            `json:"name"`
-	Branch      string            `json:"branch"`
-	Dir         string            `json:"dir"`
-	Agent       string            `json:"agent"`
-	Alive       bool              `json:"alive"`
-	ExitCode    int               `json:"exit_code"`
-	Kind        string            `json:"kind"`
-	Epoch       int               `json:"epoch"`
-	AgentState  string            `json:"agent_state"`
-	StateReason StateReason       `json:"state_reason"`
-	ReviewState string            `json:"review_state"`
-	ReviewNote  string            `json:"review_note"`
-	Terminals   []SessionTerminal `json:"terminals"`
-	CreatedAt   time.Time         `json:"created_at"`
+	ID          string               `json:"id"`
+	Name        string               `json:"name"`
+	Branch      string               `json:"branch"`
+	Dirty       bool                 `json:"dirty,omitempty"`
+	Dir         string               `json:"dir"`
+	Cwd         string               `json:"cwd,omitempty"`
+	DirEntries  []DirEntry           `json:"dir_entries,omitempty"`
+	Ports       []int                `json:"ports,omitempty"`
+	StatusText  string               `json:"status_text,omitempty"`
+	UnreadCount int                  `json:"unread_count,omitempty"`
+	LastNotify  *SessionNotification `json:"last_notify,omitempty"`
+	Agent       string               `json:"agent"`
+	Alive       bool                 `json:"alive"`
+	ExitCode    int                  `json:"exit_code"`
+	Kind        string               `json:"kind"`
+	Epoch       int                  `json:"epoch"`
+	AgentState  string               `json:"agent_state"`
+	StateReason StateReason          `json:"state_reason"`
+	ReviewState string               `json:"review_state"`
+	ReviewNote  string               `json:"review_note"`
+	Terminals   []SessionTerminal    `json:"terminals"`
+	CreatedAt   time.Time            `json:"created_at"`
 }
 
 // CreateSessionRequest 是创建会话的请求体。
@@ -63,6 +88,7 @@ type CreateSessionRequest struct {
 	Branch string `json:"branch,omitempty"`
 	Prompt string `json:"prompt,omitempty"`
 	Kind   string `json:"kind,omitempty"`
+	Dir    string `json:"dir,omitempty"`
 }
 
 // SendBackComment 是评审时挂在 diff 某行上的批注。
@@ -154,6 +180,35 @@ func (c *Client) CreateSession(req CreateSessionRequest) (Session, error) {
 // ArchiveSession 归档/关闭会话。worktree 有未提交改动时返回 *DirtyWorktreeError。
 func (c *Client) ArchiveSession(sid string) error {
 	return c.doJSON(http.MethodDelete, "/api/v1/sessions/"+sid, nil, nil)
+}
+
+// RenameSession 重命名工作区。
+func (c *Client) RenameSession(sid, name string) (Session, error) {
+	var s Session
+	err := c.doJSON(http.MethodPatch, "/api/v1/sessions/"+sid, map[string]string{"name": name}, &s)
+	return s, err
+}
+
+// SetSessionStatus 设置或清空工作区自定义状态文本。
+func (c *Client) SetSessionStatus(sid, status string) (Session, error) {
+	var s Session
+	err := c.doJSON(http.MethodPatch, "/api/v1/sessions/"+sid, map[string]string{"status_text": status}, &s)
+	return s, err
+}
+
+// NotifySession 向工作区发送通知并点亮未读标记。
+func (c *Client) NotifySession(sid, title, body string) (Session, error) {
+	var s Session
+	err := c.doJSON(http.MethodPost, "/api/v1/sessions/"+sid+"/notify",
+		map[string]string{"title": title, "body": body}, &s)
+	return s, err
+}
+
+// MarkSessionRead 清除工作区未读通知计数。
+func (c *Client) MarkSessionRead(sid string) (Session, error) {
+	var s Session
+	err := c.doJSON(http.MethodPost, "/api/v1/sessions/"+sid+"/read", nil, &s)
+	return s, err
 }
 
 // RestartSession 重启会话主终端。

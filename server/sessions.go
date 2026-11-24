@@ -16,39 +16,51 @@ import (
 
 // TerminalJSON 是会话内一个终端的对外视图。
 type TerminalJSON struct {
-	ID       string `json:"id"`
-	Role     string `json:"role"`
-	Title    string `json:"title"`
-	Alive    bool   `json:"alive"`
-	ExitCode int    `json:"exit_code"`
-	Gen      int    `json:"gen"` // 主终端每次重启 +1，客户端据此重连
-	Cols     int    `json:"cols"`
-	Rows     int    `json:"rows"`
+	ID        string `json:"id"`
+	Role      string `json:"role"`
+	Title     string `json:"title"`
+	Cwd       string `json:"cwd,omitempty"`
+	Branch    string `json:"branch,omitempty"`
+	Dirty     bool   `json:"dirty,omitempty"`
+	LiveTitle string `json:"live_title,omitempty"`
+	Alive     bool   `json:"alive"`
+	ExitCode  int    `json:"exit_code"`
+	Gen       int    `json:"gen"` // 主终端每次重启 +1，客户端据此重连
+	Cols      int    `json:"cols"`
+	Rows      int    `json:"rows"`
 }
 
 // SessionJSON 是会话对外视图（id/name/branch/dir/agent/alive/exit_code 与 M0 兼容）。
 type SessionJSON struct {
-	ID          string             `json:"id"`
-	Name        string             `json:"name"`
-	Branch      string             `json:"branch"`
-	Dir         string             `json:"dir"`
-	Agent       string             `json:"agent"`
-	Alive       bool               `json:"alive"`
-	ExitCode    int                `json:"exit_code"`
-	Kind        string             `json:"kind"`
-	Epoch       int                `json:"epoch"`
-	AgentState  string             `json:"agent_state"`
-	StateReason engine.StateReason `json:"state_reason"`
-	ReviewState string             `json:"review_state"`
-	ReviewNote  string             `json:"review_note"`
-	Terminals   []TerminalJSON     `json:"terminals"`
-	CreatedAt   time.Time          `json:"created_at"`
+	ID          string                      `json:"id"`
+	Name        string                      `json:"name"`
+	Branch      string                      `json:"branch"`
+	Dirty       bool                        `json:"dirty,omitempty"`
+	Dir         string                      `json:"dir"`
+	Cwd         string                      `json:"cwd,omitempty"`
+	DirEntries  []engine.DirEntry           `json:"dir_entries,omitempty"`
+	Ports       []int                       `json:"ports,omitempty"`
+	StatusText  string                      `json:"status_text,omitempty"`
+	UnreadCount int                         `json:"unread_count,omitempty"`
+	LastNotify  *engine.SessionNotification `json:"last_notify,omitempty"`
+	Agent       string                      `json:"agent"`
+	Alive       bool                        `json:"alive"`
+	ExitCode    int                         `json:"exit_code"`
+	Kind        string                      `json:"kind"`
+	Epoch       int                         `json:"epoch"`
+	AgentState  string                      `json:"agent_state"`
+	StateReason engine.StateReason          `json:"state_reason"`
+	ReviewState string                      `json:"review_state"`
+	ReviewNote  string                      `json:"review_note"`
+	Terminals   []TerminalJSON              `json:"terminals"`
+	CreatedAt   time.Time                   `json:"created_at"`
 }
 
 func toTerminalJSON(t engine.TerminalInfo) TerminalJSON {
 	return TerminalJSON{
-		ID: t.ID, Role: t.Role, Title: t.Title, Alive: t.Alive,
-		ExitCode: t.ExitCode, Gen: t.Gen, Cols: t.Cols, Rows: t.Rows,
+		ID: t.ID, Role: t.Role, Title: t.Title,
+		Cwd: t.Cwd, Branch: t.Branch, Dirty: t.Dirty, LiveTitle: t.LiveTitle,
+		Alive: t.Alive, ExitCode: t.ExitCode, Gen: t.Gen, Cols: t.Cols, Rows: t.Rows,
 	}
 }
 
@@ -56,8 +68,11 @@ func toTerminalJSON(t engine.TerminalInfo) TerminalJSON {
 func ToSessionJSON(s *engine.Session) SessionJSON {
 	info := s.Info()
 	out := SessionJSON{
-		ID: info.ID, Name: info.Name, Branch: info.Branch, Dir: info.Dir, Agent: info.Agent,
-		Alive: info.Alive, ExitCode: info.ExitCode, Kind: info.Kind, Epoch: info.Epoch,
+		ID: info.ID, Name: info.Name, Branch: info.Branch, Dirty: info.Dirty,
+		Dir: info.Dir, Cwd: info.Cwd, DirEntries: info.DirEntries,
+		Ports: info.Ports, StatusText: info.StatusText,
+		UnreadCount: info.UnreadCount, LastNotify: info.LastNotify,
+		Agent: info.Agent, Alive: info.Alive, ExitCode: info.ExitCode, Kind: info.Kind, Epoch: info.Epoch,
 		AgentState: info.AgentState, StateReason: info.StateReason,
 		ReviewState: info.ReviewState, ReviewNote: info.ReviewNote, CreatedAt: info.CreatedAt,
 		Terminals: make([]TerminalJSON, 0, len(info.Terminals)),
@@ -93,17 +108,27 @@ func AddSessionRoutes(mux *http.ServeMux, sm *engine.SessionManager) {
 			Branch string `json:"branch"`
 			Prompt string `json:"prompt"`
 			Kind   string `json:"kind"`
+			Dir    string `json:"dir"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("body 必须为 JSON: %w", err))
 			return
+		}
+		agents := sm.Agents()
+		if body.Agent == "" {
+			for _, a := range agents {
+				if a.Name == "shell" {
+					body.Agent = "shell"
+					break
+				}
+			}
 		}
 		if body.Agent == "" {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("agent 不能为空"))
 			return
 		}
 		known := false
-		for _, a := range sm.Agents() {
+		for _, a := range agents {
 			if a.Name == body.Agent {
 				known = true
 			}
@@ -113,13 +138,13 @@ func AddSessionRoutes(mux *http.ServeMux, sm *engine.SessionManager) {
 			return
 		}
 		s, err := sm.Create(engine.CreateSessionRequest{
-			Name: body.Name, Agent: body.Agent, Branch: body.Branch, Prompt: body.Prompt, Kind: body.Kind,
+			Name: body.Name, Agent: body.Agent, Branch: body.Branch, Prompt: body.Prompt, Kind: body.Kind, Dir: body.Dir,
 		})
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
-		log.Printf("agentord: v3 会话 %s（agent=%s，kind=%s，branch=%s）", s.ID, s.Agent, s.Kind, s.Branch)
+		log.Printf("agentord: v3 会话 %s（agent=%s，kind=%s，branch=%s，dir=%s）", s.ID, s.Agent, s.Kind, s.Branch, s.Dir)
 		writeJSON(w, ToSessionJSON(s))
 	})
 
@@ -136,6 +161,70 @@ func AddSessionRoutes(mux *http.ServeMux, sm *engine.SessionManager) {
 		if s, ok := session(w, r); ok {
 			writeJSON(w, ToSessionJSON(s))
 		}
+	})
+
+	mux.HandleFunc("PATCH /api/v1/sessions/{sid}", func(w http.ResponseWriter, r *http.Request) {
+		s, ok := session(w, r)
+		if !ok {
+			return
+		}
+		var body struct {
+			Name       *string `json:"name"`
+			StatusText *string `json:"status_text"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("body 必须为 JSON: %w", err))
+			return
+		}
+		if body.Name == nil && body.StatusText == nil {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("name 与 status_text 不能同时省略"))
+			return
+		}
+		if body.Name != nil {
+			if _, err := sm.Rename(s.ID, *body.Name); err != nil {
+				writeErr(w, http.StatusBadRequest, err)
+				return
+			}
+		}
+		if body.StatusText != nil {
+			if _, err := sm.SetStatus(s.ID, *body.StatusText); err != nil {
+				writeErr(w, http.StatusBadRequest, err)
+				return
+			}
+		}
+		writeJSON(w, ToSessionJSON(s))
+	})
+
+	mux.HandleFunc("POST /api/v1/sessions/{sid}/notify", func(w http.ResponseWriter, r *http.Request) {
+		s, ok := session(w, r)
+		if !ok {
+			return
+		}
+		var body struct {
+			Title string `json:"title"`
+			Body  string `json:"body"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("body 必须为 JSON: %w", err))
+			return
+		}
+		if _, err := sm.Notify(s.ID, body.Title, body.Body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, ToSessionJSON(s))
+	})
+
+	mux.HandleFunc("POST /api/v1/sessions/{sid}/read", func(w http.ResponseWriter, r *http.Request) {
+		s, ok := session(w, r)
+		if !ok {
+			return
+		}
+		if _, err := sm.ClearUnread(s.ID); err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, ToSessionJSON(s))
 	})
 
 	mux.HandleFunc("DELETE /api/v1/sessions/{sid}", func(w http.ResponseWriter, r *http.Request) {
