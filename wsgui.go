@@ -19,20 +19,25 @@ type wsConn struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	readBuf []byte
-	readErr error
-	wake    chan struct{}
+	readBuf  []byte
+	readErr  error
+	exitCode int
+	hasExit  bool
+	wake     chan struct{}
 
 	writeMu   sync.Mutex
 	closeOnce sync.Once
 }
 
 func newWSConn(base, sid string) (*wsConn, error) {
-	return newWSConnContext(context.Background(), base, sid)
+	return newWSConnContext(context.Background(), base, sid, "agent")
 }
 
-func newWSConnContext(parent context.Context, base, sid string) (*wsConn, error) {
-	wsURL := toWSBase(base) + "/api/v1/sessions/" + sid + "/terminals/agent/ws"
+func newWSConnContext(parent context.Context, base, sid, tid string) (*wsConn, error) {
+	if tid == "" {
+		tid = "agent"
+	}
+	wsURL := toWSBase(base) + "/api/v1/sessions/" + sid + "/terminals/" + tid + "/ws"
 
 	dialCtx, dialCancel := context.WithTimeout(parent, 5*time.Second)
 	defer dialCancel()
@@ -97,8 +102,11 @@ func (w *wsConn) readPump() {
 		case websocket.MessageText:
 			var msg struct {
 				Type string `json:"type"`
+				Code int    `json:"code"`
 			}
 			if json.Unmarshal(data, &msg) == nil && msg.Type == "exit" {
+				w.exitCode = msg.Code
+				w.hasExit = true
 				w.readErr = io.EOF
 				w.mu.Unlock()
 				w.wakeUp()
@@ -156,6 +164,13 @@ func (w *wsConn) Resize(cols, rows int) error {
 	ctx, cancel := context.WithTimeout(w.ctx, 2*time.Second)
 	defer cancel()
 	return w.conn.Write(ctx, websocket.MessageText, msg)
+}
+
+// ExitCode 返回服务端通过 exit 文本帧告知的真实退出码。
+func (w *wsConn) ExitCode() (int, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.exitCode, w.hasExit
 }
 
 func (w *wsConn) Close() error {

@@ -21,6 +21,7 @@ type Agent struct {
 	Args        []string // 管道模式（v2）：prompt 之前的固定参数（如 claude: -p）
 	Interactive []string // 交互模式（v3 PTY）：交互 TUI 的固定参数（claude/codex/opencode 默认空，直接跑 bin）
 	Env         []string // 附加环境变量 "K=V"（可选）
+	KeepShell   bool     // 为 true 时，交互式会话里的 agent 退出后不终止 PTY，而是重置 TUI 模式并 exec 进入交互式 login shell
 	Desc        string   // 一句话说明（供 UI/CLI 展示）
 }
 
@@ -83,7 +84,10 @@ func (a *Agent) Info() AgentInfo {
 //
 // baseDir 是演示环境根目录（demo-agent 脚本写入位置）。
 func DefaultAgents(baseDir string) []Agent {
+	sh := DefaultShell()
 	agents := []Agent{
+		{Name: "shell", Bin: sh, Interactive: ShellInteractiveArgs(sh),
+			Desc: "本机默认交互式 Shell"},
 		{Name: "demo", Bin: "bash", Args: []string{filepath.Join(baseDir, "demo-agent.sh")},
 			Interactive: []string{filepath.Join(baseDir, "demo-agent.sh")},
 			Desc:        "内置模拟 agent：演示并行编排，不依赖外部 CLI"},
@@ -92,11 +96,11 @@ func DefaultAgents(baseDir string) []Agent {
 	// 真实 CLI coding agent 的常见非交互用法。
 	// prompt 都会作为命令的最后一个参数注入（见 Agent.Command）。
 	known := []Agent{
-		{Name: "claude", Bin: "claude", Args: []string{"-p"},
+		{Name: "claude", Bin: "claude", Args: []string{"-p"}, KeepShell: true,
 			Desc: "Anthropic Claude Code（非交互 -p 模式）；自动写文件需自行加 --permission-mode acceptEdits 或 --dangerously-skip-permissions"},
-		{Name: "codex", Bin: "codex", Args: []string{"exec"},
+		{Name: "codex", Bin: "codex", Args: []string{"exec"}, KeepShell: true,
 			Desc: "OpenAI Codex CLI（exec 模式）"},
-		{Name: "opencode", Bin: "opencode", Args: []string{"run"},
+		{Name: "opencode", Bin: "opencode", Args: []string{"run"}, KeepShell: true,
 			Desc: "opencode（run 模式）"},
 	}
 	for _, ag := range known {
@@ -125,4 +129,28 @@ func randHex() string {
 		n >>= 4
 	}
 	return string(b[:])
+}
+
+// DefaultShell 返回本机默认交互式 shell：$SHELL 优先，其次 zsh / bash / sh。
+func DefaultShell() string {
+	if sh := os.Getenv("SHELL"); sh != "" {
+		if _, err := os.Stat(sh); err == nil {
+			return sh
+		}
+	}
+	for _, p := range []string{"/bin/zsh", "/bin/bash", "/bin/sh"} {
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return "sh"
+}
+
+// ShellInteractiveArgs 返回以登录 shell 启动该 shell 所需的参数（读取用户 profile）。
+func ShellInteractiveArgs(bin string) []string {
+	switch filepath.Base(bin) {
+	case "zsh", "bash", "fish":
+		return []string{"-l"}
+	}
+	return nil
 }

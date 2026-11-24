@@ -1,9 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -53,6 +57,7 @@ func newV3TestServer(t *testing.T) (*httptest.Server, *engine.SessionManager) {
 		{Name: "test-sh", Bin: "sh", Desc: "测试用 sh"},
 	}
 	sm := engine.NewSessionManager(orch, agents)
+	t.Cleanup(sm.CloseAll)
 	mux := newMux(orch, nil, agents, sm)
 	ts := httptest.NewServer(mux)
 	t.Cleanup(ts.Close)
@@ -219,4 +224,126 @@ func TestWSDualClient(t *testing.T) {
 		default:
 		}
 	}
+}
+
+func TestSessionMultiTerminalDiffSendBackMergeAndArchive(t *testing.T) {
+	ts, sm := newV3TestServer(t)
+
+	// 1. 新建 worktree 会话
+	s, err := sm.Create(engine.CreateSessionRequest{Name: "wt", Agent: "test-sh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. 新开辅助终端，并通过指定 tid 的 WS 独立通信
+	resp, err := http.Post(ts.URL+"/api/v1/sessions/"+s.ID+"/terminals", "application/json",
+		strings.NewReader(`{"role":"shell","title":"aux"}`))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("AddTerminal HTTP err=%v resp=%v", err, resp)
+	}
+	var term server.TerminalJSON
+	_ = json.NewDecoder(resp.Body).Decode(&term)
+	resp.Body.Close()
+
+	wsURL := strings.Replace(ts.URL, "http://", "ws://", 1) +
+		"/api/v1/sessions/" + s.ID + "/terminals/" + term.ID + "/ws"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("Dial aux term: %v", err)
+	}
+	readReady(t, c)
+	_ = c.Write(ctx, websocket.MessageText, mustJSON(map[string]any{"type": "input", "data": "echo aux-ok\n"}))
+	for {
+		typ, data, err := c.Read(ctx)
+		if err != nil {
+			t.Fatalf("Read aux: %v", err)
+		}
+		if typ == websocket.MessageBinary && strings.Contains(string(data), "aux-ok") {
+			break
+		}
+	}
+	_ = c.CloseNow()
+
+	// 关闭辅助终端
+	delTermReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/sessions/"+s.ID+"/terminals/"+term.ID, nil)
+	delTermResp, err := http.DefaultClient.Do(delTermReq)
+	if err != nil || delTermResp.StatusCode != http.StatusOK {
+		t.Fatalf("Delete terminal 失败: err=%v resp=%v", err, delTermResp)
+	}
+	delTermResp.Body.Close()
+
+	// 3. 在 worktree 写改动 → 脏目录归档应返回 409 dirty_worktree
+	fpath := filepath.Join(s.Dir, "work.txt")
+	if err := os.WriteFile(fpath, []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	archReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/sessions/"+s.ID, nil)
+	archResp, err := http.DefaultClient.Do(archReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if archResp.StatusCode != http.StatusConflict {
+		t.Fatalf("脏 worktree 归档应 409，实际 %d", archResp.StatusCode)
+	}
+	var errBody map[string]any
+	_ = json.NewDecoder(archResp.Body).Decode(&errBody)
+	archResp.Body.Close()
+	if errBody["error"] != "dirty_worktree" {
+		t.Fatalf("期望 dirty_worktree，实际 %v", errBody)
+	}
+
+	// 4. Diff + SendBack + Hook + Review + Merge
+	diffResp, err := http.Get(ts.URL + "/api/v1/sessions/" + s.ID + "/diff")
+	if err != nil || diffResp.StatusCode != http.StatusOK {
+		t.Fatalf("diff 失败: %v", err)
+	}
+	diffResp.Body.Close()
+
+	sbResp, err := http.Post(ts.URL+"/api/v1/sessions/"+s.ID+"/send-back", "application/json",
+		strings.NewReader(`{"comments":[{"file":"work.txt","line":1,"body":"补注释"}],"note":"请改","submit":false}`))
+	if err != nil || sbResp.StatusCode != http.StatusOK {
+		t.Fatalf("send-back 失败: err=%v resp=%v", err, sbResp)
+	}
+	var afterSB server.SessionJSON
+	_ = json.NewDecoder(sbResp.Body).Decode(&afterSB)
+	sbResp.Body.Close()
+	if afterSB.Epoch != 2 || afterSB.ReviewState != engine.ReviewRejected {
+		t.Fatalf("send-back 后状态异常: %+v", afterSB)
+	}
+
+	// hook 上报状态（epoch 2）
+	hkResp, err := http.Post(ts.URL+"/api/v1/hook", "application/json",
+		bytes.NewBuffer(mustJSON(map[string]any{"session_id": s.ID, "epoch": 2, "state": "blocked", "detail": "确认"})))
+	if err != nil || hkResp.StatusCode != http.StatusOK {
+		t.Fatalf("hook 失败: %v", err)
+	}
+	hkResp.Body.Close()
+
+	// 未 approve 不能 merge
+	mFail, _ := http.Post(ts.URL+"/api/v1/sessions/"+s.ID+"/merge", "application/json", nil)
+	if mFail.StatusCode != http.StatusConflict {
+		t.Fatalf("未 approve 合并应 409，实际 %d", mFail.StatusCode)
+	}
+	mFail.Body.Close()
+
+	// approve 后合并成功，worktree 干净后可归档
+	rvResp, _ := http.Post(ts.URL+"/api/v1/sessions/"+s.ID+"/review", "application/json",
+		strings.NewReader(`{"verdict":"approve","note":"LGTM"}`))
+	rvResp.Body.Close()
+	mOK, _ := http.Post(ts.URL+"/api/v1/sessions/"+s.ID+"/merge", "application/json", nil)
+	if mOK.StatusCode != http.StatusOK {
+		b := new(bytes.Buffer)
+		_, _ = b.ReadFrom(mOK.Body)
+		t.Fatalf("merge 期望 200，实际 %d: %s", mOK.StatusCode, b.String())
+	}
+	mOK.Body.Close()
+
+	archReq2, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/sessions/"+s.ID, nil)
+	archResp2, _ := http.DefaultClient.Do(archReq2)
+	if archResp2.StatusCode != http.StatusOK {
+		t.Fatalf("合并后干净归档期望 200，实际 %d", archResp2.StatusCode)
+	}
+	archResp2.Body.Close()
 }

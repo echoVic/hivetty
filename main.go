@@ -1,23 +1,26 @@
-// agentor — 并行 agent 编排工作台「Parallel Deck」（MyGo v0.10.0 native UI）。
+// agentor — 终端优先的轻量并行 agent 工作台（MyGo v0.10.0 native UI）。
 //
-// GUI 与引擎完全解耦：本程序是 headless daemon（agentord）的纯客户端：
-//   - 通过 REST 拉取任务列表、控制生命周期、提交评审、合并分支
-//   - 通过 SSE 把任务实时输出喂进终端渲染器（terminal.Options.Conn + Feed）
-//   - 通过 WebSocket 接入 v3 M0 可交互 PTY 会话（wsConn）
+// 定位：首先是一把开箱即用的原生终端（Ghostty VT + GPU 渲染 + 多 Tab/分屏），
+// 其次是轻量化的 herdr（daemon 持久托管 PTY、关窗不死、语义状态检测），
+// 再叠加轻量化的 Orca（Git Worktree 隔离、Diff 行内批注回流终端、安全合并与归档）。
 //
-// 用法：先启动 agentord（默认 127.0.0.1:18080），再运行本程序。
+// 用法：
 //
-//	agentord -demo -port 18080 &
-//	agentor 127.0.0.1:18080
+//	agentor                      # 单命令直接启动：自动连接/拉起 daemon 并打开本地终端
+//	agentor -repo /path/to/repo  # 指定仓库或目录
+//	agentor -daemon              # 仅以无头 daemon 模式运行
 package main
 
 import (
 	"context"
+	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log"
-	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -28,11 +31,12 @@ import (
 	"agentor/client"
 )
 
-// ── Design Tokens（规格 §3.1，深色 Parallel Deck）──
+// ── Design Tokens（深色 Parallel Deck）──
 const (
 	tkBg           = "#0D1117"
 	tkSurface      = "#151B23"
 	tkSurfaceHov   = "#1B232E"
+	tkSurfaceSel   = "#13292D"
 	tkBorder       = "#272F3A"
 	tkBorderStrong = "#3A4552"
 	tkText         = "#E6EDF3"
@@ -47,10 +51,13 @@ const (
 	tkTerminalBg   = "#0A0E13"
 )
 
-// confirmTTL 是内联二次确认（重跑/合并）的有效时间窗口。
-const confirmTTL = 3 * time.Second
+const (
+	confirmTTL          = 3 * time.Second
+	blockedCooldown     = 30 * time.Second
+	defaultWindowWidth  = 1240
+	defaultWindowHeight = 780
+)
 
-// parallelTheme 返回 Parallel Deck 深色 UI 主题副本。
 func parallelTheme() *ui.Theme {
 	t := ui.DarkTheme()
 	t.Background = ui.Hex(tkBg)
@@ -74,7 +81,6 @@ func parallelTheme() *ui.Theme {
 	return t
 }
 
-// parallelTerminalTheme 返回与深色工作台一致的 Ghostty 终端主题。
 func parallelTerminalTheme() *terminal.Theme {
 	tt := terminal.DarkTheme()
 	tt.Background = ui.Hex(tkTerminalBg)
@@ -85,7 +91,6 @@ func parallelTerminalTheme() *terminal.Theme {
 	return tt
 }
 
-// agentBadgeColor 按 agent 名给徽标上色（规格 §3.5）。
 func agentBadgeColor(name string) ui.Color {
 	switch name {
 	case "claude":
@@ -94,6 +99,8 @@ func agentBadgeColor(name string) ui.Color {
 		return ui.Hex("#2DD4BF")
 	case "opencode":
 		return ui.Hex("#B085F5")
+	case "shell":
+		return ui.Hex("#7BA7D9")
 	case "demo":
 		return ui.Hex("#8B98A5")
 	default:
@@ -104,77 +111,76 @@ func agentBadgeColor(name string) ui.Color {
 // app 是窗口状态的唯一权威来源。view 是它的纯函数：
 // MyGo 在主线程上每帧调用 view；从其他 goroutine 改状态必须经 a.update / mygo.RunOnMain。
 type app struct {
-	cli *client.Client
+	cli         *client.Client
+	listenAddr  string
+	repoDir     string
+	repoIsGit   bool
+	autostart   bool
+	stopDaemon  func()
+	skipDial    bool // 单测中跳过 WS 实际网络拨号
 
-	tasks  []client.Task
-	agents []client.Agent // /api/agents 注册表
-	terms  map[string]*terminal.Terminal
+	sessions []client.Session
+	agents   []client.Agent
+	selID    string
+	selRow   int
+	listSt   ui.ListState
 
-	// 布局与列表状态
-	leftSize float32      // 主分栏左宽（拖拽持久，双击重置 300）
-	filter   int          // 侧栏 Tabs：0 全部 / 1 运行中 / 2 待评审
-	taskList ui.ListState // 侧栏任务虚拟列表
-	selRow   int          // taskList 当前选中行索引
+	// 布局状态
+	sidebarOpen bool
+	leftSize    float32
+	diffOpen    bool
+	centerPct   float32
 
-	// 选中与视图
-	selID string
-	tab   int // 0 终端 / 1 Diff
+	// 终端多 Tab / 分屏缓存与字体缩放
+	termViews    map[string]*termEntry
+	sessionUIs   map[string]*sessionUI
+	termFontSize float32
 
-	// Diff 缓存与 editor.DiffView 状态
-	diffMap      map[string]*client.Diff
-	diffFile     map[string]string
-	diffLoad     map[string]bool
-	diffStates   map[string]*editor.DiffState
-	diffLeftSize float32
-	diffLayout   int  // 0 统一 / 1 并排
-	diffWrap     bool // Diff 自动换行
-	diffFileList ui.ListState
-	diffFileRow  int
-
-	// 终端搜索栏（ui.FindBar + terminal.Search）
+	// 终端搜索栏
 	termFinding   bool
 	termQuery     string
 	termLastQuery string
 	termSearch    terminal.SearchStatus
 	termMatchIdx  int
 
-	// 创建任务弹窗表单
+	// Diff 抽屉缓存与批注
+	diffMap      map[string]*client.Diff
+	diffFile     map[string]string
+	diffLoad     map[string]bool
+	diffStates   map[string]*parsedFileDiff
+	diffLayout   int
+	diffWrap     bool
+	diffFileList ui.ListState
+	diffFileRow  int
+	comments     map[string][]*diffComment
+	commentSeq   int
+
+	// 新建会话弹窗
 	createOpen bool
+	fKind      int
 	fName      string
 	fAgent     string
 	fBranch    string
 	fPrompt    string
-	fNameErr   string
-	fPromptErr string
+	fErr       string
 
-	// 内联二次确认（使用 c.Now / c.After 驱动自动过期，便于单测与零轮询）
-	confirmRerun bool
+	// 内联二次确认（c.Now/c.After 驱动）
 	confirmMerge bool
 	confirmUntil time.Time
 
 	// 连接与反馈
 	connOK        bool
+	connecting    bool
 	errMsg        string
-	msg           string
-	sseAct        int // 活跃 SSE 流数
 	pendingToasts []ui.Toast
-
-	// v3 M0：PTY 会话
-	ptySessions   []ptySession
-	ptyActiveID   string
-	ptyTerm       *terminal.Terminal
-	ptyConn       *wsConn
-	ptyConnecting bool
-	ptyErr        string
-	ptySeq        uint64
+	prevStates    map[string]string
+	blockedNotify map[string]time.Time
 
 	win    *mygo.Window
 	ctx    context.Context
 	cancel context.CancelFunc
 }
 
-// update 把后台 goroutine 的模型修改安全发布到主线程并触发重绘。
-// 在无窗口单元测试中（win == nil）直接执行回调。
 func (a *app) update(fn func()) {
 	if a.win != nil {
 		a.win.Update(fn)
@@ -196,36 +202,33 @@ func (a *app) notifyErr(title string, err error) {
 }
 
 func (a *app) clearConfirm() {
-	a.confirmRerun = false
 	a.confirmMerge = false
 	a.confirmUntil = time.Time{}
 }
 
-// ── 状态四通道表达（规格 §6.1）──
+// ── 状态表达 ──
 
-func statusColor(st string) ui.Color {
+func stateColor(st string) ui.Color {
 	switch st {
-	case "running":
-		return ui.Hex(tkWarn)
-	case "done":
+	case "working":
 		return ui.Hex(tkSuccess)
-	case "failed":
-		return ui.Hex(tkDanger)
+	case "blocked":
+		return ui.Hex(tkWarn)
+	case "exited":
+		return ui.Hex(tkMuted)
 	default:
 		return ui.Hex(tkMuted)
 	}
 }
 
-func statusSymbol(st string) string {
+func stateSymbol(st string) string {
 	switch st {
-	case "pending":
+	case "working", "idle":
+		return "●"
+	case "blocked":
+		return "⚠"
+	case "exited":
 		return "○"
-	case "running":
-		return "▶"
-	case "done":
-		return "✔"
-	case "failed":
-		return "✘"
 	default:
 		return "·"
 	}
@@ -233,6 +236,14 @@ func statusSymbol(st string) string {
 
 func statusLabel(st string) string {
 	switch st {
+	case "working":
+		return "工作中"
+	case "blocked":
+		return "待确认"
+	case "idle":
+		return "空闲"
+	case "exited":
+		return "已退出"
 	case "pending":
 		return "待启动"
 	case "running":
@@ -255,115 +266,152 @@ func reviewMini(v string) (string, ui.Color) {
 	case "merged":
 		return "⇥", ui.Hex(tkText)
 	default:
-		return "—", ui.Hex(tkMuted)
+		return "", ui.Hex(tkMuted)
 	}
 }
 
-// filtered 返回当前 Tabs 下应显示的任务索引。
-func (a *app) filtered() []int {
-	out := make([]int, 0, len(a.tasks))
-	for i := range a.tasks {
-		switch a.filter {
-		case 1:
-			if a.tasks[i].Status != "running" {
-				continue
-			}
-		case 2:
-			if a.tasks[i].Status != "done" || a.tasks[i].Review.Verdict != "none" {
-				continue
-			}
-		}
-		out = append(out, i)
-	}
-	return out
-}
-
-func (a *app) counts() (all, running, reviewPending int) {
-	for i := range a.tasks {
-		all++
-		if a.tasks[i].Status == "running" {
-			running++
-		}
-		if a.tasks[i].Status == "done" && a.tasks[i].Review.Verdict == "none" {
-			reviewPending++
-		}
-	}
-	return
-}
-
-func (a *app) sel() *client.Task {
-	for i := range a.tasks {
-		if a.tasks[i].ID == a.selID {
-			return &a.tasks[i]
+func (a *app) findSession(sid string) *client.Session {
+	for i := range a.sessions {
+		if a.sessions[i].ID == sid {
+			return &a.sessions[i]
 		}
 	}
 	return nil
 }
 
-// ── 连接 / SSE / 轮询 ──
+func (a *app) selSession() *client.Session {
+	if s := a.findSession(a.selID); s != nil {
+		return s
+	}
+	if len(a.sessions) > 0 {
+		return &a.sessions[0]
+	}
+	return nil
+}
+
+func (a *app) selectSession(sid string) {
+	if a.selID == sid {
+		return
+	}
+	a.selID = sid
+	a.clearConfirm()
+	a.resetTermSearch()
+}
+
+func (a *app) upsertSession(s client.Session) {
+	for i := range a.sessions {
+		if a.sessions[i].ID == s.ID {
+			a.sessions[i] = s
+			return
+		}
+	}
+	a.sessions = append(a.sessions, s)
+}
+
+func (a *app) removeSessionLocal(sid string) {
+	a.closeSessionTermEntries(sid)
+	delete(a.sessionUIs, sid)
+	delete(a.comments, sid)
+	a.invalidateDiff(sid)
+	out := a.sessions[:0]
+	for _, s := range a.sessions {
+		if s.ID != sid {
+			out = append(out, s)
+		}
+	}
+	a.sessions = out
+	if a.selID == sid {
+		a.selID = ""
+		if len(a.sessions) > 0 {
+			a.selID = a.sessions[0].ID
+		}
+	}
+}
+
+// ── 连接 / 自举 / 轮询 ──
 
 func (a *app) connect() {
 	if a.cancel != nil {
 		a.cancel()
 	}
 	a.ctx, a.cancel = context.WithCancel(context.Background())
-
-	if _, err := a.cli.Health(); err != nil {
-		a.connOK = false
-		a.errMsg = fmt.Sprintf("无法连接 daemon: %v", err)
-		return
-	}
-	a.connOK = true
+	ctx := a.ctx
+	a.connecting = true
 	a.errMsg = ""
 
-	if ags, err := a.cli.Agents(); err == nil {
-		a.agents = ags
-		if a.fAgent == "" {
-			for _, ag := range ags {
-				if ag.Available {
-					a.fAgent = formatAgentOption(ag.Name, true)
-					break
-				}
+	go func() {
+		stopFn, err := ensureDaemon(a.cli, a.listenAddr, a.repoDir, a.autostart)
+		if err != nil {
+			a.update(func() {
+				a.connecting = false
+				a.connOK = false
+				a.errMsg = err.Error()
+			})
+			return
+		}
+		h, herr := a.cli.HealthInfo()
+		ags, _ := a.cli.AgentsV1()
+		ss, lerr := a.cli.ListSessions()
+		if lerr != nil {
+			a.update(func() {
+				a.connecting = false
+				a.connOK = false
+				a.errMsg = lerr.Error()
+			})
+			return
+		}
+
+		// 终端优先：若 daemon 里还没有任何会话，自动在当前目录开一个默认 shell 终端！
+		if len(ss) == 0 && herr == nil {
+			name := filepath.Base(h.Repo)
+			if name == "" || name == "." || name == string(filepath.Separator) {
+				name = "shell"
+			}
+			if created, cerr := a.cli.CreateSession(client.CreateSessionRequest{
+				Name: name, Agent: "shell", Kind: "local",
+			}); cerr == nil {
+				ss = []client.Session{created}
 			}
 		}
-	}
 
-	tasks, err := a.cli.List()
-	if err != nil {
-		a.connOK = false
-		a.errMsg = fmt.Sprintf("拉取任务列表失败: %v", err)
-		return
-	}
-
-	a.tasks = tasks
-	if a.selID == "" && len(tasks) > 0 {
-		a.selID = tasks[0].ID
-	}
-	if ss, err := a.fetchSessions(); err == nil {
-		a.ptySessions = ss
-	}
-	for _, tk := range tasks {
-		a.ensureTaskTerminal(tk.ID)
-		a.tail(tk.ID)
-	}
-
-	a.startPolling(a.ctx)
-	a.msg = fmt.Sprintf("已连接 %s，%d 个任务", a.cli.Base, len(a.tasks))
+		a.update(func() {
+			if ctx.Err() != nil {
+				if stopFn != nil {
+					stopFn()
+				}
+				return
+			}
+			if stopFn != nil {
+				a.stopDaemon = stopFn
+			}
+			a.connecting = false
+			a.connOK = true
+			a.errMsg = ""
+			if h.Repo != "" {
+				a.repoDir = h.Repo
+				a.repoIsGit = h.Git
+			}
+			a.agents = ags
+			a.sessions = ss
+			a.recordStates(ss, false)
+			if a.selID == "" && len(ss) > 0 {
+				a.selID = ss[0].ID
+			}
+		})
+		a.startPolling(ctx)
+	}()
 }
 
-// startPolling 后台轮询任务与 PTY 会话列表。
-// 使用 mygo.RunOnMain 在主线程比对数据，仅当状态变化时调用 win.Invalidate()，避免空转重绘。
 func (a *app) startPolling(ctx context.Context) {
 	go func() {
-		tick := time.NewTicker(2 * time.Second)
+		tick := time.NewTicker(1500 * time.Millisecond)
 		defer tick.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-tick.C:
-				tasks, err := a.cli.List()
-				sessions, sErr := a.fetchSessions()
+				ss, err := a.cli.ListSessions()
 				if a.win == nil {
 					continue
 				}
@@ -374,19 +422,20 @@ func (a *app) startPolling(ctx context.Context) {
 					if err != nil {
 						if a.connOK {
 							a.connOK = false
-							a.errMsg = fmt.Sprintf("daemon 连接中断: %v", err)
+							a.errMsg = err.Error()
 							a.win.Invalidate()
 						}
 						return
 					}
-					changed := !a.connOK || a.errMsg != "" || !slices.Equal(a.tasks, tasks)
+					changed := !a.connOK || a.errMsg != "" || !sessionsEqual(a.sessions, ss)
 					a.connOK = true
 					a.errMsg = ""
-					a.tasks = tasks
-					if sErr == nil && !slices.Equal(a.ptySessions, sessions) {
-						a.ptySessions = sessions
+					a.sessions = ss
+					if a.selID == "" && len(ss) > 0 {
+						a.selID = ss[0].ID
 						changed = true
 					}
+					a.recordStates(ss, true)
 					if changed {
 						a.win.Invalidate()
 					}
@@ -396,44 +445,45 @@ func (a *app) startPolling(ctx context.Context) {
 	}()
 }
 
-func (a *app) tail(id string) {
-	a.sseAct++
-	a.cli.Tail(a.ctx, id,
-		func(t client.Task) {
-			a.update(func() { a.upsert(t) })
-		},
-		func(b []byte) {
-			if term, ok := a.terms[id]; ok {
-				term.Feed(b)
-			}
-		},
-		func(t client.Task) {
-			a.update(func() {
-				a.upsert(t)
-				a.sseAct--
-				a.invalidateDiff(id) // 任务终态：diff 与 DiffState 缓存失效
-			})
-		},
-		func(err error) {
-			a.update(func() {
-				a.sseAct--
-				a.msg = fmt.Sprintf("任务 %s 输出流中断", id)
-			})
-		},
-	)
-}
-
-func (a *app) upsert(t client.Task) {
-	for i := range a.tasks {
-		if a.tasks[i].ID == t.ID {
-			a.tasks[i] = t
-			return
+func sessionsEqual(a, b []client.Session) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		x, y := a[i], b[i]
+		if x.ID != y.ID || x.Name != y.Name || x.Alive != y.Alive || x.ExitCode != y.ExitCode ||
+			x.Epoch != y.Epoch || x.AgentState != y.AgentState || x.ReviewState != y.ReviewState ||
+			!slices.Equal(x.Terminals, y.Terminals) {
+			return false
 		}
 	}
-	a.tasks = append(a.tasks, t)
+	return true
 }
 
-// act 后台执行 daemon 操作并通过待展示 Toast 队列反馈（失败不乐观更新，不捕获 *ui.Context）。
+func (a *app) recordStates(ss []client.Session, notifyBlocked bool) {
+	if a.prevStates == nil {
+		a.prevStates = map[string]string{}
+	}
+	if a.blockedNotify == nil {
+		a.blockedNotify = map[string]time.Time{}
+	}
+	now := time.Now()
+	for _, s := range ss {
+		prev := a.prevStates[s.ID]
+		if notifyBlocked && s.AgentState == "blocked" && prev != "blocked" {
+			if now.Sub(a.blockedNotify[s.ID]) >= blockedCooldown {
+				a.blockedNotify[s.ID] = now
+				msg := s.Name + " 需要确认"
+				if s.StateReason.Detail != "" {
+					msg += "：" + s.StateReason.Detail
+				}
+				a.notify(msg)
+			}
+		}
+		a.prevStates[s.ID] = s.AgentState
+	}
+}
+
 func (a *app) act(okMsg, failLabel string, fn func() error) {
 	go func() {
 		err := fn()
@@ -447,7 +497,50 @@ func (a *app) act(okMsg, failLabel string, fn func() error) {
 	}()
 }
 
-// ── 品牌点缀绘制：logo mark（圆角 teal 方块 + 三条平行线）──
+func (a *app) archiveSession(sid string) {
+	go func() {
+		err := a.cli.ArchiveSession(sid)
+		a.update(func() {
+			if err != nil {
+				var de *client.DirtyWorktreeError
+				if errors.As(err, &de) {
+					a.notifyErr("无法归档：worktree 有未提交改动", err)
+					return
+				}
+				a.notifyErr("归档失败", err)
+				return
+			}
+			a.removeSessionLocal(sid)
+			a.notify("已归档会话")
+		})
+	}()
+}
+
+func (a *app) refreshAll() {
+	if !a.connOK {
+		a.connect()
+		return
+	}
+	a.act("已刷新", "刷新 ", func() error {
+		ss, err := a.cli.ListSessions()
+		if err != nil {
+			return err
+		}
+		ags, _ := a.cli.AgentsV1()
+		a.update(func() {
+			a.sessions = ss
+			if len(ags) > 0 {
+				a.agents = ags
+			}
+			if s := a.selSession(); s != nil && a.diffOpen {
+				a.invalidateDiff(s.ID)
+			}
+		})
+		return nil
+	})
+}
+
+// ── 品牌点缀：logo mark ──
 func logoMark(c *ui.Context, size float32) {
 	ui.Box(c).Size(size, size).Draw(func(p *ui.Painter, r ui.Rect) {
 		p.Fill(r, ui.Hex(tkAccent), 6)
@@ -467,17 +560,20 @@ func (a *app) view(c *ui.Context) {
 	c.SetTheme(t)
 
 	if a.leftSize <= 0 {
-		a.leftSize = 300
+		a.leftSize = 240
+	}
+	if a.centerPct <= 0 || a.centerPct >= 95 {
+		a.centerPct = 60
 	}
 
-	// 排空后台线程入队的 Toast（严格在主线程 view 构建内调用 Context.AddToast）。
+	// 在 UI 主线程安全排空异步入队的 Toast。
 	for _, toast := range a.pendingToasts {
 		c.AddToast(toast)
 	}
 	a.pendingToasts = a.pendingToasts[:0]
 
-	// 二次确认到期自动复位：使用 c.Now/c.After 兼容 Tester 时钟推进。
-	if (a.confirmRerun || a.confirmMerge) && !a.confirmUntil.IsZero() {
+	// 二次确认到期自动复位（c.Now/c.After 驱动，兼容 Tester 虚拟时钟）。
+	if a.confirmMerge && !a.confirmUntil.IsZero() {
 		if rem := a.confirmUntil.Sub(c.Now()); rem <= 0 {
 			a.clearConfirm()
 		} else {
@@ -485,188 +581,189 @@ func (a *app) view(c *ui.Context) {
 		}
 	}
 
-	// 窗口级快捷键：Modal 打开时 MyGo 自动把底层置为 inert 暂停响应；
-	// 输入控件内通过 FocusTakesText 避免冲突。
+	a.registerShortcuts(c)
+
+	ui.Column(c).Fill().Children(func() {
+		a.topBar(c, t)
+		if a.sidebarOpen {
+			ui.Split(c.Key("main-split"), &a.leftSize,
+				func() { a.sidebar(c, t) },
+				func() { a.mainArea(c, t) },
+			).SplitReset(240).Grow(1).FillWidth()
+		} else {
+			ui.Box(c).Grow(1).FillWidth().Children(func() {
+				a.mainArea(c, t)
+			})
+		}
+	})
+
+	ui.Modal(c, &a.createOpen, func() { a.newSessionModal(c, t) })
+}
+
+func (a *app) registerShortcuts(c *ui.Context) {
+	c.OnWindowShortcut(ui.Cmd, ui.KeyB, func() {
+		a.sidebarOpen = !a.sidebarOpen
+	})
+	c.OnWindowShortcut(ui.Cmd, ui.KeyD, func() {
+		a.diffOpen = !a.diffOpen
+	})
 	c.OnWindowShortcut(ui.Cmd, ui.KeyN, func() {
 		a.openCreate()
+	})
+	c.OnWindowShortcut(ui.Cmd, ui.KeyT, func() {
+		if s := a.selSession(); s != nil {
+			a.addShellTab(s.ID)
+		}
+	})
+	c.OnWindowShortcut(ui.Cmd, ui.KeyW, func() {
+		a.closeActivePaneOrTab()
+	})
+	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyBracketLeft, func() {
+		a.switchTabDelta(-1)
+	})
+	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyBracketRight, func() {
+		a.switchTabDelta(1)
+	})
+	c.OnWindowShortcut(ui.Cmd, ui.KeyBracketLeft, func() {
+		a.toggleSplitFocus()
+	})
+	c.OnWindowShortcut(ui.Cmd, ui.KeyBracketRight, func() {
+		a.toggleSplitFocus()
+	})
+	c.OnWindowShortcut(ui.Cmd, ui.KeyBackslash, func() {
+		a.toggleSplit(1)
+	})
+	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyBackslash, func() {
+		a.toggleSplit(2)
 	})
 	c.OnWindowShortcut(ui.Cmd, ui.KeyR, func() {
 		a.refreshAll()
 	})
-	c.OnWindowShortcut(ui.Cmd, ui.Key1, func() {
-		a.tab = 0
-	})
-	c.OnWindowShortcut(ui.Cmd, ui.Key2, func() {
-		a.tab = 1
-	})
 	c.OnWindowShortcut(ui.Cmd, ui.KeyF, func() {
 		if a.activeTerminal() != nil {
 			a.termFinding = true
-		} else if a.ptyActiveID == "" && a.tab == 1 {
-			if tk := a.sel(); tk != nil {
-				if d := a.diffMap[tk.ID]; d != nil {
-					if path := a.diffFile[tk.ID]; path != "" {
-						if st := a.diffStates[tk.ID+"\x00"+path]; st != nil {
-							st.Run(editor.Find)
+		} else if a.diffOpen {
+			if s := a.selSession(); s != nil {
+				if d := a.diffMap[s.ID]; d != nil {
+					if path := a.diffFile[s.ID]; path != "" {
+						if pd := a.diffStates[s.ID+"\x00"+path]; pd != nil && pd.state != nil {
+							pd.state.Run(editor.Find)
 						}
 					}
 				}
 			}
 		}
 	})
-
-	ui.Column(c).Fill().Children(func() {
-		a.topBar(c, t)
-		ui.Split(c.Key("main-split"), &a.leftSize,
-			func() { a.sidebar(c, t) },
-			func() { a.workspace(c, t) },
-		).SplitReset(300).Grow(1).FillWidth()
-	})
-
-	// 创建任务面板：ui.Modal 自带遮罩、焦点陷阱、Escape 和点击外部关闭。
-	ui.Modal(c, &a.createOpen, func() { a.createForm(c, t) })
-}
-
-func (a *app) refreshAll() {
-	if !a.connOK {
-		a.connect()
-		return
-	}
-	a.act("已刷新", "刷新 ", func() error {
-		tasks, err := a.cli.List()
-		if err != nil {
-			return err
-		}
-		sessions, sErr := a.fetchSessions()
-		a.update(func() {
-			a.tasks = tasks
-			if sErr == nil {
-				a.ptySessions = sessions
+	for i := range 9 {
+		idx := i
+		c.OnWindowShortcut(ui.Cmd, ui.Key1+ui.Key(idx), func() {
+			if idx < len(a.sessions) {
+				a.selectSession(a.sessions[idx].ID)
 			}
 		})
-		return nil
-	})
+	}
 }
 
-// topBar v2.1 §1：logo + wordmark + Spacer + 连接点 + 刷新 + 新建。
 func (a *app) topBar(c *ui.Context, t *ui.Theme) {
-	ui.Row(c).FillWidth().Height(48).Padding(0, 20, 0, 20).Gap(8).AlignItems(ui.Center).
+	repoName := filepath.Base(a.repoDir)
+	if repoName == "" || repoName == "." {
+		repoName = "workspace"
+	}
+
+	ui.Row(c).FillWidth().Height(44).Padding(0, 14, 0, 14).Gap(8).AlignItems(ui.Center).
 		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
-		logoMark(c, 24)
-		ui.Text(c, "agentor").FontSize(20).Bold()
+		sbBg := ui.Transparent
+		if a.sidebarOpen {
+			sbBg = ui.Hex(tkSurfaceHov)
+		}
+		ui.Button(c.Key("top-sidebar"), "◧").Size(28, 28).Radius(6).FontSize(13).
+			Background(sbBg).Label("切换会话栏").Tooltip("展开/收起会话栏 ⌘B").
+			KeyShortcuts(ui.Cmd, ui.KeyB).
+			OnClick(func() { a.sidebarOpen = !a.sidebarOpen })
+
+		logoMark(c, 22)
+		ui.Text(c, "agentor").FontSize(17).Bold()
+		ui.Text(c, "· "+repoName).FontSize(12).Font("monospace").TextColor(t.TextMuted).
+			Tooltip(a.repoDir)
 
 		ui.Spacer(c)
 
-		dotColor := ui.Hex(tkDanger)
+		dotCol := ui.Hex(tkDanger)
 		tip := a.errMsg
-		if a.connOK {
-			dotColor = ui.Hex(tkSuccess)
-			tip = a.cli.Base
+		if a.connecting {
+			dotCol = ui.Hex(tkWarn)
+			tip = "正在连接 daemon…"
+		} else if a.connOK {
+			dotCol = ui.Hex(tkSuccess)
+			tip = a.cli.Base + " · " + a.repoDir
 		}
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Tooltip(tip).Children(func() {
-			ui.Text(c, "●").FontSize(12).TextColor(dotColor)
-			ui.Text(c, "daemon").FontSize(12).TextColor(t.TextMuted)
+		ui.Row(c).Gap(5).AlignItems(ui.Center).Tooltip(tip).Children(func() {
+			ui.Text(c, "●").FontSize(11).TextColor(dotCol)
+			ui.Text(c, "daemon").FontSize(11).TextColor(t.TextMuted)
 		})
 
-		if a.connOK {
-			ui.Button(c.Key("top-refresh"), "↻").Size(28, 28).Label("刷新").
-				Tooltip("刷新 ⌘R").KeyShortcuts(ui.Cmd, ui.KeyR).
-				OnClick(a.refreshAll)
-		} else {
-			ui.Button(c.Key("top-reconnect"), "重连").Height(28).Radius(6).FontSize(12).
-				OnClick(a.connect)
-		}
+		ui.Button(c.Key("top-new-term"), "＋ 终端").Height(28).Radius(6).FontSize(12).
+			Disabled(!a.connOK || a.selSession() == nil).
+			Tooltip("在当前会话新开 Shell 终端 ⌘T").KeyShortcuts(ui.Cmd, ui.KeyT).
+			OnClick(func() {
+				if s := a.selSession(); s != nil {
+					a.addShellTab(s.ID)
+				}
+			})
 
-		ui.PrimaryButton(c.Key("top-create"), "＋ 新建任务").Height(32).Radius(6).FontSize(13).
-			KeyShortcuts(ui.Cmd, ui.KeyN).
+		ui.PrimaryButton(c.Key("top-new-wt"), "＋ Worktree").Height(28).Radius(6).FontSize(12).
+			Disabled(!a.connOK).
+			Tooltip("新建隔离 Worktree / Agent 会话 ⌘N").KeyShortcuts(ui.Cmd, ui.KeyN).
 			OnClick(a.openCreate)
 
-		ui.Button(c.Key("top-pty-demo"), "＋ PTY demo").Height(32).Radius(6).FontSize(13).
-			Tooltip("起一个 demo 交互终端").
-			OnClick(func() { a.newPTYSession("demo") })
-
-		ui.Button(c.Key("top-pty-claude"), "＋ PTY claude").Height(32).Radius(6).FontSize(13).
-			Tooltip("起一个 claude 交互终端").
-			OnClick(func() { a.newPTYSession("claude") })
+		diffBg := ui.Hex(tkSurface)
+		diffFg := t.Text
+		if a.diffOpen {
+			diffBg = ui.Hex(tkAccent).Alpha(0.18)
+			diffFg = ui.Hex(tkAccent)
+		}
+		ui.Button(c.Key("top-diff"), "Diff").Height(28).Radius(6).FontSize(12).
+			Background(diffBg).TextColor(diffFg).
+			Disabled(!a.connOK || a.selSession() == nil).
+			Tooltip("展开/收起右侧 Diff 评审抽屉 ⌘D").KeyShortcuts(ui.Cmd, ui.KeyD).
+			OnClick(func() { a.diffOpen = !a.diffOpen })
 	})
 }
 
-// sidebar v2.1 §4：筛选 Tabs（首行 36px）+ 虚拟任务卡列表（ui.List）+ PTY 会话 + agent 摘要脚。
 func (a *app) sidebar(c *ui.Context, t *ui.Theme) {
-	ui.Column(c).FillHeight().Gap(8).Padding(0, 12, 0, 12).Children(func() {
-		all, running, reviewPending := a.counts()
-		ui.Tabs(c.Key("filter-tabs"), &a.filter,
-			fmt.Sprintf("全部 %d", all),
-			fmt.Sprintf("运行中 %d", running),
-			fmt.Sprintf("待评审 %d", reviewPending),
-		).FillWidth().Height(36)
-
-		idx := a.filtered()
-		if len(idx) == 0 {
-			ui.Column(c).Grow(1).FillWidth().Center().Gap(10).Children(func() {
-				ui.Text(c, "还没有任务").FontSize(14).TextColor(t.TextMuted)
-				ui.Button(c.Key("empty-create"), "＋ 新建任务").OnClick(a.openCreate)
+	ui.Column(c).FillHeight().Background(ui.Hex(tkBg)).Padding(8, 8, 6, 8).Gap(6).
+		BorderWidth(0, 1, 0, 0).BorderColor(t.Border).Children(func() {
+		if len(a.sessions) == 0 {
+			ui.Column(c).Grow(1).FillWidth().Center().Gap(8).Children(func() {
+				if a.connecting {
+					ui.Spinner(c)
+					ui.Text(c, "启动会话中…").FontSize(12).TextColor(t.TextMuted)
+				} else {
+					ui.Text(c, "暂无会话").FontSize(13).TextColor(t.TextMuted)
+					ui.Button(c.Key("sb-empty-new"), "＋ 新建会话").Height(28).
+						Disabled(!a.connOK).OnClick(a.openCreate)
+				}
 			})
 		} else {
 			a.selRow = -1
-			if a.ptyActiveID == "" {
-				for pos, taskIdx := range idx {
-					if a.tasks[taskIdx].ID == a.selID {
-						a.selRow = pos
-						break
-					}
+			for i, s := range a.sessions {
+				if s.ID == a.selID {
+					a.selRow = i
+					break
 				}
 			}
-			a.taskList.Selected = &a.selRow
-			a.taskList.Key = func(i int) any { return a.tasks[idx[i]].ID }
-			a.taskList.Label = func(i int) string { return a.tasks[idx[i]].Name }
+			a.listSt.Selected = &a.selRow
+			a.listSt.Key = func(i int) any { return a.sessions[i].ID }
+			a.listSt.Label = func(i int) string { return a.sessions[i].Name }
 
-			list := ui.List(c.Key("task-list"), &a.taskList, len(idx)).
-				Grow(1).FillWidth().Gap(8).Padding(12, 0, 12, 0).
+			list := ui.List(c.Key("session-list"), &a.listSt, len(a.sessions)).
+				Grow(1).FillWidth().Gap(4).
 				Rows(func(row ui.ListRow) {
-					a.taskCard(row, t, &a.tasks[idx[row.Index]])
+					a.sessionRow(row, t, &a.sessions[row.Index])
 				})
 
-			if list.Changed() && a.selRow >= 0 && a.selRow < len(idx) {
-				nextID := a.tasks[idx[a.selRow]].ID
-				if a.ptyActiveID != "" {
-					a.detachPTY()
-				}
-				if a.selID != nextID {
-					a.selID = nextID
-					a.clearConfirm()
-					a.resetTermSearch()
-				}
-			}
-		}
-
-		// v3 M0：PTY 交互会话分组
-		if len(a.ptySessions) > 0 {
-			ui.Text(c, "终端会话").FontSize(11).Bold().TextColor(t.TextMuted)
-			for _, s := range a.ptySessions {
-				s := s
-				alive := "●"
-				col := ui.Hex(tkSuccess)
-				if !s.Alive {
-					alive = "○"
-					col = ui.Hex(tkMuted)
-				}
-				row := ui.Row(c.Key("pty-row-"+s.ID)).FillWidth().Radius(6).Padding(6, 10, 6, 10).
-					Gap(6).AlignItems(ui.Center).Background(ui.Hex(tkSurface))
-				if s.ID == a.ptyActiveID {
-					row = row.Border(2, ui.Hex(tkAccent))
-				} else if row.Hovered() {
-					row = row.Background(ui.Hex(tkSurfaceHov))
-				}
-				row.Children(func() {
-					ui.Text(c, alive).FontSize(11).TextColor(col)
-					ui.Text(c, s.Name).FontSize(12).Bold().SingleLine()
-					ui.Spacer(c)
-					ui.Text(c, "["+s.Agent+"]").FontSize(11).Font("monospace").TextColor(agentBadgeColor(s.Agent))
-				})
-				row.OnClick(func() {
-					a.attachPTY(s.ID)
-				})
+			if list.Changed() && a.selRow >= 0 && a.selRow < len(a.sessions) {
+				a.selectSession(a.sessions[a.selRow].ID)
 			}
 		}
 
@@ -676,214 +773,136 @@ func (a *app) sidebar(c *ui.Context, t *ui.Theme) {
 				avail++
 			}
 		}
-		ui.Row(c).FillWidth().Height(28).AlignItems(ui.Center).Children(func() {
-			ui.Textf(c, "%d agents · %d 可用", len(a.agents), avail).
+		ui.Row(c).FillWidth().Height(26).Padding(0, 4, 0, 4).AlignItems(ui.Center).Children(func() {
+			ui.Textf(c, "%d 会话 · %d agents", len(a.sessions), avail).
 				FontSize(11).TextColor(t.TextMuted)
+			ui.Spacer(c)
+			ui.Button(c.Key("sb-refresh"), "↻").Size(22, 22).Radius(4).FontSize(11).
+				Label("刷新").Tooltip("刷新会话 ⌘R").OnClick(a.refreshAll)
 		})
 	})
 }
 
-// taskCard v2.1 §5：两行制，在 ui.List.Rows 内渲染，支持 RowClicked 与悬停反馈。
-func (a *app) taskCard(row ui.ListRow, t *ui.Theme, tk *client.Task) {
+func (a *app) sessionRow(row ui.ListRow, t *ui.Theme, s *client.Session) {
 	c := row.Context
-	sel := row.Selected() && a.ptyActiveID == ""
+	sel := row.Selected()
 	bg := ui.Hex(tkSurface)
 	if sel {
-		bg = t.Accent.Alpha(0.14)
+		bg = ui.Hex(tkSurfaceSel)
 	} else if row.Hovered() {
 		bg = ui.Hex(tkSurfaceHov)
 	}
-	card := ui.Row(c).FillWidth().Radius(8).Background(bg).Padding(8, 12, 8, 12)
-	if sel {
-		card = card.Border(2, ui.Hex(tkAccent))
+	tip := s.StateReason.Detail
+	if s.StateReason.Source != "" {
+		tip = fmt.Sprintf("[%s] %s", s.StateReason.Source, tip)
 	}
+	if s.StateReason.Rule != "" {
+		tip += " (" + s.StateReason.Rule + ")"
+	}
+
+	card := ui.Row(c).FillWidth().Radius(t.Radius).Background(bg).Padding(8, 10, 8, 10).Tooltip(tip)
+	if sel {
+		card = card.Border(1, ui.Hex(tkAccent))
+	}
+	card.PopoverMenu(func(m *ui.Menu) {
+		if m.Item("新开 Shell 终端").Chosen() {
+			a.addShellTab(s.ID)
+		}
+		if m.Item("重启主终端").Chosen() {
+			a.restartSessionMain(s.ID)
+		}
+		if m.Item("查看 Diff 评审").Chosen() {
+			a.selectSession(s.ID)
+			a.diffOpen = true
+		}
+		m.Separator()
+		archLabel := "关闭会话"
+		if s.Kind == "worktree" {
+			archLabel = "归档并清理 Worktree"
+		}
+		if m.Item(archLabel).Danger().Chosen() {
+			a.archiveSession(s.ID)
+		}
+	})
+
 	card.Children(func() {
 		ui.Column(c).Gap(4).Grow(1).Children(func() {
-			// 行1：状态符号 + 任务名 + Spacer + 评审微型符号
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				if tk.Status == "running" {
-					ui.Spinner(c)
-				} else {
-					ui.Text(c, statusSymbol(tk.Status)).TextColor(statusColor(tk.Status)).Bold()
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, stateSymbol(s.AgentState)).FontSize(11).TextColor(stateColor(s.AgentState)).Bold()
+				title := s.Name
+				if s.Kind == "worktree" && s.Branch != "" {
+					title = s.Branch
 				}
-				ui.Text(c, tk.Name).FontSize(14).Bold().SingleLine()
-				ui.Spacer(c)
-				sym, col := reviewMini(tk.Review.Verdict)
-				ui.Text(c, sym).FontSize(11).TextColor(col)
+				ui.Text(c, title).FontSize(13).Bold().TextColor(ui.Hex(tkText)).SingleLine().Grow(1)
+				if len(s.Terminals) > 1 {
+					ui.Textf(c, "×%d", len(s.Terminals)).FontSize(10).Font("monospace").TextColor(ui.Hex(tkMuted))
+				}
+				if sym, col := reviewMini(s.ReviewState); sym != "" {
+					ui.Text(c, sym).FontSize(11).TextColor(col)
+				}
 			})
-			// 行2：agent 徽标 + 分支（11px 等宽，降权）
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				if tk.Agent != "" {
-					ui.Text(c, "["+tk.Agent+"]").FontSize(11).Font("monospace").
-						TextColor(agentBadgeColor(tk.Agent))
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "["+s.Agent+"]").FontSize(11).Font("monospace").TextColor(agentBadgeColor(s.Agent))
+				ui.Text(c, statusLabel(s.AgentState)).FontSize(11).TextColor(stateColor(s.AgentState))
+				if s.Kind == "local" {
+					ui.Spacer(c)
+					ui.Text(c, "local").FontSize(10).Font("monospace").TextColor(ui.Hex(tkMuted))
 				}
-				ui.Text(c, tk.Branch).FontSize(11).Font("monospace").TextColor(t.TextMuted).SingleLine()
 			})
 		})
 	})
+
 	if card.RowClicked() {
-		if a.ptyActiveID != "" {
-			a.detachPTY()
-		}
-		if a.selID != tk.ID {
-			a.selID = tk.ID
-			a.clearConfirm()
-			a.resetTermSearch()
-		}
+		a.selectSession(s.ID)
 	}
 }
 
-func (a *app) workspace(c *ui.Context, t *ui.Theme) {
-	if a.ptyActiveID != "" {
-		a.ptyView(c, t)
+func (a *app) mainArea(c *ui.Context, t *ui.Theme) {
+	if a.connecting && len(a.sessions) == 0 {
+		ui.Column(c).Fill().Center().Gap(10).Children(func() {
+			ui.Spinner(c)
+			ui.Text(c, "正在启动本地终端工作台…").FontSize(13).TextColor(t.TextMuted)
+		})
 		return
 	}
 	if !a.connOK {
 		a.errorState(c, t)
 		return
 	}
-	tk := a.sel()
-	if tk == nil {
-		ui.Column(c).Grow(1).FillWidth().Center().Children(func() {
-			ui.Text(c, "从左侧选择一个任务").FontSize(14).TextColor(t.TextMuted)
+	s := a.selSession()
+	if s == nil {
+		ui.Column(c).Fill().Center().Gap(12).Children(func() {
+			ui.Text(c, "还没有活跃会话").FontSize(15).Bold()
+			ui.Text(c, "按 ⌘N 新建 Worktree / Agent 会话，或先打开一个本地终端").FontSize(12).TextColor(t.TextMuted)
+			ui.PrimaryButton(c.Key("empty-new-session"), "＋ 新建会话").OnClick(a.openCreate)
 		})
 		return
 	}
 
-	ui.Column(c).Grow(1).FillWidth().Gap(12).Padding(0, 16, 12, 16).Children(func() {
-		// B2.1 任务头单行 44px
-		ui.Row(c).FillWidth().Height(44).AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Text(c, tk.Name).FontSize(16).Bold()
-			if tk.Agent != "" {
-				ui.Text(c, "["+tk.Agent+"]").FontSize(11).Font("monospace").
-					TextColor(agentBadgeColor(tk.Agent))
-			}
-			ui.Text(c, tk.Branch).FontSize(12).Font("monospace").
-				TextColor(t.TextMuted).Tooltip(tk.Dir)
-			ui.Spacer(c)
-			a.lifecycleButton(c, tk)
-		})
-
-		// B2.2 上下文操作条 44px（按钮统一 28 高）
-		ui.Row(c).FillWidth().Height(44).AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Tabs(c.Key("view-tabs"), &a.tab, "终端", "Diff")
-			ui.Spacer(c)
-
-			if tk.Status == "done" || tk.Status == "failed" {
-				ui.Button(c.Key("review-approve"), "✔ 通过").Height(28).Radius(6).FontSize(12).
-					OnClick(func() {
-						id := tk.ID
-						a.act("已通过", "评审 ", func() error {
-							_, err := a.cli.SetReview(id, "approve", "GUI 评审通过")
-							return err
-						})
-					})
-
-				ui.Button(c.Key("review-reject"), "✘ 打回").Height(28).Radius(6).FontSize(12).
-					OnClick(func() {
-						id := tk.ID
-						a.act("已打回", "评审 ", func() error {
-							_, err := a.cli.SetReview(id, "reject", "GUI 评审打回")
-							return err
-						})
-					})
-
-				canMerge := tk.Review.Verdict == "approved"
-				label := "⇥ 合并"
-				confirming := a.confirmMerge && c.Now().Before(a.confirmUntil)
-				if confirming {
-					label = "确认合并到 main？"
-				}
-				tip := "把分支合并回 main"
-				if !canMerge {
-					tip = "先评审通过后再合并"
-				}
-				ui.PrimaryButton(c.Key("review-merge"), label).
-					Height(28).Radius(6).FontSize(12).
-					Disabled(!canMerge).Tooltip(tip).
-					OnClick(func() {
-						if a.confirmMerge && c.Now().Before(a.confirmUntil) {
-							a.clearConfirm()
-							id, branch := tk.ID, tk.Branch
-							a.act(branch+" → main 已合并", "合并 ", func() error {
-								_, err := a.cli.Merge(id)
-								return err
-							})
-						} else {
-							a.confirmRerun = false
-							a.confirmMerge = true
-							a.confirmUntil = c.Now().Add(confirmTTL)
-							c.After(confirmTTL)
-						}
-					})
-			}
-		})
-
-		// B2.3 内容区
-		if a.tab == 1 {
-			a.loadDiff(tk.ID)
-			a.diffView(c, t, tk)
-		} else if term, ok := a.terms[tk.ID]; ok {
-			ui.Column(c).Grow(1).FillWidth().Children(func() {
-				a.terminalFindBar(c, term)
-				terminal.View(c.Key("task-term-"+tk.ID), term).Grow(1).FillWidth()
-			})
-		} else {
-			ui.Text(c, "终端未就绪").TextColor(t.TextMuted)
-		}
-	})
-}
-
-// lifecycleButton v2.1 §7：单按钮位 28 高；重跑内联二次确认（c.Now + c.After 驱动）。
-func (a *app) lifecycleButton(c *ui.Context, tk *client.Task) {
-	id := tk.ID
-	switch tk.Status {
-	case "pending":
-		ui.PrimaryButton(c.Key("lc-start"), "▶ 启动").Height(28).Radius(6).FontSize(12).
-			OnClick(func() {
-				a.act("已启动", "启动 ", func() error { return a.cli.Start(id) })
-			})
-	case "running":
-		ui.Button(c.Key("lc-stop"), "■ 停止").Height(28).Radius(6).FontSize(12).
-			TextColor(ui.Hex(tkDanger)).
-			OnClick(func() {
-				a.act("已停止", "停止 ", func() error { return a.cli.Stop(id) })
-			})
-	default: // done / failed → 重跑
-		label := "↻ 重跑"
-		if a.confirmRerun && c.Now().Before(a.confirmUntil) {
-			label = "确认重跑？输出将清空"
-		}
-		ui.Button(c.Key("lc-rerun"), label).Height(28).Radius(6).FontSize(12).
-			TextColor(ui.Hex(tkDanger)).
-			OnClick(func() {
-				if a.confirmRerun && c.Now().Before(a.confirmUntil) {
-					a.clearConfirm()
-					a.act("已重跑", "重跑 ", func() error { return a.cli.Start(id) })
-				} else {
-					a.confirmMerge = false
-					a.confirmRerun = true
-					a.confirmUntil = c.Now().Add(confirmTTL)
-					c.After(confirmTTL)
-				}
-			})
+	if a.diffOpen {
+		ui.SplitPercent(c.Key("center-diff-split"), &a.centerPct,
+			func() { a.terminalWorkspace(c, t, s) },
+			func() { a.diffDrawer(c, t, s) },
+		).SplitReset(60).Fill()
+		return
 	}
+	a.terminalWorkspace(c, t, s)
 }
 
-// errorState 规格 §6.3 断连错误卡。
 func (a *app) errorState(c *ui.Context, t *ui.Theme) {
-	ui.Column(c).Grow(1).FillWidth().Center().Gap(12).Children(func() {
+	ui.Column(c).Fill().Center().Gap(12).Children(func() {
 		ui.Text(c, "✘ 无法连接 daemon").FontSize(16).Bold().TextColor(ui.Hex(tkDanger))
-		ui.Text(c, a.errMsg).FontSize(12).TextColor(t.TextMuted)
-		ui.Text(c, "agentord -demo -port 18080 &").
+		if a.errMsg != "" {
+			ui.Text(c, a.errMsg).FontSize(12).TextColor(t.TextMuted)
+		}
+		ui.Text(c, "agentor -daemon -addr "+a.listenAddr).
 			FontSize(12).Font("monospace").Background(ui.Hex(tkSurface)).Radius(6).Padding(6, 10, 6, 10)
 		ui.PrimaryButton(c.Key("err-reconnect"), "重连").OnClick(a.connect)
 	})
 }
 
-// daemonConn 是终端与 daemon 之间的虚拟连接：
-// Read 阻塞（永不"断开"），Write 丢弃（GUI 只读），Close 释放 goroutine。
-// 真实输出由 Tail 的 onOutput 经 term.Feed 直接注入渲染器。
+// daemonConn 是兼容保留的虚拟连接（供 main_feed_test.go 与只读回放使用）：
+// Read 阻塞直到 Close，Write 丢弃。
 type daemonConn struct {
 	closed chan struct{}
 }
@@ -900,46 +919,111 @@ func (c *daemonConn) Close() error {
 }
 
 func main() {
-	addr := "127.0.0.1:18080"
-	if len(os.Args) > 1 {
-		addr = os.Args[1]
+	var (
+		addrFlag    = flag.String("addr", "127.0.0.1:18080", "daemon 地址")
+		repoFlag    = flag.String("repo", "", "工作目录或 git 仓库路径（默认当前目录）")
+		daemonMode  = flag.Bool("daemon", false, "以无头后台 daemon 模式运行")
+		noAutostart = flag.Bool("no-autostart", false, "禁止 GUI 自动拉起本地 daemon")
+	)
+	flag.Parse()
+
+	addr := *addrFlag
+	if flag.NArg() > 0 && strings.TrimSpace(flag.Arg(0)) != "" {
+		addr = flag.Arg(0)
+	}
+	addr = normalizeListenAddr(addr)
+
+	if *daemonMode {
+		if err := runDaemonMode(addr, *repoFlag); err != nil {
+			log.Fatal(err)
+		}
+		return
 	}
 
+	repoDir := resolveRepoDir(*repoFlag)
 	a := &app{
 		cli:          client.New(addr),
-		leftSize:     300,
-		diffLeftSize: 220,
-		tab:          0,
-		diffMap:      map[string]*client.Diff{},
-		diffFile:     map[string]string{},
-		diffLoad:     map[string]bool{},
-		diffStates:   map[string]*editor.DiffState{},
+		listenAddr:   addr,
+		repoDir:      repoDir,
+		autostart:    !*noAutostart,
+		sidebarOpen:  true,
+		leftSize:     240,
+		centerPct:    60,
+		termViews:     map[string]*termEntry{},
+		sessionUIs:    map[string]*sessionUI{},
+		termFontSize:  defaultTermFontSize,
+		diffMap:       map[string]*client.Diff{},
+		diffFile:      map[string]string{},
+		diffLoad:      map[string]bool{},
+		diffStates:    map[string]*parsedFileDiff{},
+		comments:      map[string][]*diffComment{},
+		prevStates:    map[string]string{},
+		blockedNotify: map[string]time.Time{},
 	}
 
 	mygo.App.WhenReady(func() {
-		// 注册原生应用菜单（Edit 菜单确保输入框、Diff 编辑器与终端的复制/粘贴/撤销快捷键完整工作）。
 		mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
 			{Role: mygo.RoleAppMenu},
-			{Label: "任务", Submenu: []*mygo.MenuItem{
-				{Label: "新建任务…", Accelerator: "CmdOrCtrl+N", Click: func(*mygo.MenuItem, *mygo.Window) {
+			{Label: "终端与会话", Submenu: []*mygo.MenuItem{
+				{Label: "新建 Shell 终端", Accelerator: "CmdOrCtrl+T", Click: func(*mygo.MenuItem, *mygo.Window) {
+					a.update(func() {
+						if s := a.selSession(); s != nil {
+							a.addShellTab(s.ID)
+						}
+					})
+				}},
+				{Label: "新建 Worktree / Agent 会话…", Accelerator: "CmdOrCtrl+N", Click: func(*mygo.MenuItem, *mygo.Window) {
 					a.update(a.openCreate)
+				}},
+				mygo.Separator(),
+				{Label: "上一个终端标签", Accelerator: "CmdOrCtrl+Shift+[", Click: func(*mygo.MenuItem, *mygo.Window) {
+					a.update(func() { a.switchTabDelta(-1) })
+				}},
+				{Label: "下一个终端标签", Accelerator: "CmdOrCtrl+Shift+]", Click: func(*mygo.MenuItem, *mygo.Window) {
+					a.update(func() { a.switchTabDelta(1) })
+				}},
+				mygo.Separator(),
+				{Label: "左右分屏", Accelerator: "CmdOrCtrl+\\", Click: func(*mygo.MenuItem, *mygo.Window) {
+					a.update(func() { a.toggleSplit(1) })
+				}},
+				{Label: "上下分屏", Accelerator: "CmdOrCtrl+Shift+\\", Click: func(*mygo.MenuItem, *mygo.Window) {
+					a.update(func() { a.toggleSplit(2) })
+				}},
+				{Label: "切换分屏焦点", Accelerator: "CmdOrCtrl+]", Click: func(*mygo.MenuItem, *mygo.Window) {
+					a.update(a.toggleSplitFocus)
+				}},
+				mygo.Separator(),
+				{Label: "关闭当前终端 / 分屏", Accelerator: "CmdOrCtrl+W", Click: func(*mygo.MenuItem, *mygo.Window) {
+					a.update(a.closeActivePaneOrTab)
 				}},
 				{Label: "刷新", Accelerator: "CmdOrCtrl+R", Click: func(*mygo.MenuItem, *mygo.Window) {
 					a.update(a.refreshAll)
 				}},
 				mygo.Separator(),
-				{Role: mygo.RoleClose},
+				{Label: "关闭窗口", Accelerator: "CmdOrCtrl+Shift+W", Click: func(_ *mygo.MenuItem, w *mygo.Window) {
+					if w != nil {
+						w.Close()
+					}
+				}},
 			}},
 			{Role: mygo.RoleEditMenu},
+			{Label: "视图", Submenu: []*mygo.MenuItem{
+				{Label: "切换会话栏", Accelerator: "CmdOrCtrl+B", Click: func(*mygo.MenuItem, *mygo.Window) {
+					a.update(func() { a.sidebarOpen = !a.sidebarOpen })
+				}},
+				{Label: "切换 Diff 评审抽屉", Accelerator: "CmdOrCtrl+D", Click: func(*mygo.MenuItem, *mygo.Window) {
+					a.update(func() { a.diffOpen = !a.diffOpen })
+				}},
+			}},
 			{Role: mygo.RoleWindowMenu},
 		}))
 
 		win := mygo.NewWindow(mygo.WindowOptions{
-			Title:           "agentor — 并行 agent 编排工作台",
-			Width:           1180,
-			Height:          760,
-			MinWidth:        960,
-			MinHeight:       600,
+			Title:           "agentor — 终端 · Orca · herdr",
+			Width:           defaultWindowWidth,
+			Height:          defaultWindowHeight,
+			MinWidth:        880,
+			MinHeight:       560,
 			BackgroundColor: tkBg,
 			Vibrancy:        mygo.VibrancySidebar,
 			StateKey:        "main",
@@ -953,9 +1037,11 @@ func main() {
 			if a.cancel != nil {
 				a.cancel()
 			}
-			a.detachPTY()
-			for _, term := range a.terms {
-				term.Close()
+			for k := range a.termViews {
+				a.closeTermEntry(k)
+			}
+			if a.stopDaemon != nil {
+				a.stopDaemon()
 			}
 		})
 	})

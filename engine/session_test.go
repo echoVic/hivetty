@@ -1,0 +1,363 @@
+package engine
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// newGitRepoForSessions 在临时目录里建一个带初始提交的 git 仓库，worktree 落在其兄弟目录（同属 t.TempDir）。
+func newGitRepoForSessions(t *testing.T) string {
+	t.Helper()
+	repo := filepath.Join(t.TempDir(), "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, repo, "init", "-b", "main")
+	gitCmd(t, repo, "config", "user.email", "t@example.com")
+	gitCmd(t, repo, "config", "user.name", "t")
+	writeFile(t, filepath.Join(repo, "README.md"), "# t\n")
+	gitCmd(t, repo, "add", ".")
+	gitCmd(t, repo, "commit", "-m", "init")
+	return repo
+}
+
+func newSessionTestManager(t *testing.T, repo string, extra ...Agent) *SessionManager {
+	t.Helper()
+	orch, err := New(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agents := append([]Agent{
+		{Name: "sh", Bin: "sh", Desc: "测试用 sh"},
+		{Name: "cat", Bin: "cat", Desc: "回显 stdin"},
+	}, extra...)
+	sm := NewSessionManager(orch, agents)
+	t.Cleanup(sm.CloseAll)
+	return sm
+}
+
+func waitFor(t *testing.T, d time.Duration, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(d)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("等待超时: %s", what)
+}
+
+// 本地会话：直接在仓库目录开终端，绝不对非 git 目录 git init，也不建 worktree。
+func TestSessionLocalShellDoesNotTouchDir(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "plain")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "notes.txt"), "hello\n") // 非空、非 git
+	sm := newSessionTestManager(t, dir)
+
+	s, err := sm.Create(CreateSessionRequest{Name: "local", Agent: "sh", Kind: SessionKindLocal})
+	if err != nil {
+		t.Fatalf("Create local: %v", err)
+	}
+	if s.Kind != SessionKindLocal || s.Dir != dir || s.Epoch != 1 {
+		t.Fatalf("local 会话字段异常: %+v", s.Info())
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+		t.Fatal("不应在用户目录里 git init")
+	}
+	if !s.Alive() {
+		t.Fatal("主终端应存活")
+	}
+	// worktree 会话在非 git 非空目录应被拒绝
+	if _, err := sm.Create(CreateSessionRequest{Name: "wt", Agent: "sh", Kind: SessionKindWorktree}); err == nil {
+		t.Fatal("非 git 非空目录创建 worktree 会话应报错")
+	}
+	// shell 默认 local
+	s2, err := sm.Create(CreateSessionRequest{Agent: "sh"})
+	if err != nil || s2.Kind != SessionKindWorktree {
+		// agent 名不是 "shell"，默认走 worktree，因目录非 git 应报错
+		if err == nil {
+			t.Fatalf("sh 默认应走 worktree: %+v", s2.Info())
+		}
+	}
+}
+
+func TestSessionWorktreeTerminalsRestartArchive(t *testing.T) {
+	repo := newGitRepoForSessions(t)
+	sm := newSessionTestManager(t, repo)
+
+	s, err := sm.Create(CreateSessionRequest{Name: "feat", Agent: "sh", Branch: "feat/x", Kind: SessionKindWorktree})
+	if err != nil {
+		t.Fatalf("Create worktree: %v", err)
+	}
+	if s.Kind != SessionKindWorktree || s.Branch != "feat/x" {
+		t.Fatalf("worktree 会话字段异常: %+v", s.Info())
+	}
+	if _, err := os.Stat(filepath.Join(s.Dir, ".git")); err != nil {
+		t.Fatalf("worktree 未创建: %v", err)
+	}
+
+	// 多终端
+	tm, err := sm.AddTerminal(s.ID, "shell", "辅助", []string{"sh"})
+	if err != nil {
+		t.Fatalf("AddTerminal: %v", err)
+	}
+	if got := len(s.Info().Terminals); got != 2 {
+		t.Fatalf("终端数应为 2，实际 %d", got)
+	}
+	if got, err := s.Terminal(tm.ID); err != nil || got != tm {
+		t.Fatalf("按 ID 找终端失败: %v", err)
+	}
+	if got, _ := s.Terminal("agent"); got.ID != MainTerminalID {
+		t.Fatalf("agent 别名应指向主终端")
+	}
+	if err := sm.CloseTerminal(s.ID, MainTerminalID); err == nil {
+		t.Fatal("主终端不应可关闭")
+	}
+	if err := sm.CloseTerminal(s.ID, tm.ID); err != nil {
+		t.Fatalf("CloseTerminal: %v", err)
+	}
+	if got := len(s.Info().Terminals); got != 1 {
+		t.Fatalf("关闭后终端数应为 1，实际 %d", got)
+	}
+
+	// 重启：epoch+1、gen+1、评审清零、新终端存活
+	if _, err := sm.SetReview(s.ID, "approve", "ok"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sm.Restart(s.ID); err != nil {
+		t.Fatalf("Restart: %v", err)
+	}
+	info := s.Info()
+	if info.Epoch != 2 || info.Terminals[0].Gen != 1 || info.ReviewState != ReviewNone || !info.Alive {
+		t.Fatalf("Restart 后状态异常: %+v", info)
+	}
+
+	// 脏 worktree：归档被拒绝，会话与终端保持原样
+	dirty := filepath.Join(s.Dir, "wip.txt")
+	writeFile(t, dirty, "wip\n")
+	err = sm.Archive(s.ID)
+	var de *DirtyWorktreeError
+	if !errors.As(err, &de) || len(de.Files) == 0 {
+		t.Fatalf("脏 worktree 应返回 DirtyWorktreeError，实际 %v", err)
+	}
+	if _, err := sm.Get(s.ID); err != nil {
+		t.Fatalf("归档被拒后会话应仍在: %v", err)
+	}
+	if !s.Alive() {
+		t.Fatal("归档被拒后终端不应被关闭")
+	}
+
+	// 清理脏改动后归档成功，worktree 被删除
+	if err := os.Remove(dirty); err != nil {
+		t.Fatal(err)
+	}
+	if err := sm.Archive(s.ID); err != nil {
+		t.Fatalf("Archive: %v", err)
+	}
+	if _, err := os.Stat(s.Dir); err == nil {
+		t.Fatal("归档后 worktree 目录应已删除")
+	}
+	if _, err := sm.Get(s.ID); err == nil {
+		t.Fatal("归档后会话应已移除")
+	}
+}
+
+func TestSessionSendBackPastesAndBumpsEpoch(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "plain")
+	_ = os.MkdirAll(dir, 0o755)
+	sm := newSessionTestManager(t, dir)
+	s, err := sm.Create(CreateSessionRequest{Name: "cat", Agent: "cat", Kind: SessionKindLocal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sm.SendBack(s.ID, nil, "", false); err == nil {
+		t.Fatal("空批注空备注应报错")
+	}
+	_, err = sm.SendBack(s.ID, []SendBackComment{
+		{File: "src/a.go", Line: 12, Snippet: "x := 1", Body: "这里要处理错误"},
+	}, "整体再检查一下", true)
+	if err != nil {
+		t.Fatalf("SendBack: %v", err)
+	}
+	waitFor(t, 3*time.Second, "回显批注", func() bool {
+		out := string(s.PTY().Scrollback())
+		return strings.Contains(out, "src/a.go:12") && strings.Contains(out, "这里要处理错误")
+	})
+	info := s.Info()
+	if info.Epoch != 2 || info.ReviewState != ReviewRejected || info.ReviewNote != "整体再检查一下" {
+		t.Fatalf("SendBack 后状态异常: %+v", info)
+	}
+	text := FormatSendBack([]SendBackComment{{File: "a.go", Line: 3, Side: "old", Body: "b"}}, "")
+	if !strings.Contains(text, "- a.go:3（旧版本）") {
+		t.Fatalf("格式化缺少旧版本标记: %q", text)
+	}
+}
+
+func TestSessionStateDetection(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "plain")
+	_ = os.MkdirAll(dir, 0o755)
+	blocked := Agent{Name: "blk", Bin: "sh", Interactive: []string{"-c", "echo 'Do you want to proceed? (y/n)'; sleep 30"}}
+	quiet := Agent{Name: "quiet", Bin: "sh", Interactive: []string{"-c", "echo hello; sleep 30"}}
+	gone := Agent{Name: "gone", Bin: "sh", Interactive: []string{"-c", "exit 3"}}
+	sm := newSessionTestManager(t, dir, blocked, quiet, gone)
+
+	sb, err := sm.Create(CreateSessionRequest{Agent: "blk", Kind: SessionKindLocal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 5*time.Second, "blocked 启发式", func() bool {
+		st, _ := sb.DetectState()
+		return st == AgentStateBlocked
+	})
+	if _, r := sb.DetectState(); r.Source != "heuristic" || r.Rule == "" {
+		t.Fatalf("blocked 应带启发式规则: %+v", r)
+	}
+
+	sq, err := sm.Create(CreateSessionRequest{Agent: "quiet", Kind: SessionKindLocal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 3*time.Second, "working", func() bool {
+		st, _ := sq.DetectState()
+		return st == AgentStateWorking
+	})
+	waitFor(t, 8*time.Second, "idle", func() bool {
+		st, _ := sq.DetectState()
+		return st == AgentStateIdle
+	})
+
+	// hook：epoch 正确才生效；过期丢弃；blocked hook 优先于启发式
+	if ok, _ := sm.Hook(sq.ID, 99, AgentStateBlocked, "过期"); ok {
+		t.Fatal("过期 epoch 的 hook 应被丢弃")
+	}
+	if ok, err := sm.Hook(sq.ID, 1, AgentStateBlocked, "需要写权限"); err != nil || !ok {
+		t.Fatalf("有效 hook 应被采纳: ok=%v err=%v", ok, err)
+	}
+	if st, r := sq.DetectState(); st != AgentStateBlocked || r.Source != "hook" || r.Detail != "需要写权限" {
+		t.Fatalf("hook 状态异常: %s %+v", st, r)
+	}
+	if _, err := sm.Hook(sq.ID, 1, "merge", ""); err == nil {
+		t.Fatal("hook 不能上报非状态动作")
+	}
+
+	sg, err := sm.Create(CreateSessionRequest{Agent: "gone", Kind: SessionKindLocal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 3*time.Second, "exited", func() bool {
+		st, _ := sg.DetectState()
+		return st == AgentStateExited
+	})
+	if _, r := sg.DetectState(); r.Source != "process" || !strings.Contains(r.Detail, "code=3") {
+		t.Fatalf("exited 依据异常: %+v", r)
+	}
+}
+
+func TestSessionListOrderAndMergeGate(t *testing.T) {
+	repo := newGitRepoForSessions(t)
+	sm := newSessionTestManager(t, repo)
+
+	local, err := sm.Create(CreateSessionRequest{Name: "L", Agent: "sh", Kind: SessionKindLocal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt, err := sm.Create(CreateSessionRequest{Name: "W", Agent: "sh", Kind: SessionKindWorktree})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := sm.List()
+	if len(list) != 2 || list[0].ID != local.ID || list[1].ID != wt.ID {
+		t.Fatalf("List 应按创建顺序稳定排序: %v", list)
+	}
+
+	if _, err := sm.Merge(local.ID); err == nil {
+		t.Fatal("本地会话不应可合并")
+	}
+	writeFile(t, filepath.Join(wt.Dir, "feature.txt"), "feature\n")
+	if _, err := sm.Merge(wt.ID); !errors.Is(err, ErrNotApproved) {
+		t.Fatalf("未评审通过应拒绝合并，实际 %v", err)
+	}
+	res, err := sm.Diff(wt.ID)
+	if err != nil || !strings.Contains(res.Text, "+feature") || res.TaskID != wt.ID {
+		t.Fatalf("Diff 异常: err=%v taskID=%q text=%q", err, res.TaskID, res.Text)
+	}
+	if _, err := sm.SetReview(wt.ID, "approve", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sm.Merge(wt.ID); err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(repo, "feature.txt")); err != nil {
+		t.Fatalf("main 上应存在 feature.txt: %v", err)
+	}
+	if got := wt.Info().ReviewState; got != ReviewMerged {
+		t.Fatalf("合并后评审状态应为 merged，实际 %s", got)
+	}
+	if _, err := sm.Merge(wt.ID); err == nil {
+		t.Fatal("重复合并应报错")
+	}
+}
+
+func TestDefaultAgentsIncludeShell(t *testing.T) {
+	var found bool
+	for _, a := range DefaultAgents(t.TempDir()) {
+		if a.Name == "shell" {
+			found = true
+			if !a.Available() {
+				t.Fatal("shell 应可用")
+			}
+		}
+	}
+	if !found {
+		t.Fatal("DefaultAgents 应包含 shell")
+	}
+	if got := ShellInteractiveArgs("/bin/zsh"); len(got) != 1 || got[0] != "-l" {
+		t.Fatalf("zsh 应以登录 shell 启动: %v", got)
+	}
+	if ShellInteractiveArgs("/bin/sh") != nil {
+		t.Fatal("sh 不加参数")
+	}
+}
+
+func TestSessionAgentKeepShellFallback(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "plain")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHELL", "/bin/sh")
+	ks := Agent{
+		Name:        "mock-claude",
+		Bin:         "/bin/sh",
+		Interactive: []string{"-c", "echo agent-done; kill -INT $$"},
+		KeepShell:   true,
+	}
+	sm := newSessionTestManager(t, dir, ks)
+	s, err := sm.Create(CreateSessionRequest{Name: "ks", Agent: "mock-claude", Kind: SessionKindLocal})
+	if err != nil {
+		t.Fatalf("Create KeepShell: %v", err)
+	}
+	waitFor(t, 5*time.Second, "回落到交互式 Shell 提示", func() bool {
+		return strings.Contains(string(s.PTY().Scrollback()), "已回到交互式 Shell")
+	})
+	if !s.Alive() {
+		t.Fatalf("agent SIGINT 退出后回落 Shell 应保持存活，scrollback=%q", string(s.PTY().Scrollback()))
+	}
+	if _, err := s.PTY().Write([]byte("echo still-alive\n")); err != nil {
+		t.Fatalf("Write to fallback shell: %v", err)
+	}
+	waitFor(t, 3*time.Second, "回落 Shell 响应命令", func() bool {
+		return strings.Contains(string(s.PTY().Scrollback()), "still-alive")
+	})
+	_, _ = s.PTY().Write([]byte("exit\n"))
+	waitFor(t, 3*time.Second, "Shell 退出后标记 exited", func() bool {
+		st, _ := s.DetectState()
+		return !s.Alive() && st == AgentStateExited
+	})
+}

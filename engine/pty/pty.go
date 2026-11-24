@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/creack/pty"
@@ -15,17 +18,22 @@ import (
 
 // Session 是一个由 daemon 持有的 PTY 会话。
 type Session struct {
-	mu       sync.Mutex
-	ptmx     *os.File
-	cmd      *exec.Cmd
-	cols     int
-	rows     int
-	scroll   *ringBuf
-	subs     map[chan []byte]struct{}
-	ctrlSubs map[chan CtrlMsg]struct{}
-	exited   bool
-	exitCode int
-	done     chan struct{}
+	mu         sync.Mutex
+	ptmx       *os.File
+	cmd        *exec.Cmd
+	cols       int
+	rows       int
+	scroll     *ringBuf
+	subs       map[chan []byte]struct{}
+	ctrlSubs   map[chan CtrlMsg]struct{}
+	exited     bool
+	exitCode   int
+	done       chan struct{}
+	cleanupDir string
+
+	// totalWritten / lastOutputAt 记录输出活跃度，供就绪判定与状态检测使用。
+	totalWritten int64
+	lastOutputAt time.Time
 }
 
 // CtrlMsg 是广播给所有订阅者的控制消息（resize_echo 等）。
@@ -42,28 +50,191 @@ func Spawn(dir string, env []string, cols, rows int, argv []string) (*Session, e
 	if len(argv) == 0 {
 		return nil, fmt.Errorf("pty: argv 为空")
 	}
+	merged := mergeEnv(os.Environ(), env)
+	wantFallbackZsh := hasEnvFlag(env, "AGENTOR_PREPARE_ZSH")
+	finalEnv, cleanupDir := prepareZshIntegration(merged, argv, wantFallbackZsh)
+
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), env...)
-	cmd.Env = append(cmd.Env, "TERM=xterm-256color", "GIT_PAGER=cat")
+	cmd.Env = finalEnv
 
 	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: uint16(cols), Rows: uint16(rows)})
 	if err != nil {
+		if cleanupDir != "" {
+			_ = os.RemoveAll(cleanupDir)
+		}
 		return nil, fmt.Errorf("pty.Start: %w", err)
 	}
 	s := &Session{
-		ptmx:     ptmx,
-		cmd:      cmd,
-		cols:     cols,
-		rows:     rows,
-		scroll:   newRingBuf(1 << 20),
-		subs:     make(map[chan []byte]struct{}),
-		ctrlSubs: make(map[chan CtrlMsg]struct{}),
-		done:     make(chan struct{}),
+		ptmx:       ptmx,
+		cmd:        cmd,
+		cols:       cols,
+		rows:       rows,
+		scroll:     newRingBuf(1 << 20),
+		subs:       make(map[chan []byte]struct{}),
+		ctrlSubs:   make(map[chan CtrlMsg]struct{}),
+		done:       make(chan struct{}),
+		cleanupDir: cleanupDir,
 	}
 	go s.copyLoop()
 	go s.waitLoop()
 	return s, nil
+}
+
+func hasEnvFlag(env []string, key string) bool {
+	prefix := key + "="
+	for _, kv := range env {
+		if strings.HasPrefix(kv, prefix) {
+			return strings.TrimPrefix(kv, prefix) != ""
+		}
+	}
+	return false
+}
+
+// mergeEnv 以 KEY=VAL 去重覆盖方式合并环境变量，并设置终端常用默认值（移除内部控制键 AGENTOR_PREPARE_ZSH）。
+func mergeEnv(base, extra []string) []string {
+	out := make([]string, 0, len(base)+len(extra)+5)
+	idx := make(map[string]int, len(base)+len(extra)+5)
+	set := func(kv string) {
+		k, _, ok := strings.Cut(kv, "=")
+		if !ok || k == "" || k == "AGENTOR_PREPARE_ZSH" {
+			return
+		}
+		if pos, exists := idx[k]; exists {
+			out[pos] = kv
+			return
+		}
+		idx[k] = len(out)
+		out = append(out, kv)
+	}
+	for _, kv := range base {
+		set(kv)
+	}
+	set("TERM=xterm-256color")
+	set("COLORTERM=truecolor")
+	set("TERM_PROGRAM=agentor")
+	set("GIT_PAGER=cat")
+	for _, kv := range extra {
+		set(kv)
+	}
+	if _, hasLang := idx["LANG"]; !hasLang {
+		if _, hasAll := idx["LC_ALL"]; !hasAll {
+			if _, hasCtype := idx["LC_CTYPE"]; !hasCtype {
+				set("LANG=en_US.UTF-8")
+			}
+		}
+	}
+	return out
+}
+
+func setEnvKey(env []string, kv string) []string {
+	k, _, _ := strings.Cut(kv, "=")
+	prefix := k + "="
+	out := append([]string(nil), env...)
+	for i, e := range out {
+		if strings.HasPrefix(e, prefix) {
+			out[i] = kv
+			return out
+		}
+	}
+	return append(out, kv)
+}
+
+func getEnvKey(env []string, k string) (string, bool) {
+	prefix := k + "="
+	for _, e := range env {
+		if v, ok := strings.CutPrefix(e, prefix); ok {
+			return v, true
+		}
+	}
+	return "", false
+}
+
+const agentorZshEnv = `if (( ${+AGENTOR_ORIG_ZDOTDIR} )); then
+  export ZDOTDIR=$AGENTOR_ORIG_ZDOTDIR
+  unset AGENTOR_ORIG_ZDOTDIR
+else
+  unset ZDOTDIR
+fi
+[[ ! -r ${ZDOTDIR-$HOME}/.zshenv ]] || source -- "${ZDOTDIR-$HOME}/.zshenv"
+[[ -o interactive ]] || return
+
+typeset -gi __p9k_force_term_shell_integration=1
+
+_agentor_osc7() {
+  emulate -L zsh
+  local p=$PWD out="" i c hex
+  for (( i = 1; i <= ${#p}; i++ )); do
+    c=${p[i]}
+    case $c in
+      ('%'|' '|'#'|'?')
+        printf -v hex '%%%02X' "'$c"
+        out+=$hex
+        ;;
+      *)
+        out+=$c
+        ;;
+    esac
+  done
+  printf '\e]7;file://%s%s\a' "${HOST:-localhost}" "$out"
+}
+
+_agentor_mark_prompt() {
+  local code=$?
+  emulate -L zsh
+  if ! zle; then
+    printf '\e]133;D;%d\a' $code
+  fi
+  _agentor_osc7
+  [[ -o promptpercent ]] || return
+  local start=$'%{\e]133;A;cl=line;redraw=1\a%}' input=$'%{\e]133;B\a%}'
+  local continuation=$'%{\e]133;P;k=s\a%}'
+  if [[ $PS1 != *$'\e]133;'* ]]; then
+    PS1=$start${PS1//$'\n'/$'\n'$continuation}$input
+  fi
+  [[ $PS2 == *$'\e]133;'* ]] || PS2=$continuation$PS2$input
+}
+
+_agentor_command_start() {
+  printf '\e]133;C\a'
+}
+
+_agentor_install_marks() {
+  emulate -L zsh
+  autoload -Uz add-zsh-hook
+  add-zsh-hook -d precmd _agentor_install_marks
+  add-zsh-hook precmd _agentor_mark_prompt
+  add-zsh-hook preexec _agentor_command_start
+  _agentor_mark_prompt
+}
+
+typeset -ga precmd_functions
+precmd_functions+=(_agentor_install_marks)
+`
+
+// prepareZshIntegration 为直接启动的 zsh 或退出后回落 zsh 的 agent 会话准备无侵入的 OSC 133/OSC 7 集成。
+func prepareZshIntegration(env []string, argv []string, wantFallbackZsh bool) ([]string, string) {
+	directZsh := len(argv) > 0 && filepath.Base(argv[0]) == "zsh"
+	if !directZsh && !wantFallbackZsh {
+		return env, ""
+	}
+	dir, err := os.MkdirTemp("", "agentor-zsh-")
+	if err != nil {
+		return env, ""
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".zshenv"), []byte(agentorZshEnv), 0o600); err != nil {
+		_ = os.RemoveAll(dir)
+		return env, ""
+	}
+	if directZsh {
+		out := env
+		if orig, ok := getEnvKey(out, "ZDOTDIR"); ok {
+			out = setEnvKey(out, "AGENTOR_ORIG_ZDOTDIR="+orig)
+		}
+		out = setEnvKey(out, "ZDOTDIR="+dir)
+		return out, dir
+	}
+	return setEnvKey(env, "AGENTOR_FALLBACK_ZDOTDIR="+dir), dir
 }
 
 // copyLoop 把 PTY master 的输出写入 scrollback 并广播给订阅者。
@@ -74,8 +245,12 @@ func (s *Session) copyLoop() {
 		n, err := s.ptmx.Read(buf)
 		if n > 0 {
 			data := append([]byte(nil), buf[:n]...)
-			s.scroll.Write(data)
+			// scrollback 写入、活跃度记录与广播在同一把锁内完成，
+			// 使 Subscribe 的「快照 + 实时流」原子且不重不漏。
 			s.mu.Lock()
+			s.scroll.Write(data)
+			s.totalWritten += int64(n)
+			s.lastOutputAt = time.Now()
 			for ch := range s.subs {
 				select {
 				case ch <- data:
@@ -115,6 +290,9 @@ func (s *Session) waitLoop() {
 		delete(s.ctrlSubs, ch)
 	}
 	s.mu.Unlock()
+	if s.cleanupDir != "" {
+		_ = os.RemoveAll(s.cleanupDir)
+	}
 	close(s.done)
 }
 
@@ -205,24 +383,85 @@ func (s *Session) Close() error {
 }
 
 // WaitForReady 等待终端就绪：首次有输出后，连续 quiet 没有新输出视为就绪。
+// 进程已退出时立即返回 false。
 func (s *Session) WaitForReady(quiet, timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
-	lastOut := time.Now()
-	seenOutput := false
 	for time.Now().Before(deadline) {
 		s.mu.Lock()
-		n := len(s.scroll.Bytes())
+		exited := s.exited
+		seen := s.totalWritten > 0
+		last := s.lastOutputAt
 		s.mu.Unlock()
-		if n > 0 {
-			seenOutput = true
-			lastOut = time.Now()
+		if exited {
+			return false
 		}
-		if seenOutput && time.Since(lastOut) > quiet {
+		if seen && time.Since(last) >= quiet {
 			return true
 		}
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(50 * time.Millisecond)
 	}
 	return false
+}
+
+// LastOutputAt 返回最近一次有输出的时刻（尚无输出返回零值）。
+func (s *Session) LastOutputAt() time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastOutputAt
+}
+
+// Tail 返回 scrollback 末尾最多 maxBytes 字节（状态检测用，避免拷贝整个缓冲）。
+func (s *Session) Tail(maxBytes int) []byte {
+	return s.scroll.Tail(maxBytes)
+}
+
+// Interrupt 向 PTY 写入 Ctrl-C。
+func (s *Session) Interrupt() error {
+	_, err := s.Write([]byte{0x03})
+	return err
+}
+
+// StopGraceful 依次尝试：Ctrl-C×2 → SIGHUP → SIGTERM → SIGKILL（均发给整个进程组），
+// 每一级给进程一小段退出时间；最后关闭 PTY master。timeout 为第一级（Ctrl-C）的等待上限。
+func (s *Session) StopGraceful(timeout time.Duration) error {
+	if exited, _ := s.Exited(); exited {
+		return s.ptmx.Close()
+	}
+	waitDone := func(d time.Duration) bool {
+		select {
+		case <-s.done:
+			return true
+		case <-time.After(d):
+			return false
+		}
+	}
+	_ = s.Interrupt()
+	if !waitDone(150 * time.Millisecond) {
+		_ = s.Interrupt()
+		if timeout > 600*time.Millisecond {
+			timeout = 600 * time.Millisecond
+		}
+		waitDone(timeout)
+	}
+	for _, sig := range []syscall.Signal{syscall.SIGHUP, syscall.SIGTERM, syscall.SIGKILL} {
+		if exited, _ := s.Exited(); exited {
+			break
+		}
+		s.signalGroup(sig)
+		if waitDone(500 * time.Millisecond) {
+			break
+		}
+	}
+	return s.ptmx.Close()
+}
+
+func (s *Session) signalGroup(sig syscall.Signal) {
+	if s.cmd.Process == nil {
+		return
+	}
+	if err := syscall.Kill(-s.cmd.Process.Pid, sig); err != nil {
+		_ = s.cmd.Process.Signal(sig)
+	}
 }
 
 // ringBuf 是线程安全的固定容量环形字节缓冲。
@@ -250,6 +489,31 @@ func (r *ringBuf) Write(p []byte) (int, error) {
 		}
 	}
 	return len(p), nil
+}
+
+// Tail 返回最后最多 n 字节。
+func (r *ringBuf) Tail(n int) []byte {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	size := r.pos
+	if r.full {
+		size = r.max
+	}
+	if n > size {
+		n = size
+	}
+	if n <= 0 {
+		return nil
+	}
+	out := make([]byte, n)
+	start := r.pos - n
+	if start >= 0 {
+		copy(out, r.buf[start:r.pos])
+	} else {
+		copy(out, r.buf[r.max+start:])
+		copy(out[-start:], r.buf[:r.pos])
+	}
+	return out
 }
 
 func (r *ringBuf) Bytes() []byte {

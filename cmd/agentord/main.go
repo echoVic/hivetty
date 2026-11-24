@@ -199,8 +199,7 @@ func newMux(orch *engine.Orchestrator, runner *engine.Runner, agents []engine.Ag
 	addSessionRoutes(mux, sm)
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"ok":true,"repo":%q}`, orch.RepoDir())
+		writeJSON(w, map[string]any{"ok": true, "repo": orch.RepoDir(), "git": orch.IsGitRepo()})
 	})
 
 	// ── agent 注册表 ──

@@ -201,3 +201,86 @@ func (o *Orchestrator) SetupTask(id, name, branch string, ag Agent, prompt strin
 	tk.Agent = ag.Name
 	return tk, nil
 }
+
+// DirtyWorktreeError 表示 worktree 里有未提交改动，拒绝删除（绝不强删）。
+type DirtyWorktreeError struct {
+	Dir   string
+	Files []string
+}
+
+func (e *DirtyWorktreeError) Error() string {
+	n := len(e.Files)
+	preview := e.Files
+	if n > 5 {
+		preview = e.Files[:5]
+	}
+	return fmt.Sprintf("engine: worktree %s 有 %d 个未提交改动（%s），请先在终端里提交或丢弃", e.Dir, n, strings.Join(preview, ", "))
+}
+
+// DetectGitRoot 返回 dir 所在 git 仓库的根目录；dir 不在仓库内时返回 (dir, false)。
+func DetectGitRoot(dir string) (string, bool) {
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		return dir, false
+	}
+	cmd := exec.Command(gitBin, "-C", dir, "rev-parse", "--show-toplevel")
+	out, err := cmd.Output()
+	if err != nil {
+		return dir, false
+	}
+	root := strings.TrimSpace(string(out))
+	if root == "" {
+		return dir, false
+	}
+	return root, true
+}
+
+// IsGitRepo 报告主仓库目录是否已是 git 仓库（.git 可以是目录，也可以是 worktree 的文件）。
+func (o *Orchestrator) IsGitRepo() bool {
+	_, err := os.Stat(filepath.Join(o.repoDir, ".git"))
+	return err == nil
+}
+
+// CurrentBranch 返回 dir 当前所在分支；游离 HEAD 或非仓库返回空串。
+func (o *Orchestrator) CurrentBranch(dir string) string {
+	out, err := o.git(dir, "branch", "--show-current")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
+}
+
+// DirtyFiles 返回 dir 内未提交（含未跟踪）改动的文件列表；干净时为空。
+func (o *Orchestrator) DirtyFiles(dir string) ([]string, error) {
+	out, err := o.git(dir, "status", "--porcelain")
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if len(line) < 4 {
+			continue
+		}
+		files = append(files, strings.Trim(line[3:], `"`))
+	}
+	return files, nil
+}
+
+// RemoveWorktree 删除一个 worktree。有未提交改动时返回 *DirtyWorktreeError，绝不强删。
+func (o *Orchestrator) RemoveWorktree(dir string) error {
+	files, err := o.DirtyFiles(dir)
+	if err != nil {
+		return err
+	}
+	if len(files) > 0 {
+		return &DirtyWorktreeError{Dir: dir, Files: files}
+	}
+	_, err = o.git(o.repoDir, "worktree", "remove", dir)
+	return err
+}
+
+// MergeDir 把 dir 里 branch 的改动合并回 main（title 用于自动提交说明）。
+func (o *Orchestrator) MergeDir(dir, branch, title string) (string, error) {
+	return o.MergeBranch(Task{Dir: dir, Branch: branch, Name: title})
+}

@@ -2,6 +2,8 @@ package pty
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -113,6 +115,80 @@ func TestResizeBroadcast(t *testing.T) {
 	}
 }
 
+// TestWaitForReady：命令输出后静默，应在远小于 timeout 时返回 true；无输出则超时 false。
+func TestWaitForReady(t *testing.T) {
+	s, err := Spawn(t.TempDir(), nil, 80, 24, []string{"sh", "-c", "echo hi; sleep 5"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	start := time.Now()
+	if !s.WaitForReady(300*time.Millisecond, 5*time.Second) {
+		t.Fatal("有输出后静默应判定就绪")
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("就绪判定过慢: %v", d)
+	}
+
+	silent, err := Spawn(t.TempDir(), nil, 80, 24, []string{"sh", "-c", "sleep 5"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.Close()
+	if silent.WaitForReady(100*time.Millisecond, 500*time.Millisecond) {
+		t.Fatal("从未输出不应判定就绪")
+	}
+}
+
+func TestLastOutputAndTail(t *testing.T) {
+	s, err := Spawn(t.TempDir(), nil, 80, 24, []string{"sh", "-c", "printf 0123456789ABCDEF; sleep 5"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if !s.WaitForReady(200*time.Millisecond, 5*time.Second) {
+		t.Fatal("应就绪")
+	}
+	if s.LastOutputAt().IsZero() {
+		t.Fatal("LastOutputAt 应非零")
+	}
+	if got := string(s.Tail(6)); got != "ABCDEF" {
+		t.Fatalf("Tail(6)=%q", got)
+	}
+	if got := string(s.Tail(1 << 20)); !strings.Contains(got, "0123456789ABCDEF") {
+		t.Fatalf("Tail(大值)=%q", got)
+	}
+	r := newRingBuf(8)
+	r.Write([]byte("0123456789"))
+	if got := string(r.Tail(5)); got != "56789" {
+		t.Fatalf("环形回绕 Tail=%q", got)
+	}
+	if r.Tail(0) != nil {
+		t.Fatal("Tail(0) 应为 nil")
+	}
+}
+
+func TestStopGraceful(t *testing.T) {
+	s, err := Spawn(t.TempDir(), nil, 80, 24, []string{"sh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if err := s.StopGraceful(time.Second); err != nil {
+		t.Logf("StopGraceful: %v", err)
+	}
+	if exited, _ := s.Exited(); !exited {
+		select {
+		case <-s.Done():
+		case <-time.After(2 * time.Second):
+			t.Fatal("StopGraceful 后进程应已退出")
+		}
+	}
+	if d := time.Since(start); d > 4*time.Second {
+		t.Fatalf("优雅停止过慢: %v", d)
+	}
+}
+
 func TestRingBufOverflow(t *testing.T) {
 	r := newRingBuf(16)
 	r.Write([]byte("0123456789ABCDEF"))
@@ -124,4 +200,61 @@ func TestRingBufOverflow(t *testing.T) {
 	if !strings.Contains(got, "23456789ABCDEFXY") {
 		t.Errorf("溢出后应是 23456789ABCDEF+XY，实际 %q", got)
 	}
+}
+
+func TestMergeEnvAndZshIntegration(t *testing.T) {
+	merged := mergeEnv(
+		[]string{"PATH=/usr/bin", "TERM=vt100", "FOO=bar"},
+		[]string{"TERM=screen-256color", "AGENTOR_PREPARE_ZSH=1", "BAZ=qux"},
+	)
+	if got, ok := getEnvKey(merged, "TERM"); !ok || got != "screen-256color" {
+		t.Fatalf("TERM 应被 extra 覆盖，实际 ok=%v val=%q", ok, got)
+	}
+	if got, ok := getEnvKey(merged, "TERM_PROGRAM"); !ok || got != "agentor" {
+		t.Fatalf("TERM_PROGRAM 应为 agentor，实际 ok=%v val=%q", ok, got)
+	}
+	if got, ok := getEnvKey(merged, "COLORTERM"); !ok || got != "truecolor" {
+		t.Fatalf("COLORTERM 应为 truecolor，实际 ok=%v val=%q", ok, got)
+	}
+	if _, ok := getEnvKey(merged, "AGENTOR_PREPARE_ZSH"); ok {
+		t.Fatal("AGENTOR_PREPARE_ZSH 不应透传到子进程环境")
+	}
+	if got, ok := getEnvKey(merged, "LANG"); !ok || got == "" {
+		t.Fatalf("未设置 locale 时应补 LANG，实际 ok=%v val=%q", ok, got)
+	}
+
+	// 验证 AGENTOR_PREPARE_ZSH=1 生成 fallback 目录而不改 ZDOTDIR，退出后自动清理。
+	s, err := Spawn(t.TempDir(), []string{"AGENTOR_PREPARE_ZSH=1"}, 80, 24,
+		[]string{"/bin/sh", "-c", `printf "FALLBACK=%s|ZDOT=%s\n" "${AGENTOR_FALLBACK_ZDOTDIR:-}" "${ZDOTDIR:-}"; exit 0`})
+	if err != nil {
+		t.Fatalf("Spawn fallback env: %v", err)
+	}
+	select {
+	case <-s.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("等待进程退出超时")
+	}
+	out := string(s.Scrollback())
+	idx := strings.Index(out, "FALLBACK=")
+	if idx < 0 {
+		t.Fatalf("输出缺少 FALLBACK=: %q", out)
+	}
+	line := out[idx:]
+	if nl := strings.IndexAny(line, "\r\n"); nl >= 0 {
+		line = line[:nl]
+	}
+	parts := strings.SplitN(line, "|", 2)
+	fallbackDir := strings.TrimPrefix(parts[0], "FALLBACK=")
+	if fallbackDir == "" || !strings.Contains(filepath.Base(fallbackDir), "agentor-zsh-") {
+		t.Fatalf("期望生成 agentor-zsh-* fallback 目录，实际 %q (line=%q)", fallbackDir, line)
+	}
+	// waitLoop 会在 close(done) 前清掉临时目录
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(fallbackDir); os.IsNotExist(err) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("进程退出后应自动清理临时 ZDOTDIR %s", fallbackDir)
 }
