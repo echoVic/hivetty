@@ -66,6 +66,9 @@ func TestCollectDiffWorkingTree(t *testing.T) {
 	if !strings.Contains(res.Text, "pay.go") {
 		t.Fatalf("diff 文本应包含 pay.go")
 	}
+	if !strings.Contains(res.Text, "+// callback stub") {
+		t.Fatalf("未跟踪文件 diff 应包含新增行内容:\n%s", res.Text)
+	}
 	if res.TaskID != "" {
 		// TaskID 由调用方（daemon）填充，CollectDiff 本身不填
 		t.Fatalf("CollectDiff 不应填 TaskID")

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
@@ -127,7 +128,7 @@ func CollectDiff(dir, branch string) (DiffResult, error) {
 		_ = err
 	}
 
-	// 未跟踪文件（git diff 不显示，demo-agent 会新建文件）：单独统计
+	// 未跟踪文件（git diff 不显示，demo-agent 会新建文件）：单独统计并生成合规 unified diff
 	if out, err := run("ls-files", "--others", "--exclude-standard"); err == nil {
 		for _, p := range strings.Split(strings.TrimSpace(out), "\n") {
 			if p == "" {
@@ -139,13 +140,10 @@ func CollectDiff(dir, branch string) (DiffResult, error) {
 				abs = filepath.Join(dir, p)
 			}
 			if b, err := os.ReadFile(abs); err == nil {
-				lines := 0
-				if len(b) > 0 {
-					lines = strings.Count(string(b), "\n") + 1
-				}
+				patch, lines := formatUntrackedPatch(p, b)
 				files = append(files, DiffFile{Path: p, Add: lines})
 				addAll += lines
-				textParts = append(textParts, fmt.Sprintf("diff --git a/%s b/%s\nnew file mode 100644\n--- /dev/null\n+++ b/%s\n@@ -0,0 +1,%d @@\n", p, p, p, lines))
+				textParts = append(textParts, patch)
 			}
 		}
 	}
@@ -155,6 +153,36 @@ func CollectDiff(dir, branch string) (DiffResult, error) {
 	res.Del = delAll
 	res.Text = strings.Join(textParts, "\n")
 	return res, nil
+}
+
+// formatUntrackedPatch 为未跟踪文件构造标准 unified diff 片段及新增行数。
+// 输出可被 git apply 与 MyGo ui/editor.ParsePatch 直接解析。
+func formatUntrackedPatch(path string, content []byte) (string, int) {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "diff --git a/%s b/%s\nnew file mode 100644\n", path, path)
+	if len(content) == 0 {
+		return sb.String(), 0
+	}
+	if bytes.IndexByte(content, 0) >= 0 {
+		fmt.Fprintf(&sb, "Binary files /dev/null and b/%s differ\n", path)
+		return sb.String(), 0
+	}
+	s := string(content)
+	hasTrailingNL := strings.HasSuffix(s, "\n")
+	if hasTrailingNL {
+		s = s[:len(s)-1]
+	}
+	ls := strings.Split(s, "\n")
+	fmt.Fprintf(&sb, "--- /dev/null\n+++ b/%s\n@@ -0,0 +1,%d @@\n", path, len(ls))
+	for _, l := range ls {
+		sb.WriteByte('+')
+		sb.WriteString(l)
+		sb.WriteByte('\n')
+	}
+	if !hasTrailingNL {
+		sb.WriteString("\\ No newline at end of file\n")
+	}
+	return sb.String(), len(ls)
 }
 
 // splitDiffByFile 把合并后的 diff 文本按 "diff --git" 段切分，按路径归组后写入

@@ -12,6 +12,7 @@ import (
 )
 
 // wsConn 是基于 coder/websocket 的 MyGo terminal.Conn 实现。
+// 实现 io.ReadWriteCloser 与 Resize(cols, rows int) error，供 terminal.Options.Conn 直接接入。
 type wsConn struct {
 	mu     sync.Mutex
 	conn   *websocket.Conn
@@ -22,34 +23,55 @@ type wsConn struct {
 	readErr error
 	wake    chan struct{}
 
-	writeMu sync.Mutex
+	writeMu   sync.Mutex
+	closeOnce sync.Once
 }
 
 func newWSConn(base, sid string) (*wsConn, error) {
-	if !strings.HasPrefix(base, "http") {
-		base = "http://" + base
-	}
-	wsURL := strings.Replace(base, "http://", "ws://", 1) +
-		"/api/v1/sessions/" + sid + "/terminals/agent/ws"
+	return newWSConnContext(context.Background(), base, sid)
+}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	c, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{})
+func newWSConnContext(parent context.Context, base, sid string) (*wsConn, error) {
+	wsURL := toWSBase(base) + "/api/v1/sessions/" + sid + "/terminals/agent/ws"
+
+	dialCtx, dialCancel := context.WithTimeout(parent, 5*time.Second)
+	defer dialCancel()
+
+	c, _, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{})
 	if err != nil {
-		cancel()
 		return nil, err
 	}
 	c.SetReadLimit(8 << 20)
-	w := &wsConn{
-		conn: c, ctx: ctx, cancel: cancel,
-		wake: make(chan struct{}, 1),
-	}
-	// 读掉 ready 文本帧
-	if _, _, err := c.Read(ctx); err != nil {
-		cancel()
+
+	// 读掉服务端握手 ready 文本帧。
+	if _, _, err := c.Read(dialCtx); err != nil {
+		_ = c.CloseNow()
 		return nil, err
+	}
+
+	ctx, cancel := context.WithCancel(parent)
+	w := &wsConn{
+		conn:   c,
+		ctx:    ctx,
+		cancel: cancel,
+		wake:   make(chan struct{}, 1),
 	}
 	go w.readPump()
 	return w, nil
+}
+
+func toWSBase(base string) string {
+	base = strings.TrimRight(base, "/")
+	switch {
+	case strings.HasPrefix(base, "https://"):
+		return "wss://" + strings.TrimPrefix(base, "https://")
+	case strings.HasPrefix(base, "http://"):
+		return "ws://" + strings.TrimPrefix(base, "http://")
+	case strings.HasPrefix(base, "ws://"), strings.HasPrefix(base, "wss://"):
+		return base
+	default:
+		return "ws://" + base
+	}
 }
 
 func (w *wsConn) wakeUp() {
@@ -69,8 +91,19 @@ func (w *wsConn) readPump() {
 			w.wakeUp()
 			return
 		}
-		if typ == websocket.MessageBinary {
+		switch typ {
+		case websocket.MessageBinary:
 			w.readBuf = append(w.readBuf, data...)
+		case websocket.MessageText:
+			var msg struct {
+				Type string `json:"type"`
+			}
+			if json.Unmarshal(data, &msg) == nil && msg.Type == "exit" {
+				w.readErr = io.EOF
+				w.mu.Unlock()
+				w.wakeUp()
+				return
+			}
 		}
 		w.mu.Unlock()
 		w.wakeUp()
@@ -83,6 +116,9 @@ func (w *wsConn) Read(p []byte) (int, error) {
 		if len(w.readBuf) > 0 {
 			n := copy(p, w.readBuf)
 			w.readBuf = w.readBuf[n:]
+			if len(w.readBuf) == 0 {
+				w.readBuf = nil // 释放大 scrollback 的底层切片引用
+			}
 			w.mu.Unlock()
 			return n, nil
 		}
@@ -98,7 +134,10 @@ func (w *wsConn) Read(p []byte) (int, error) {
 func (w *wsConn) Write(p []byte) (int, error) {
 	w.writeMu.Lock()
 	defer w.writeMu.Unlock()
-	msg, _ := json.Marshal(map[string]any{"type": "input", "data": string(p)})
+	msg, err := json.Marshal(map[string]any{"type": "input", "data": string(p)})
+	if err != nil {
+		return 0, err
+	}
 	ctx, cancel := context.WithTimeout(w.ctx, 2*time.Second)
 	defer cancel()
 	if err := w.conn.Write(ctx, websocket.MessageText, msg); err != nil {
@@ -110,17 +149,22 @@ func (w *wsConn) Write(p []byte) (int, error) {
 func (w *wsConn) Resize(cols, rows int) error {
 	w.writeMu.Lock()
 	defer w.writeMu.Unlock()
-	msg, _ := json.Marshal(map[string]any{"type": "resize", "cols": cols, "rows": rows})
+	msg, err := json.Marshal(map[string]any{"type": "resize", "cols": cols, "rows": rows})
+	if err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(w.ctx, 2*time.Second)
 	defer cancel()
 	return w.conn.Write(ctx, websocket.MessageText, msg)
 }
 
 func (w *wsConn) Close() error {
-	w.cancel()
-	if w.conn != nil {
-		_ = w.conn.Close(websocket.StatusNormalClosure, "bye")
-	}
+	w.closeOnce.Do(func() {
+		w.cancel()
+		if w.conn != nil {
+			_ = w.conn.Close(websocket.StatusNormalClosure, "bye")
+		}
+	})
 	return nil
 }
 

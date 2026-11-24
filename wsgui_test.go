@@ -59,3 +59,17 @@ func TestWSTerminalSend(t *testing.T) {
 	}
 	_ = json.Marshal // 保留 import（未来断言可能用）
 }
+
+func TestToWSBase(t *testing.T) {
+	cases := map[string]string{
+		"127.0.0.1:18080":          "ws://127.0.0.1:18080",
+		"http://127.0.0.1:18080/":  "ws://127.0.0.1:18080",
+		"https://example.com:8443": "wss://example.com:8443",
+		"ws://localhost:9000/":     "ws://localhost:9000",
+	}
+	for in, want := range cases {
+		if got := toWSBase(in); got != want {
+			t.Errorf("toWSBase(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
