@@ -465,3 +465,40 @@ func TestParseLsofListeningPortsAndDescendants(t *testing.T) {
 		t.Fatalf("parseLsofListeningPorts 结果异常: %v", ports)
 	}
 }
+
+func TestAddTerminalInDir(t *testing.T) {
+	baseDir := t.TempDir()
+	subDir := filepath.Join(baseDir, "sub-repo")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	subDir, _ = filepath.EvalSymlinks(subDir)
+
+	orch, err := New(baseDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sm := NewSessionManager(orch, []Agent{{
+		Name: "shell", Bin: "/bin/sh",
+	}})
+	t.Cleanup(sm.CloseAll)
+
+	s, err := sm.Create(CreateSessionRequest{Name: "ws", Agent: "shell", Kind: SessionKindLocal})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	tm, err := sm.AddTerminalInDir(s.ID, "shell", "sub", subDir, []string{"/bin/sh"})
+	if err != nil {
+		t.Fatalf("AddTerminalInDir: %v", err)
+	}
+	_, _ = tm.PTY.Write([]byte("pwd && printf '\\033]7;file://localhost'\"$PWD\"'\\007'\n"))
+	waitFor(t, 3*time.Second, "新终端 Cwd 落在指定子目录", func() bool {
+		for _, ti := range s.Info().Terminals {
+			if ti.ID == tm.ID && ti.Cwd == subDir {
+				return true
+			}
+		}
+		return false
+	})
+}

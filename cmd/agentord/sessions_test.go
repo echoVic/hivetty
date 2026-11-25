@@ -408,4 +408,50 @@ func TestSessionPatchNotifyAndReadRoutes(t *testing.T) {
 	if sj.UnreadCount != 0 {
 		t.Fatalf("read 后 unread_count 应为 0，实际 %d", sj.UnreadCount)
 	}
+
+	// POST /terminals 支持携带 dir 参数
+	subDir := filepath.Join(t.TempDir(), "nested-ws")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	subDir, _ = filepath.EvalSymlinks(subDir)
+	addReq, _ := json.Marshal(map[string]string{"role": "shell", "title": "sub", "dir": subDir})
+	tResp, err := http.Post(ts.URL+"/api/v1/sessions/"+s.ID+"/terminals", "application/json", bytes.NewReader(addReq))
+	if err != nil || tResp.StatusCode != http.StatusOK {
+		t.Fatalf("AddTerminalInDir HTTP 失败: err=%v resp=%v", err, tResp)
+	}
+	var added server.TerminalJSON
+	_ = json.NewDecoder(tResp.Body).Decode(&added)
+	tResp.Body.Close()
+	if added.ID == "" {
+		t.Fatalf("期望返回新建终端 ID，实际 %+v", added)
+	}
+	tm, err := s.Terminal(added.ID)
+	if err != nil {
+		t.Fatalf("获取终端失败: %v", err)
+	}
+	_, _ = tm.PTY.Write([]byte("printf '\\033]7;file://localhost'\"$PWD\"'\\007'\n"))
+	deadline := time.Now().Add(3 * time.Second)
+	gotSub := false
+	for time.Now().Before(deadline) {
+		gResp, gErr := http.Get(ts.URL + "/api/v1/sessions/" + s.ID + "/terminals")
+		if gErr == nil {
+			var list []server.TerminalJSON
+			_ = json.NewDecoder(gResp.Body).Decode(&list)
+			gResp.Body.Close()
+			for _, it := range list {
+				if it.ID == added.ID && it.Cwd == subDir {
+					gotSub = true
+					break
+				}
+			}
+		}
+		if gotSub {
+			break
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	if !gotSub {
+		t.Fatalf("期望新终端 cwd 落在 %q，实际超时未观测到", subDir)
+	}
 }

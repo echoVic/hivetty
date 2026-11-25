@@ -181,6 +181,17 @@ type app struct {
 	renameName string
 	renameErr  string
 
+	// 布局持久化
+	layoutPath     string
+	lastLayoutJSON string
+
+	// 快速切换 / 命令面板（⌘P / ⇧⌘P）与通知历史
+	paletteOpen   bool
+	paletteQuery  string
+	paletteIdx    int
+	notifyOpen    bool
+	notifyHistory []notifyRecord
+
 	// 内联二次确认（c.Now/c.After 驱动）
 	confirmMerge bool
 	confirmUntil time.Time
@@ -321,6 +332,7 @@ func (a *app) selectSession(sid string) {
 			}()
 		}
 	}
+	a.saveLayoutIfChanged()
 }
 
 func (a *app) upsertSession(s client.Session) {
@@ -337,6 +349,7 @@ func (a *app) removeSessionLocal(sid string) {
 	a.closeSessionTermEntries(sid)
 	delete(a.sessionUIs, sid)
 	delete(a.comments, sid)
+	delete(a.diffCwd, sid)
 	a.invalidateDiff(sid)
 	out := a.sessions[:0]
 	for _, s := range a.sessions {
@@ -351,6 +364,7 @@ func (a *app) removeSessionLocal(sid string) {
 			a.selID = a.sessions[0].ID
 		}
 	}
+	a.saveLayoutIfChanged()
 }
 
 // ── 连接 / 自举 / 轮询 ──
@@ -418,10 +432,10 @@ func (a *app) connect() {
 			}
 			a.agents = ags
 			a.sessions = ss
+			a.reconcileLoadedLayout(ss)
+			a.syncSessionNotifications(ss)
 			a.recordStates(ss, false)
-			if a.selID == "" && len(ss) > 0 {
-				a.selID = ss[0].ID
-			}
+			a.saveLayoutIfChanged()
 		})
 		a.startPolling(ctx)
 	}()
@@ -460,7 +474,9 @@ func (a *app) startPolling(ctx context.Context) {
 						a.selID = ss[0].ID
 						changed = true
 					}
+					a.syncSessionNotifications(ss)
 					a.recordStates(ss, true)
+					a.saveLayoutIfChanged()
 					if changed {
 						a.win.Invalidate()
 					}
@@ -526,6 +542,8 @@ func (a *app) recordStates(ss []client.Session, notifyBlocked bool) {
 					detail = s.StateReason.Detail
 				}
 				a.notify(s.Name + " 需要确认：" + detail)
+				a.recordNotification(s.ID, "", s.Name, detail, now)
+				a.sendDesktopNotification(s.ID, s.Name, detail)
 				if s.ID != a.selID {
 					a.markLocalUnread(s.ID, s.Name, detail)
 					if !a.skipDial && a.cli != nil {
@@ -543,14 +561,14 @@ func (a *app) recordStates(ss []client.Session, notifyBlocked bool) {
 	}
 }
 
-// quickNewWorkspace 零弹窗在当前工作区目录直接秒开一个新的本地 Shell 工作区（⌘N）。
+// quickNewWorkspace 零弹窗在当前聚焦窗格目录直接秒开一个新的本地 Shell 工作区（⌘N）。
 func (a *app) quickNewWorkspace() {
 	if !a.connOK || a.cli == nil || a.skipDial {
 		return
 	}
 	dir := a.repoDir
 	if cur := a.selSession(); cur != nil {
-		if d := liveSessionDir(cur); d != "" {
+		if d := a.paneLiveDir(cur, ""); d != "" {
 			dir = d
 		}
 	}
@@ -770,6 +788,24 @@ func (a *app) act(okMsg, failLabel string, fn func() error) {
 }
 
 func (a *app) archiveSession(sid string) {
+	a.archiveSessionWithFeedback(sid, true)
+}
+
+func (a *app) archiveSessionQuiet(sid string) {
+	a.archiveSessionWithFeedback(sid, false)
+}
+
+func (a *app) archiveSessionWithFeedback(sid string, showToast bool) {
+	if sid == "" {
+		return
+	}
+	if a.skipDial || a.cli == nil {
+		a.removeSessionLocal(sid)
+		if showToast {
+			a.notify("已归档会话")
+		}
+		return
+	}
 	go func() {
 		err := a.cli.ArchiveSession(sid)
 		a.update(func() {
@@ -779,11 +815,15 @@ func (a *app) archiveSession(sid string) {
 					a.notifyErr("无法归档：worktree 有未提交改动", err)
 					return
 				}
-				a.notifyErr("归档失败", err)
+				if showToast {
+					a.notifyErr("归档失败", err)
+				}
 				return
 			}
 			a.removeSessionLocal(sid)
-			a.notify("已归档会话")
+			if showToast {
+				a.notify("已归档会话")
+			}
 		})
 	}()
 }
@@ -838,7 +878,7 @@ var (
 	iconClose      = svgIcon(`<path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/>`)
 )
 
-func iconButton(c *ui.Context, key string, svg *ui.SVG, iconSize, w, h float32, label, tip string, fg, bg ui.Color, disabled bool, onClick func()) {
+func iconButton(c *ui.Context, key string, svg *ui.SVG, iconSize, w, h float32, label, tip string, fg, bg ui.Color, disabled bool, onClick func()) ui.Element {
 	btn := ui.ButtonBase(c.Key(key)).Size(w, h).Radius(6).Center().TextColor(fg).Label(label).Tooltip(tip)
 	if disabled {
 		btn.Disabled(true)
@@ -852,6 +892,7 @@ func iconButton(c *ui.Context, key string, svg *ui.SVG, iconSize, w, h float32, 
 	if btn.Clicked() {
 		onClick()
 	}
+	return btn
 }
 
 // ── 主视图 ──
@@ -895,17 +936,40 @@ func (a *app) view(c *ui.Context) {
 
 	ui.Modal(c, &a.createOpen, func() { a.newSessionModal(c, t) })
 	ui.Modal(c, &a.renameOpen, func() { a.renameModal(c, t) })
+	ui.Modal(c, &a.paletteOpen, func() { a.commandPaletteModal(c, t) })
 }
 
 func (a *app) registerShortcuts(c *ui.Context) {
 	c.OnWindowShortcut(ui.Cmd, ui.KeyB, func() {
 		a.sidebarOpen = !a.sidebarOpen
+		a.saveLayoutIfChanged()
+	})
+	c.OnWindowShortcut(ui.Cmd, ui.KeyP, func() {
+		a.openCommandPalette()
+	})
+	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyP, func() {
+		a.openCommandPalette()
 	})
 	c.OnWindowShortcut(ui.Cmd, ui.KeyD, func() {
 		a.splitFocusedPane(splitHorizontal)
 	})
 	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyD, func() {
 		a.splitFocusedPane(splitVertical)
+	})
+	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyEnter, func() {
+		a.togglePaneZoom()
+	})
+	c.OnWindowShortcut(ui.Alt|ui.Cmd, ui.KeyLeft, func() {
+		a.focusPaneDirection(-1, 0)
+	})
+	c.OnWindowShortcut(ui.Alt|ui.Cmd, ui.KeyRight, func() {
+		a.focusPaneDirection(1, 0)
+	})
+	c.OnWindowShortcut(ui.Alt|ui.Cmd, ui.KeyUp, func() {
+		a.focusPaneDirection(0, -1)
+	})
+	c.OnWindowShortcut(ui.Alt|ui.Cmd, ui.KeyDown, func() {
+		a.focusPaneDirection(0, 1)
 	})
 	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyG, func() {
 		a.diffOpen = !a.diffOpen
@@ -984,27 +1048,35 @@ func (a *app) titleBarQuickControls(c *ui.Context, t *ui.Theme) {
 		sbFg = ui.Hex(tkText)
 	}
 	iconButton(c, "tb-sidebar", iconSidebar, 14, 26, 26, "切换工作区栏", "展开/收起工作区栏 ⌘B",
-		sbFg, sbBg, false, func() { a.sidebarOpen = !a.sidebarOpen })
+		sbFg, sbBg, false, func() {
+			a.sidebarOpen = !a.sidebarOpen
+			a.saveLayoutIfChanged()
+		})
 
 	iconButton(c, "tb-new", iconPlus, 14, 26, 26, "新建工作区", "秒开新终端工作区 ⌘N",
 		t.TextMuted, ui.Transparent, !a.connOK, a.quickNewWorkspace)
 
 	unread := a.totalUnread()
+	var bellEl ui.Element
 	if unread == 0 {
-		iconButton(c, "tb-unread", iconBell, 14, 26, 26, "跳到最新未读", "跳到最新未读工作区 ⇧⌘U",
-			t.TextMuted, ui.Transparent, false, a.jumpToLatestUnread)
-		return
+		bellEl = iconButton(c, "tb-unread", iconBell, 14, 26, 26, "通知历史", "查看通知历史（⇧⌘U 跳到未读）",
+			t.TextMuted, ui.Transparent, false, func() { a.notifyOpen = !a.notifyOpen })
+	} else {
+		bellBtn := ui.ButtonBase(c.Key("tb-unread")).Height(26).Padding(0, 8, 0, 7).Gap(4).Radius(6).Center().
+			Background(ui.Hex(tkNotifyBg)).TextColor(ui.Hex(tkNotify)).
+			Label(fmt.Sprintf("🔔 %d", unread)).Tooltip("查看通知历史（⇧⌘U 跳到未读）")
+		bellBtn.Children(func() {
+			ui.Icon(c, iconBell).Size(13, 13)
+			ui.Textf(c, "%d", unread).FontSize(11).Bold()
+		})
+		if bellBtn.Clicked() {
+			a.notifyOpen = !a.notifyOpen
+		}
+		bellEl = bellBtn
 	}
-	bellBtn := ui.ButtonBase(c.Key("tb-unread")).Height(26).Padding(0, 8, 0, 7).Gap(4).Radius(6).Center().
-		Background(ui.Hex(tkNotifyBg)).TextColor(ui.Hex(tkNotify)).
-		Label(fmt.Sprintf("🔔 %d", unread)).Tooltip("跳到最新未读工作区 ⇧⌘U")
-	bellBtn.Children(func() {
-		ui.Icon(c, iconBell).Size(13, 13)
-		ui.Textf(c, "%d", unread).FontSize(11).Bold()
+	ui.Popover(c, bellEl, &a.notifyOpen, func() {
+		a.notifyPopoverContent(c, t)
 	})
-	if bellBtn.Clicked() {
-		a.jumpToLatestUnread()
-	}
 }
 
 func (a *app) rightColumn(c *ui.Context, t *ui.Theme) {
@@ -1229,7 +1301,7 @@ func (a *app) sessionRow(row ui.ListRow, t *ui.Theme, s *client.Session) {
 
 	card.Children(func() {
 		ui.Column(c).Gap(2).Grow(1).Children(func() {
-			// 第 1 行：粗体工作区标题 + 右侧未读/多标签/评审角标
+			// 第 1 行：粗体工作区标题 + 右侧未读/多标签/评审角标 + 悬浮关闭按钮
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				title := s.Name
 				if title == "" {
@@ -1245,6 +1317,14 @@ func (a *app) sessionRow(row ui.ListRow, t *ui.Theme, s *client.Session) {
 				}
 				if symRV, colRV := reviewMini(s.ReviewState); symRV != "" {
 					ui.Text(c, symRV).FontSize(11).TextColor(colRV)
+				}
+				if row.Hovered() {
+					archTip := "关闭工作区"
+					if s.Kind == "worktree" {
+						archTip = "归档并清理 Worktree"
+					}
+					iconButton(c, "sb-close-"+s.ID, iconClose, 10, 18, 18, "关闭工作区 "+s.Name, archTip,
+						subCol, ui.Transparent, false, func() { a.archiveSession(s.ID) })
 				}
 			})
 
@@ -1397,6 +1477,7 @@ func main() {
 		listenAddr:    addr,
 		repoDir:       repoDir,
 		homeDir:       homeDir,
+		layoutPath:    defaultLayoutPath(addr),
 		autostart:     !*noAutostart,
 		sidebarOpen:   true,
 		leftSize:      240,
@@ -1413,11 +1494,27 @@ func main() {
 		prevStates:    map[string]string{},
 		blockedNotify: map[string]time.Time{},
 	}
+	a.loadLayoutState()
 
 	mygo.App.WhenReady(func() {
+		mygo.App.OnNotificationClick(func(id string) {
+			sid := strings.TrimPrefix(id, "agentor:")
+			a.update(func() {
+				if sid != "" && a.findSession(sid) != nil {
+					a.selectSession(sid)
+				}
+				if a.win != nil {
+					a.win.Focus()
+				}
+			})
+		})
+
 		mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
 			{Role: mygo.RoleAppMenu},
 			{Label: "工作区与终端", Submenu: []*mygo.MenuItem{
+				{Label: "快速切换 / 命令面板…", Accelerator: "CmdOrCtrl+P", Click: func(*mygo.MenuItem, *mygo.Window) {
+					a.update(a.openCommandPalette)
+				}},
 				{Label: "新建终端工作区", Accelerator: "CmdOrCtrl+N", Click: func(*mygo.MenuItem, *mygo.Window) {
 					a.update(a.quickNewWorkspace)
 				}},
@@ -1451,11 +1548,26 @@ func main() {
 				{Label: "上下分屏", Accelerator: "CmdOrCtrl+Shift+D", Click: func(*mygo.MenuItem, *mygo.Window) {
 					a.update(func() { a.splitFocusedPane(splitVertical) })
 				}},
+				{Label: "放大/还原当前窗格", Accelerator: "CmdOrCtrl+Shift+Enter", Click: func(*mygo.MenuItem, *mygo.Window) {
+					a.update(a.togglePaneZoom)
+				}},
 				{Label: "上一个分屏窗格", Accelerator: "CmdOrCtrl+[", Click: func(*mygo.MenuItem, *mygo.Window) {
 					a.update(func() { a.focusPaneDelta(-1) })
 				}},
 				{Label: "下一个分屏窗格", Accelerator: "CmdOrCtrl+]", Click: func(*mygo.MenuItem, *mygo.Window) {
 					a.update(func() { a.focusPaneDelta(1) })
+				}},
+				{Label: "聚焦左侧窗格", Accelerator: "Alt+CmdOrCtrl+Left", Click: func(*mygo.MenuItem, *mygo.Window) {
+					a.update(func() { a.focusPaneDirection(-1, 0) })
+				}},
+				{Label: "聚焦右侧窗格", Accelerator: "Alt+CmdOrCtrl+Right", Click: func(*mygo.MenuItem, *mygo.Window) {
+					a.update(func() { a.focusPaneDirection(1, 0) })
+				}},
+				{Label: "聚焦上方窗格", Accelerator: "Alt+CmdOrCtrl+Up", Click: func(*mygo.MenuItem, *mygo.Window) {
+					a.update(func() { a.focusPaneDirection(0, -1) })
+				}},
+				{Label: "聚焦下方窗格", Accelerator: "Alt+CmdOrCtrl+Down", Click: func(*mygo.MenuItem, *mygo.Window) {
+					a.update(func() { a.focusPaneDirection(0, 1) })
 				}},
 				mygo.Separator(),
 				{Label: "关闭当前终端 / 窗格", Accelerator: "CmdOrCtrl+W", Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -1474,7 +1586,10 @@ func main() {
 			{Role: mygo.RoleEditMenu},
 			{Label: "视图", Submenu: []*mygo.MenuItem{
 				{Label: "切换工作区栏", Accelerator: "CmdOrCtrl+B", Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.update(func() { a.sidebarOpen = !a.sidebarOpen })
+					a.update(func() {
+						a.sidebarOpen = !a.sidebarOpen
+						a.saveLayoutIfChanged()
+					})
 				}},
 				{Label: "切换 Diff 评审抽屉", Accelerator: "CmdOrCtrl+Shift+G", Click: func(*mygo.MenuItem, *mygo.Window) {
 					a.update(func() { a.diffOpen = !a.diffOpen })
@@ -1501,6 +1616,7 @@ func main() {
 		a.connect()
 
 		win.OnClosed(func() {
+			a.saveLayoutIfChanged()
 			if a.cancel != nil {
 				a.cancel()
 			}

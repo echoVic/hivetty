@@ -220,9 +220,17 @@ func (c *Client) RestartSession(sid string) (Session, error) {
 
 // AddTerminal 在会话内新开一个终端。
 func (c *Client) AddTerminal(sid, role, title string) (SessionTerminal, error) {
+	return c.AddTerminalInDir(sid, role, title, "")
+}
+
+// AddTerminalInDir 在会话内指定目录（空则继承会话实时目录）新开一个终端。
+func (c *Client) AddTerminalInDir(sid, role, title, dir string) (SessionTerminal, error) {
 	var t SessionTerminal
-	err := c.doJSON(http.MethodPost, "/api/v1/sessions/"+sid+"/terminals",
-		map[string]string{"role": role, "title": title}, &t)
+	payload := map[string]string{"role": role, "title": title}
+	if d := strings.TrimSpace(dir); d != "" {
+		payload["dir"] = d
+	}
+	err := c.doJSON(http.MethodPost, "/api/v1/sessions/"+sid+"/terminals", payload, &t)
 	return t, err
 }
 

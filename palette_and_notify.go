@@ -1,0 +1,440 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+
+	"agentor/client"
+)
+
+type paletteItem struct {
+	id       string
+	kind     string // "workspace" | "command"
+	title    string
+	subtitle string
+	shortcut string
+	run      func()
+}
+
+type notifyRecord struct {
+	ID        string
+	SID       string
+	TID       string
+	Workspace string
+	Title     string
+	Body      string
+	At        time.Time
+	Read      bool
+}
+
+func (a *app) openCommandPalette() {
+	a.notifyOpen = false
+	a.paletteQuery = ""
+	a.paletteIdx = 0
+	a.paletteOpen = true
+}
+
+func (a *app) paletteItems(query string) []paletteItem {
+	q := strings.ToLower(strings.TrimSpace(query))
+	var out []paletteItem
+
+	for i := range a.sessions {
+		s := &a.sessions[i]
+		title := strings.TrimSpace(s.Name)
+		if title == "" {
+			title = s.Branch
+		}
+		if title == "" {
+			title = s.ID
+		}
+		dir := liveSessionDir(s)
+		subParts := make([]string, 0, 3)
+		if dir != "" {
+			subParts = append(subParts, a.shortHomePath(dir))
+		}
+		if s.Branch != "" {
+			subParts = append(subParts, s.Branch)
+		}
+		if s.StatusText != "" {
+			subParts = append(subParts, s.StatusText)
+		}
+		sub := strings.Join(subParts, " · ")
+
+		haystack := strings.ToLower(strings.Join([]string{
+			s.Name, s.Branch, s.Cwd, s.Dir, s.Agent, s.StatusText,
+		}, " "))
+		if q != "" && !strings.Contains(haystack, q) {
+			continue
+		}
+
+		shortcut := ""
+		if i < 9 {
+			shortcut = fmt.Sprintf("⌘%d", i+1)
+		}
+		sid := s.ID
+		out = append(out, paletteItem{
+			id:       "ws-" + sid,
+			kind:     "workspace",
+			title:    title,
+			subtitle: sub,
+			shortcut: shortcut,
+			run:      func() { a.selectSession(sid) },
+		})
+	}
+
+	cmds := []paletteItem{
+		{
+			id: "cmd-new-ws", kind: "command",
+			title: "新建本地终端工作区", subtitle: "在当前目录秒开 Shell 工作区", shortcut: "⌘N",
+			run: a.quickNewWorkspace,
+		},
+		{
+			id: "cmd-new-wt", kind: "command",
+			title: "新建 Worktree / Agent 会话…", subtitle: "创建独立分支与 Worktree 会话", shortcut: "⇧⌘N",
+			run: a.openCreate,
+		},
+		{
+			id: "cmd-split-h", kind: "command",
+			title: "左右分屏", subtitle: "在当前窗格右侧拆分新终端", shortcut: "⌘D",
+			run: func() { a.splitFocusedPane(splitHorizontal) },
+		},
+		{
+			id: "cmd-split-v", kind: "command",
+			title: "上下分屏", subtitle: "在当前窗格下方拆分新终端", shortcut: "⇧⌘D",
+			run: func() { a.splitFocusedPane(splitVertical) },
+		},
+		{
+			id: "cmd-zoom", kind: "command",
+			title: "放大/还原当前窗格", subtitle: "切换单窗格全屏缩放", shortcut: "⇧⌘↩",
+			run: a.togglePaneZoom,
+		},
+		{
+			id: "cmd-diff", kind: "command",
+			title: "展开/收起 Diff 评审抽屉", subtitle: "查看当前目录或 Worktree 改动", shortcut: "⇧⌘G",
+			run: func() { a.diffOpen = !a.diffOpen },
+		},
+		{
+			id: "cmd-rename", kind: "command",
+			title: "重命名当前工作区…", subtitle: "固定工作区显示名称", shortcut: "⇧⌘R",
+			run: a.openRenameCurrent,
+		},
+		{
+			id: "cmd-unread", kind: "command",
+			title: "跳到最新未读工作区", subtitle: "定位最近收到通知的工作区", shortcut: "⇧⌘U",
+			run: a.jumpToLatestUnread,
+		},
+		{
+			id: "cmd-sidebar", kind: "command",
+			title: "切换工作区栏", subtitle: "展开或收起左侧工作区列表", shortcut: "⌘B",
+			run: func() {
+				a.sidebarOpen = !a.sidebarOpen
+				a.saveLayoutIfChanged()
+			},
+		},
+	}
+
+	for _, cmd := range cmds {
+		haystack := strings.ToLower(cmd.title + " " + cmd.subtitle + " " + cmd.shortcut)
+		if q == "" || strings.Contains(haystack, q) {
+			out = append(out, cmd)
+		}
+	}
+
+	if len(out) > 10 {
+		out = out[:10]
+	}
+	return out
+}
+
+func (a *app) commandPaletteModal(c *ui.Context, t *ui.Theme) {
+	items := a.paletteItems(a.paletteQuery)
+	if a.paletteIdx < 0 {
+		a.paletteIdx = 0
+	}
+	if len(items) == 0 {
+		a.paletteIdx = 0
+	} else if a.paletteIdx >= len(items) {
+		a.paletteIdx = len(items) - 1
+	}
+
+	c.OnWindowShortcut(0, ui.KeyDown, func() {
+		if len(items) > 0 {
+			a.paletteIdx = (a.paletteIdx + 1) % len(items)
+		}
+	})
+	c.OnWindowShortcut(0, ui.KeyUp, func() {
+		if len(items) > 0 {
+			a.paletteIdx = (a.paletteIdx - 1 + len(items)) % len(items)
+		}
+	})
+
+	ui.Column(c).Width(520).Background(ui.Hex(tkSurface)).Radius(10).Padding(16).Gap(10).Children(func() {
+		in := ui.TextInput(c.Key("pal-query"), &a.paletteQuery).
+			Placeholder("搜索工作区、目录、分支或命令…").AutoFocus().FillWidth()
+		if in.Changed() {
+			a.paletteIdx = 0
+		}
+		if in.Submitted() && len(items) > 0 {
+			item := items[a.paletteIdx]
+			a.paletteOpen = false
+			if item.run != nil {
+				item.run()
+			}
+			return
+		}
+
+		if len(items) == 0 {
+			ui.Row(c).FillWidth().Padding(14, 8, 14, 8).Center().Children(func() {
+				ui.Text(c, "无匹配的工作区或命令").FontSize(12).TextColor(t.TextMuted)
+			})
+			return
+		}
+
+		ui.Scroll(c.Key("pal-list")).MaxHeight(320).FillWidth().Children(func() {
+			ui.Column(c).FillWidth().Gap(4).Children(func() {
+				for i, it := range items {
+					idx := i
+					item := it
+					selected := idx == a.paletteIdx
+					rowBg := ui.Transparent
+					if selected {
+						rowBg = ui.Hex(tkSelBlue)
+					} else {
+						rowBg = ui.Hex(tkBg).Alpha(0.35)
+					}
+					row := ui.Row(c.Key("pal-row-"+item.id)).FillWidth().Radius(7).Padding(8, 10, 8, 10).
+						Gap(8).AlignItems(ui.Center).Background(rowBg)
+					row.Children(func() {
+						badge := "WS"
+						badgeCol := ui.Hex(tkAccent)
+						if item.kind == "command" {
+							badge = "CMD"
+							badgeCol = t.TextMuted
+						}
+						if selected {
+							badgeCol = ui.Hex(tkSelSub)
+						}
+						ui.Text(c, badge).FontSize(10).Font("monospace").TextColor(badgeCol)
+
+						ui.Column(c).Grow(1).Gap(2).Children(func() {
+							titleCol := ui.Hex(tkText)
+							subCol := t.TextMuted
+							if selected {
+								titleCol = ui.Hex("#FFFFFF")
+								subCol = ui.Hex(tkSelSub)
+							}
+							ui.Text(c, item.title).FontSize(13).Bold().TextColor(titleCol).SingleLine()
+							if item.subtitle != "" {
+								ui.Text(c, item.subtitle).FontSize(11).TextColor(subCol).SingleLine()
+							}
+						})
+
+						if item.shortcut != "" {
+							scCol := t.TextMuted
+							if selected {
+								scCol = ui.Hex(tkSelSub)
+							}
+							ui.Text(c, item.shortcut).FontSize(11).Font("monospace").TextColor(scCol)
+						}
+					})
+					if row.Clicked() {
+						a.paletteOpen = false
+						if item.run != nil {
+							item.run()
+						}
+					}
+				}
+			})
+		})
+	})
+}
+
+const maxNotifyHistory = 30
+
+func (a *app) recordNotification(sid, tid, title, body string, at time.Time) {
+	a.recordNotificationWithRead(sid, tid, title, body, at, false)
+}
+
+func (a *app) recordNotificationWithRead(sid, tid, title, body string, at time.Time, read bool) {
+	title = strings.TrimSpace(title)
+	body = strings.TrimSpace(body)
+	if title == "" && body == "" {
+		return
+	}
+	if at.IsZero() {
+		at = time.Now()
+	}
+	wsName := sid
+	if s := a.findSession(sid); s != nil && strings.TrimSpace(s.Name) != "" {
+		wsName = s.Name
+	}
+	dedupKey := fmt.Sprintf("%s|%s|%s|%d", sid, title, body, at.Unix())
+	for i := range a.notifyHistory {
+		if a.notifyHistory[i].ID == dedupKey {
+			if !read {
+				a.notifyHistory[i].Read = false
+			}
+			if tid != "" && a.notifyHistory[i].TID == "" {
+				a.notifyHistory[i].TID = tid
+			}
+			return
+		}
+	}
+	rec := notifyRecord{
+		ID:        dedupKey,
+		SID:       sid,
+		TID:       tid,
+		Workspace: wsName,
+		Title:     title,
+		Body:      body,
+		At:        at,
+		Read:      read,
+	}
+	a.notifyHistory = append([]notifyRecord{rec}, a.notifyHistory...)
+	if len(a.notifyHistory) > maxNotifyHistory {
+		a.notifyHistory = a.notifyHistory[:maxNotifyHistory]
+	}
+}
+
+func (a *app) syncSessionNotifications(ss []client.Session) {
+	for i := range ss {
+		s := &ss[i]
+		if s.LastNotify == nil {
+			continue
+		}
+		a.recordNotificationWithRead(
+			s.ID,
+			"",
+			s.LastNotify.Title,
+			s.LastNotify.Body,
+			s.LastNotify.At,
+			s.UnreadCount == 0,
+		)
+	}
+}
+
+func (a *app) markAllNotificationsRead() {
+	for i := range a.notifyHistory {
+		a.notifyHistory[i].Read = true
+	}
+	var sids []string
+	for i := range a.sessions {
+		if a.sessions[i].UnreadCount > 0 {
+			a.sessions[i].UnreadCount = 0
+			sids = append(sids, a.sessions[i].ID)
+		}
+	}
+	if !a.skipDial && a.cli != nil {
+		for _, sid := range sids {
+			id := sid
+			go func() {
+				if updated, err := a.cli.MarkSessionRead(id); err == nil {
+					a.update(func() { a.upsertSession(updated) })
+				}
+			}()
+		}
+	}
+}
+
+func (a *app) notifyPopoverContent(c *ui.Context, t *ui.Theme) {
+	ui.Column(c).Width(320).Padding(10).Gap(8).Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "通知").FontSize(13).Bold()
+			ui.Spacer(c)
+			ui.Button(c.Key("np-read-all"), "全部已读").Height(22).Radius(5).FontSize(11).
+				Background(ui.Transparent).TextColor(t.TextMuted).
+				Disabled(len(a.notifyHistory) == 0).
+				OnClick(a.markAllNotificationsRead)
+		})
+
+		if len(a.notifyHistory) == 0 {
+			ui.Column(c).FillWidth().Padding(18, 8, 18, 8).Center().Children(func() {
+				ui.Text(c, "暂无通知").FontSize(12).TextColor(t.TextMuted)
+			})
+			return
+		}
+
+		ui.Scroll(c.Key("np-scroll")).MaxHeight(300).FillWidth().Children(func() {
+			ui.Column(c).FillWidth().Gap(4).Children(func() {
+				for i := range a.notifyHistory {
+					rec := a.notifyHistory[i]
+					rowBg := ui.Hex(tkBg).Alpha(0.35)
+					if !rec.Read {
+						rowBg = ui.Hex(tkNotifyBg)
+					}
+					row := ui.Row(c.Key("np-item-"+rec.ID)).FillWidth().Radius(7).Padding(8, 10, 8, 10).
+						Gap(8).AlignItems(ui.Start).Background(rowBg)
+					row.Children(func() {
+						dotCol := t.TextMuted
+						if !rec.Read {
+							dotCol = ui.Hex(tkNotify)
+						}
+						ui.Text(c, "●").FontSize(8).TextColor(dotCol).Padding(3, 0, 0, 0)
+						ui.Column(c).Grow(1).Gap(2).Children(func() {
+							ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+								ui.Text(c, rec.Workspace).FontSize(12).Bold().TextColor(ui.Hex(tkText)).SingleLine().Grow(1)
+								ui.Text(c, rec.At.Format("15:04")).FontSize(10).Font("monospace").TextColor(t.TextMuted)
+							})
+							msg := rec.Body
+							if rec.Title != "" && rec.Body != "" && rec.Title != rec.Workspace {
+								msg = rec.Title + ": " + rec.Body
+							} else if msg == "" {
+								msg = rec.Title
+							}
+							ui.Text(c, msg).FontSize(11).TextColor(t.TextMuted).SingleLine()
+						})
+					})
+					if row.Clicked() {
+						recID := rec.ID
+						sid := rec.SID
+						tid := rec.TID
+						for j := range a.notifyHistory {
+							if a.notifyHistory[j].ID == recID {
+								a.notifyHistory[j].Read = true
+							}
+						}
+						a.selectSession(sid)
+						if tid != "" {
+							if s := a.findSession(sid); s != nil {
+								su := a.sessionViewState(s)
+								if leaf := su.findLeafByTID(tid); leaf != nil {
+									leaf.activeTID = tid
+									su.focusedPaneID = leaf.id
+									su.zoomedPaneID = ""
+									a.saveLayoutIfChanged()
+								}
+							}
+						}
+						a.notifyOpen = false
+					}
+				}
+			})
+		})
+	})
+}
+
+func (a *app) sendDesktopNotification(sid, title, body string) {
+	if a.skipDial || a.win == nil || !mygo.NotificationsSupported() || a.win.IsFocused() {
+		return
+	}
+	title = strings.TrimSpace(title)
+	body = strings.TrimSpace(body)
+	if title == "" {
+		title = "agentor"
+		if s := a.findSession(sid); s != nil && strings.TrimSpace(s.Name) != "" {
+			title = s.Name
+		}
+	}
+	go func() {
+		_ = mygo.NewNotification(mygo.NotificationOptions{
+			ID:    "agentor:" + sid,
+			Group: "agentor:" + sid,
+			Title: title,
+			Body:  body,
+		}).Show()
+	}()
+}

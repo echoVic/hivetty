@@ -279,6 +279,7 @@ func AddSessionRoutes(mux *http.ServeMux, sm *engine.SessionManager) {
 		var body struct {
 			Role  string `json:"role"`
 			Title string `json:"title"`
+			Dir   string `json:"dir"`
 		}
 		if r.ContentLength != 0 {
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -286,7 +287,7 @@ func AddSessionRoutes(mux *http.ServeMux, sm *engine.SessionManager) {
 				return
 			}
 		}
-		t, err := sm.AddTerminal(s.ID, body.Role, body.Title, nil)
+		t, err := sm.AddTerminalInDir(s.ID, body.Role, body.Title, body.Dir, nil)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return

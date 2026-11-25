@@ -719,6 +719,11 @@ func (s *Session) refreshPorts(pids []int) {
 
 // AddTerminal 在会话目录里新开一个 PTY 终端。cmd 为空时 shell 角色用默认 shell，agent 角色用会话 agent 的命令。
 func (m *SessionManager) AddTerminal(sid, role, title string, cmd []string) (*SessionTerminal, error) {
+	return m.AddTerminalInDir(sid, role, title, "", cmd)
+}
+
+// AddTerminalInDir 在指定目录（空则回退会话当前生效目录）里新开一个 PTY 终端。
+func (m *SessionManager) AddTerminalInDir(sid, role, title, dir string, cmd []string) (*SessionTerminal, error) {
 	s, err := m.Get(sid)
 	if err != nil {
 		return nil, err
@@ -728,6 +733,16 @@ func (m *SessionManager) AddTerminal(sid, role, title string, cmd []string) (*Se
 	}
 	if role != "shell" && role != "agent" {
 		return nil, fmt.Errorf("未知终端角色 %q（可选 shell / agent）", role)
+	}
+	spawnDir := strings.TrimSpace(dir)
+	if spawnDir != "" {
+		spawnDir = filepath.Clean(spawnDir)
+		st, err := os.Stat(spawnDir)
+		if err != nil || !st.IsDir() {
+			return nil, fmt.Errorf("工作目录 %s 不存在或不是目录", spawnDir)
+		}
+	} else {
+		spawnDir = s.EffectiveDir()
 	}
 	var env []string
 	if len(cmd) == 0 {
@@ -742,7 +757,7 @@ func (m *SessionManager) AddTerminal(sid, role, title string, cmd []string) (*Se
 	if title == "" {
 		title = role
 	}
-	ps, err := pty.Spawn(s.EffectiveDir(), env, defaultCols, defaultRows, cmd)
+	ps, err := pty.Spawn(spawnDir, env, defaultCols, defaultRows, cmd)
 	if err != nil {
 		return nil, fmt.Errorf("启动终端: %w", err)
 	}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -588,5 +589,208 @@ func TestCmuxQuickNewAndRenameModal(t *testing.T) {
 	}
 	if a.sessions[0].Name != "我的核心工作区" || !tt.HasText("我的核心工作区") {
 		t.Errorf("工作区名称未更新，实际 name=%q texts=%q", a.sessions[0].Name, tt.Texts())
+	}
+}
+
+func TestLayoutPersistenceRoundTrip(t *testing.T) {
+	layoutFile := filepath.Join(t.TempDir(), "layout.json")
+	a := newTestWorkbench()
+	a.layoutPath = layoutFile
+	attachFakeTerm(t, a, "s-1", "agent", "main\n")
+	attachFakeTerm(t, a, "s-1", "t-2", "aux\n")
+
+	tt := ui.NewTester(a.view, 1200, 760)
+	// 建立 3 窗格嵌套分屏树，设置自定义比例、缩放、侧栏状态与字号
+	tt.Key(ui.Cmd, ui.KeyD)
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyD)
+	su := a.sessionViewState(&a.sessions[0])
+	ls := su.leaves()
+	if len(ls) != 3 {
+		t.Fatalf("期望 3 窗格，实际 %d", len(ls))
+	}
+	simTID := ls[2].activeTID
+	su.root.pct = 62
+	su.root.second.pct = 38
+	su.zoomedPaneID = ls[1].id
+	a.sidebarOpen = false
+	a.leftSize = 288
+	a.applyTermZoom(terminal.Zoom{Steps: 2}) // 15
+	a.saveLayoutIfChanged()
+
+	// 新实例从磁盘读取布局；模拟其中一个分屏终端 simTID 已在服务端退出，验证裁剪 + 保留其余树结构
+	b := newTestWorkbench()
+	b.layoutPath = layoutFile
+	b.loadLayoutState()
+
+	liveSessions := []client.Session{
+		{
+			ID:        "s-1",
+			Name:      "demo-repo",
+			Kind:      "local",
+			Dir:       "/tmp/demo-repo",
+			Agent:     "shell",
+			Alive:     true,
+			Terminals: a.sessions[0].Terminals[:2], // 去掉第 3 个虚拟终端 simTID
+		},
+		a.sessions[1],
+	}
+	if simTID == "agent" || simTID == "t-2" {
+		t.Fatalf("第 3 个终端不应与保留终端冲突: %q", simTID)
+	}
+	b.reconcileLoadedLayout(liveSessions)
+	if b.sidebarOpen {
+		t.Errorf("持久化后的 sidebarOpen 应为 false")
+	}
+	if b.leftSize != 288 || b.currentTermFontSize() != 15 {
+		t.Errorf("期望 leftSize=288 fontSize=15，实际 leftSize=%v fontSize=%v", b.leftSize, b.currentTermFontSize())
+	}
+	bsu := b.sessionViewState(&liveSessions[0])
+	if !bsu.isSplit() || len(bsu.leaves()) != 2 || bsu.root.pct != 62 {
+		t.Fatalf("还原并裁剪后应保留 2 窗格及 pct=62，实际 isSplit=%v leaves=%d pct=%v", bsu.isSplit(), len(bsu.leaves()), bsu.root.pct)
+	}
+	// 原 zoomedPaneID 属于被裁剪的第 2 个叶子时会被保留；若失效也应安全复位
+	if bsu.zoomedPaneID != "" && bsu.findLeaf(bsu.zoomedPaneID) == nil {
+		t.Fatalf("还原后的 zoomedPaneID 必须指向有效叶子: %q", bsu.zoomedPaneID)
+	}
+}
+
+func TestPaneZoomAndDirectionalNavigation(t *testing.T) {
+	a := newTestWorkbench()
+	attachFakeTerm(t, a, "s-1", "agent", "left\n")
+	attachFakeTerm(t, a, "s-1", "t-2", "right\n")
+
+	tt := ui.NewTester(a.view, 1200, 760)
+	tt.Key(ui.Cmd, ui.KeyD)
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyD)
+
+	su := a.sessionViewState(&a.sessions[0])
+	ls := su.leaves()
+	if len(ls) != 3 {
+		t.Fatalf("期望 3 窗格，实际 %d", len(ls))
+	}
+	leftID, topRightID, bottomRightID := ls[0].id, ls[1].id, ls[2].id
+	if su.focusedPaneID != bottomRightID {
+		t.Fatalf("初始应聚焦右下窗格 %s，实际 %s", bottomRightID, su.focusedPaneID)
+	}
+
+	// ⌥⌘↑ 切到右上，⌥⌘← 切到左，⌥⌘→ 回到右侧，⌥⌘↓ 切到右下
+	tt.Key(ui.Alt|ui.Cmd, ui.KeyUp)
+	if su.focusedPaneID != topRightID {
+		t.Fatalf("⌥⌘↑ 应聚焦右上 %s，实际 %s", topRightID, su.focusedPaneID)
+	}
+	tt.Key(ui.Alt|ui.Cmd, ui.KeyLeft)
+	if su.focusedPaneID != leftID {
+		t.Fatalf("⌥⌘← 应聚焦左窗格 %s，实际 %s", leftID, su.focusedPaneID)
+	}
+	tt.Key(ui.Alt|ui.Cmd, ui.KeyRight)
+	if su.focusedPaneID != topRightID && su.focusedPaneID != bottomRightID {
+		t.Fatalf("⌥⌘→ 应回到右侧窗格，实际 %s", su.focusedPaneID)
+	}
+	su.focusedPaneID = topRightID
+	tt.Key(ui.Alt|ui.Cmd, ui.KeyDown)
+	if su.focusedPaneID != bottomRightID {
+		t.Fatalf("⌥⌘↓ 应切到右下 %s，实际 %s", bottomRightID, su.focusedPaneID)
+	}
+
+	// ⇧⌘Enter 放大当前窗格，再按一次还原
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyEnter)
+	if su.zoomedPaneID != bottomRightID || !tt.HasText("缩放中 ⇧⌘↩") {
+		t.Fatalf("⇧⌘Enter 应放大当前窗格并显示缩放胶囊，zoomed=%q", su.zoomedPaneID)
+	}
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyEnter)
+	if su.zoomedPaneID != "" || tt.HasText("缩放中 ⇧⌘↩") {
+		t.Fatalf("再次 ⇧⌘Enter 应还原分屏布局，zoomed=%q", su.zoomedPaneID)
+	}
+}
+
+func TestCleanShellExitAutoClosesAuxPane(t *testing.T) {
+	a := newTestWorkbench()
+	// 新增一个多工作区环境下的本地 shell 工作区 s-3，用于测试主 shell exit=0 自动关闭工作区
+	a.sessions = append(a.sessions, client.Session{
+		ID: "s-3", Name: "temp-sh", Kind: "local", Dir: "/tmp/temp-sh", Agent: "shell", Alive: true,
+		Terminals: []client.SessionTerminal{{ID: "agent", Role: "agent", Title: "shell", Alive: true}},
+	})
+	attachFakeTerm(t, a, "s-1", "agent", "main\n")
+	attachFakeTerm(t, a, "s-1", "t-2", "aux\n")
+	attachFakeTerm(t, a, "s-2", "agent", "claude\n")
+	attachFakeTerm(t, a, "s-3", "agent", "temp\n")
+
+	// 1. 辅助 shell exit=1 应保留退出栏，不自动关闭
+	a.sessions[0].Terminals[1].Alive = false
+	a.sessions[0].Terminals[1].ExitCode = 1
+	a.termViews[termKey("s-1", "t-2")].exited = true
+	a.termViews[termKey("s-1", "t-2")].exitCode = 1
+	a.handleTerminalCleanExit("s-1", "t-2", 1)
+	if len(a.sessions[0].Terminals) != 2 {
+		t.Fatalf("非 0 退出不应自动关闭辅助终端，实际终端数=%d", len(a.sessions[0].Terminals))
+	}
+
+	// 2. 辅助 shell exit=0 自动关闭
+	a.handleTerminalCleanExit("s-1", "t-2", 0)
+	if len(a.sessions[0].Terminals) != 1 {
+		t.Fatalf("code=0 退出应自动关闭辅助 shell，实际终端数=%d", len(a.sessions[0].Terminals))
+	}
+
+	// 3. Claude agent 会话即使 code=0 也不自动关闭（保留 resume 栏）
+	a.handleTerminalCleanExit("s-2", "agent", 0)
+	if a.findSession("s-2") == nil {
+		t.Fatalf("Agent 会话 code=0 不应自动关闭")
+	}
+
+	// 4. 多工作区时单终端本地 shell 工作区 code=0 自动关闭工作区
+	a.handleTerminalCleanExit("s-3", "agent", 0)
+	if a.findSession("s-3") != nil {
+		t.Fatalf("多余本地 shell 工作区单终端 code=0 应自动关闭")
+	}
+}
+
+func TestCommandPaletteAndNotifyPopover(t *testing.T) {
+	a := newTestWorkbench()
+	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+	attachFakeTerm(t, a, "s-2", "agent", "waiting\n")
+
+	tt := ui.NewTester(a.view, 1200, 760)
+	// ⌘P 打开命令面板，搜索并回车切换到 s-2
+	tt.Key(ui.Cmd, ui.KeyP)
+	if !a.paletteOpen {
+		t.Fatalf("⌘P 应打开命令面板")
+	}
+	tt.Type("登录")
+	tt.Key(0, ui.KeyEnter)
+	if a.paletteOpen || a.selID != "s-2" {
+		t.Fatalf("命令面板选择工作区失败：open=%v selID=%q", a.paletteOpen, a.selID)
+	}
+
+	// ⇧⌘P 打开命令面板，过滤并点击“展开或收起左侧工作区列表”切换工作区栏
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyP)
+	if !a.paletteOpen {
+		t.Fatalf("⇧⌘P 应打开命令面板")
+	}
+	tt.Type("工作区栏")
+	if err := tt.Click("展开或收起左侧工作区列表"); err != nil {
+		t.Fatalf("点击命令面板项失败: %v", err)
+	}
+	if a.sidebarOpen || a.paletteOpen {
+		t.Fatalf("执行切换工作区栏后侧栏应收起且面板关闭，sidebar=%v open=%v", a.sidebarOpen, a.paletteOpen)
+	}
+	tt.Key(ui.Cmd, ui.KeyB) // 恢复侧栏
+
+	// 写入通知并验证铃铛弹窗与点击跳转
+	a.selID = "s-1"
+	a.sessions[1].UnreadCount = 1
+	a.recordNotification("s-2", "agent", "Claude", "请审阅代码", time.Now())
+	tt.Frame()
+
+	if err := tt.Click("🔔 1"); err != nil {
+		t.Fatalf("点击铃铛失败: %v", err)
+	}
+	if !a.notifyOpen || !tt.HasText("全部已读") || !tt.HasText("Claude: 请审阅代码") {
+		t.Fatalf("铃铛点击后应展开通知历史弹窗，open=%v texts=%q", a.notifyOpen, tt.Texts())
+	}
+	if err := tt.Click("Claude: 请审阅代码"); err != nil {
+		t.Fatalf("点击通知条目失败: %v", err)
+	}
+	if a.notifyOpen || a.selID != "s-2" {
+		t.Fatalf("点击通知条目应跳转工作区 s-2 并关闭弹窗，open=%v selID=%q", a.notifyOpen, a.selID)
 	}
 }

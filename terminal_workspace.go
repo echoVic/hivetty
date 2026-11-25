@@ -31,6 +31,7 @@ type termEntry struct {
 	err             string
 	exited          bool
 	exitCode        int
+	autoClosed      bool
 	liveTitle       string
 	notifyRingUntil time.Time
 }
@@ -58,6 +59,7 @@ type paneNode struct {
 type sessionUI struct {
 	root          *paneNode
 	focusedPaneID string
+	zoomedPaneID  string
 	paneSeq       int
 }
 
@@ -179,6 +181,7 @@ func (su *sessionUI) splitLeaf(leafID string, dir splitDir, newTID string) strin
 	leaf.tabs = nil
 	leaf.activeTID = ""
 	su.focusedPaneID = right.id
+	su.zoomedPaneID = ""
 	return right.id
 }
 
@@ -223,6 +226,9 @@ func (su *sessionUI) prune() {
 			su.focusedPaneID = ls[0].id
 		}
 	}
+	if su.zoomedPaneID != "" && (!su.isSplit() || su.findLeaf(su.zoomedPaneID) == nil) {
+		su.zoomedPaneID = ""
+	}
 }
 
 func (su *sessionUI) closeLeafKeepMain(leafID string) []string {
@@ -260,6 +266,7 @@ func (su *sessionUI) closeLeafKeepMain(leafID string) []string {
 	target.tabs = nil
 	target.activeTID = ""
 	su.focusedPaneID = sibling.id
+	su.zoomedPaneID = ""
 	su.prune()
 	return toClose
 }
@@ -347,6 +354,43 @@ func (su *sessionUI) reconcile(terms []client.SessionTerminal) {
 			su.focusedPaneID = ls[0].id
 		}
 	}
+	if su.zoomedPaneID != "" && (!su.isSplit() || su.findLeaf(su.zoomedPaneID) == nil) {
+		su.zoomedPaneID = ""
+	}
+}
+
+type paneRect struct {
+	x0, y0, x1, y1 float32
+}
+
+func (su *sessionUI) paneRects() map[string]paneRect {
+	out := map[string]paneRect{}
+	var walk func(*paneNode, paneRect)
+	walk = func(n *paneNode, r paneRect) {
+		if n == nil {
+			return
+		}
+		if n.dir == splitNone {
+			out[n.id] = r
+			return
+		}
+		pct := n.pct
+		if pct <= 5 || pct >= 95 {
+			pct = 50
+		}
+		ratio := pct / 100
+		if n.dir == splitHorizontal {
+			mid := r.x0 + (r.x1-r.x0)*ratio
+			walk(n.first, paneRect{x0: r.x0, y0: r.y0, x1: mid, y1: r.y1})
+			walk(n.second, paneRect{x0: mid, y0: r.y0, x1: r.x1, y1: r.y1})
+			return
+		}
+		mid := r.y0 + (r.y1-r.y0)*ratio
+		walk(n.first, paneRect{x0: r.x0, y0: r.y0, x1: r.x1, y1: mid})
+		walk(n.second, paneRect{x0: r.x0, y0: mid, x1: r.x1, y1: r.y1})
+	}
+	walk(su.root, paneRect{x0: 0, y0: 0, x1: 1, y1: 1})
+	return out
 }
 
 func (a *app) sessionViewState(s *client.Session) *sessionUI {
@@ -463,6 +507,7 @@ func (a *app) dialTermEntry(e *termEntry, sessionDir string) {
 						}
 					}
 					cur.exitCode = code
+					a.handleTerminalCleanExit(sid, tid, code)
 				})
 				go func() {
 					if s, gErr := a.cli.GetSession(sid); gErr == nil {
@@ -636,7 +681,44 @@ func (a *app) activeTerminal() *terminal.Terminal {
 	return nil
 }
 
-// ── 终端动作（开新 shell、关 Tab、递归分屏、重启）──
+// ── 终端动作（开新 shell、关 Tab、递归分屏、缩放、方向导航、重启）──
+
+func (a *app) terminalLiveDir(s *client.Session, tid string) string {
+	if s == nil || tid == "" {
+		return ""
+	}
+	if e := a.termViews[termKey(s.ID, tid)]; e != nil && e.term != nil {
+		if d := strings.TrimSpace(e.term.Dir()); d != "" {
+			return d
+		}
+	}
+	for i := range s.Terminals {
+		if s.Terminals[i].ID == tid {
+			if d := strings.TrimSpace(s.Terminals[i].Cwd); d != "" {
+				return d
+			}
+			break
+		}
+	}
+	return ""
+}
+
+func (a *app) paneLiveDir(s *client.Session, paneID string) string {
+	if s == nil {
+		return ""
+	}
+	su := a.sessionViewState(s)
+	leaf := su.findLeaf(paneID)
+	if leaf == nil {
+		leaf = su.focusedLeaf()
+	}
+	if leaf != nil && leaf.activeTID != "" {
+		if d := a.terminalLiveDir(s, leaf.activeTID); d != "" {
+			return d
+		}
+	}
+	return liveSessionDir(s)
+}
 
 func (a *app) addShellTab(sid string) {
 	s := a.findSession(sid)
@@ -653,8 +735,12 @@ func (a *app) addShellTabInPane(sid, paneID string) {
 	if sid == "" {
 		return
 	}
+	cwd := ""
+	if s := a.findSession(sid); s != nil {
+		cwd = a.paneLiveDir(s, paneID)
+	}
 	go func() {
-		tm, err := a.cli.AddTerminal(sid, "shell", "shell")
+		tm, err := a.cli.AddTerminalInDir(sid, "shell", "shell", cwd)
 		if err != nil {
 			a.update(func() { a.notifyErr("新建终端失败", err) })
 			return
@@ -678,6 +764,7 @@ func (a *app) addShellTabInPane(sid, paneID string) {
 			if gErr == nil {
 				a.upsertSession(s)
 			}
+			a.saveLayoutIfChanged()
 		})
 	}()
 }
@@ -697,6 +784,7 @@ func (a *app) closeTerminalTab(sid, tid string) {
 			cur.Terminals = out
 			a.closeTermEntry(termKey(sid, tid))
 			a.sessionViewState(cur)
+			a.saveLayoutIfChanged()
 		}
 		return
 	}
@@ -710,9 +798,33 @@ func (a *app) closeTerminalTab(sid, tid string) {
 			a.closeTermEntry(termKey(sid, tid))
 			if gErr == nil {
 				a.upsertSession(s)
+				if cur := a.findSession(sid); cur != nil {
+					a.sessionViewState(cur)
+				}
 			}
+			a.saveLayoutIfChanged()
 		})
 	}()
+}
+
+func (a *app) handleTerminalCleanExit(sid, tid string, exitCode int) {
+	if exitCode != 0 || sid == "" || tid == "" {
+		return
+	}
+	if entry := a.termViews[termKey(sid, tid)]; entry != nil {
+		if entry.autoClosed {
+			return
+		}
+		entry.autoClosed = true
+	}
+	if tid != "agent" {
+		a.closeTerminalTab(sid, tid)
+		return
+	}
+	s := a.findSession(sid)
+	if s != nil && s.Agent == "shell" && s.Kind == "local" && len(s.Terminals) == 1 && len(a.sessions) > 1 {
+		a.archiveSessionQuiet(sid)
+	}
 }
 
 func (a *app) splitFocusedPane(dir splitDir) {
@@ -745,6 +857,7 @@ func (a *app) splitPane(sid, paneID string, dir splitDir) {
 		return
 	}
 	targetPaneID := leaf.id
+	cwd := a.paneLiveDir(s, targetPaneID)
 
 	// 离线/单测模式：优先拆出同窗格里未激活的终端，其次创建虚拟测试终端支持任意嵌套。
 	if a.skipDial || a.cli == nil {
@@ -758,16 +871,17 @@ func (a *app) splitPane(sid, paneID string, dir splitDir) {
 		if splitTID == "" {
 			splitTID = fmt.Sprintf("t-sim-%d", su.paneSeq+1)
 			s.Terminals = append(s.Terminals, client.SessionTerminal{
-				ID: splitTID, Role: "shell", Title: "shell", Alive: true,
+				ID: splitTID, Role: "shell", Title: "shell", Cwd: cwd, Alive: true,
 			})
 		}
 		su.splitLeaf(targetPaneID, dir, splitTID)
 		su.reconcile(s.Terminals)
+		a.saveLayoutIfChanged()
 		return
 	}
 
 	go func() {
-		tm, err := a.cli.AddTerminal(sid, "shell", "shell")
+		tm, err := a.cli.AddTerminalInDir(sid, "shell", "shell", cwd)
 		if err != nil {
 			a.update(func() { a.notifyErr("分屏创建终端失败", err) })
 			return
@@ -784,6 +898,7 @@ func (a *app) splitPane(sid, paneID string, dir splitDir) {
 					a.sessionViewState(cur)
 				}
 			}
+			a.saveLayoutIfChanged()
 		})
 	}()
 }
@@ -798,6 +913,7 @@ func (a *app) closeSpecificPane(sid, paneID string) {
 	for _, tid := range closed {
 		a.closeTerminalTab(sid, tid)
 	}
+	a.saveLayoutIfChanged()
 }
 
 func (a *app) handleTerminalAlert(sid, tid, title, body string, showToast bool) {
@@ -818,6 +934,8 @@ func (a *app) handleTerminalAlert(sid, tid, title, body string, showToast bool) 
 		s := a.findSession(sid)
 		if sid != a.selID {
 			a.markLocalUnread(sid, title, body)
+			a.recordNotification(sid, tid, title, body, time.Now())
+			a.sendDesktopNotification(sid, title, body)
 			shouldPushServer = !a.skipDial && a.cli != nil
 		} else if s != nil {
 			su := a.sessionViewState(s)
@@ -826,6 +944,10 @@ func (a *app) handleTerminalAlert(sid, tid, title, body string, showToast bool) 
 				if entry := a.termViews[termKey(sid, tid)]; entry != nil {
 					entry.notifyRingUntil = time.Now().Add(4 * time.Second)
 				}
+				a.recordNotification(sid, tid, title, body, time.Now())
+				a.sendDesktopNotification(sid, title, body)
+			} else {
+				a.sendDesktopNotification(sid, title, body)
 			}
 		}
 		if showToast {
@@ -864,8 +986,14 @@ func (a *app) reopenShellTab(sid, oldTID string) {
 	if sid == "" {
 		return
 	}
+	cwd := ""
+	if cur := a.findSession(sid); cur != nil {
+		if cwd = a.terminalLiveDir(cur, oldTID); cwd == "" {
+			cwd = liveSessionDir(cur)
+		}
+	}
 	go func() {
-		tm, err := a.cli.AddTerminal(sid, "shell", "shell")
+		tm, err := a.cli.AddTerminalInDir(sid, "shell", "shell", cwd)
 		if err != nil {
 			a.update(func() { a.notifyErr("重新打开终端失败", err) })
 			return
@@ -894,6 +1022,7 @@ func (a *app) reopenShellTab(sid, oldTID string) {
 					a.sessionViewState(cur)
 				}
 			}
+			a.saveLayoutIfChanged()
 		})
 	}()
 }
@@ -938,6 +1067,7 @@ func (a *app) switchTabDelta(delta int) {
 	}
 	n := len(leaf.tabs)
 	leaf.activeTID = leaf.tabs[(idx+delta%n+n)%n]
+	a.saveLayoutIfChanged()
 }
 
 func (a *app) focusPaneDelta(delta int) {
@@ -946,6 +1076,7 @@ func (a *app) focusPaneDelta(delta int) {
 		return
 	}
 	su := a.sessionViewState(s)
+	su.zoomedPaneID = ""
 	ls := su.leaves()
 	if len(ls) <= 1 {
 		return
@@ -959,6 +1090,123 @@ func (a *app) focusPaneDelta(delta int) {
 	}
 	n := len(ls)
 	su.focusedPaneID = ls[(idx+delta%n+n)%n].id
+	a.saveLayoutIfChanged()
+}
+
+func (a *app) togglePaneZoom() {
+	s := a.selSession()
+	if s == nil {
+		return
+	}
+	su := a.sessionViewState(s)
+	if !su.isSplit() {
+		su.zoomedPaneID = ""
+		return
+	}
+	if su.zoomedPaneID != "" {
+		su.zoomedPaneID = ""
+	} else if leaf := su.focusedLeaf(); leaf != nil {
+		su.zoomedPaneID = leaf.id
+	}
+	a.saveLayoutIfChanged()
+}
+
+func (a *app) focusPaneDirection(dx, dy int) {
+	if dx == 0 && dy == 0 {
+		return
+	}
+	s := a.selSession()
+	if s == nil {
+		return
+	}
+	su := a.sessionViewState(s)
+	su.zoomedPaneID = ""
+	if len(su.leaves()) <= 1 {
+		return
+	}
+	curLeaf := su.focusedLeaf()
+	if curLeaf == nil {
+		return
+	}
+	rects := su.paneRects()
+	cur, ok := rects[curLeaf.id]
+	if !ok {
+		return
+	}
+
+	const eps = float32(1e-4)
+	curCx := (cur.x0 + cur.x1) / 2
+	curCy := (cur.y0 + cur.y1) / 2
+
+	bestID := ""
+	bestOverlap := false
+	bestGap := float32(1e9)
+	bestOrtho := float32(1e9)
+	bestDistSq := float32(1e9)
+
+	for _, l := range su.leaves() {
+		if l.id == curLeaf.id {
+			continue
+		}
+		cand, exists := rects[l.id]
+		if !exists {
+			continue
+		}
+		var inDir bool
+		var gap, overlapLen, orthoDist float32
+		switch {
+		case dx > 0:
+			inDir = cand.x0 >= cur.x1-eps
+			gap = max(0, cand.x0-cur.x1)
+			overlapLen = min(cur.y1, cand.y1) - max(cur.y0, cand.y0)
+			orthoDist = abs32(curCy - (cand.y0+cand.y1)/2)
+		case dx < 0:
+			inDir = cand.x1 <= cur.x0+eps
+			gap = max(0, cur.x0-cand.x1)
+			overlapLen = min(cur.y1, cand.y1) - max(cur.y0, cand.y0)
+			orthoDist = abs32(curCy - (cand.y0+cand.y1)/2)
+		case dy > 0:
+			inDir = cand.y0 >= cur.y1-eps
+			gap = max(0, cand.y0-cur.y1)
+			overlapLen = min(cur.x1, cand.x1) - max(cur.x0, cand.x0)
+			orthoDist = abs32(curCx - (cand.x0+cand.x1)/2)
+		case dy < 0:
+			inDir = cand.y1 <= cur.y0+eps
+			gap = max(0, cur.y0-cand.y1)
+			overlapLen = min(cur.x1, cand.x1) - max(cur.x0, cand.x0)
+			orthoDist = abs32(curCx - (cand.x0+cand.x1)/2)
+		}
+		if !inDir {
+			continue
+		}
+		candCx := (cand.x0 + cand.x1) / 2
+		candCy := (cand.y0 + cand.y1) / 2
+		distSq := (candCx-curCx)*(candCx-curCx) + (candCy-curCy)*(candCy-curCy)
+		hasOverlap := overlapLen > eps
+
+		if bestID == "" ||
+			(hasOverlap && !bestOverlap) ||
+			(hasOverlap && bestOverlap && (gap < bestGap-eps || (abs32(gap-bestGap) <= eps && orthoDist < bestOrtho))) ||
+			(!hasOverlap && !bestOverlap && distSq < bestDistSq) {
+			bestID = l.id
+			bestOverlap = hasOverlap
+			bestGap = gap
+			bestOrtho = orthoDist
+			bestDistSq = distSq
+		}
+	}
+
+	if bestID != "" {
+		su.focusedPaneID = bestID
+		a.saveLayoutIfChanged()
+	}
+}
+
+func abs32(v float32) float32 {
+	if v < 0 {
+		return -v
+	}
+	return v
 }
 
 const (
@@ -999,6 +1247,7 @@ func (a *app) applyTermZoom(z terminal.Zoom) {
 			entry.term.SetFont(f)
 		}
 	}
+	a.saveLayoutIfChanged()
 }
 
 var claudeResumeRe = regexp.MustCompile(`claude\s+--resume\s+[A-Za-z0-9_-]+`)
@@ -1094,6 +1343,14 @@ func (a *app) terminalWorkspace(c *ui.Context, t *ui.Theme, s *client.Session) {
 				ui.Text(c, "工作区暂无终端").TextColor(t.TextMuted)
 			})
 			return
+		}
+		if su.zoomedPaneID != "" && su.isSplit() {
+			if leaf := su.findLeaf(su.zoomedPaneID); leaf != nil {
+				tm := a.findTerminal(s, leaf.activeTID)
+				a.renderTermPane(c, t, s, su, leaf, tm, false, true, true, true)
+				return
+			}
+			su.zoomedPaneID = ""
 		}
 		a.renderPaneTree(c, t, s, su, su.root, su.isSplit(), true, true, true)
 	})
@@ -1205,6 +1462,7 @@ func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Session, su
 		if tabs.List.Changed() && activeIdx >= 0 && activeIdx < len(leaf.tabs) {
 			leaf.activeTID = leaf.tabs[activeIdx]
 			su.focusedPaneID = leaf.id
+			a.saveLayoutIfChanged()
 		}
 
 		iconButton(c, "pane-add-"+leaf.id, iconPlus, 13, 22, 22, "新建终端标签页", "在此窗格新建标签页 ⌘T",
@@ -1214,6 +1472,13 @@ func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Session, su
 			})
 
 		ui.Spacer(c)
+
+		if su.zoomedPaneID == leaf.id && su.isSplit() {
+			ui.Button(c.Key("pane-unzoom-"+leaf.id), "缩放中 ⇧⌘↩").Height(22).Radius(5).FontSize(11).
+				Background(ui.Hex(tkAccent).Alpha(0.18)).TextColor(ui.Hex(tkAccent)).
+				Tooltip("还原分屏布局 ⇧⌘Enter").
+				OnClick(func() { a.togglePaneZoom() })
+		}
 
 		if !s.Alive && slices.Contains(leaf.tabs, "agent") {
 			ui.Button(c.Key("pane-restart-main-"+leaf.id), "↻ 重启").Height(22).Radius(5).FontSize(11).
@@ -1275,9 +1540,13 @@ func (a *app) renderTermPane(c *ui.Context, t *ui.Theme, s *client.Session, su *
 		col.BorderWidth(2, 0, 0, 0).BorderColor(ui.Hex(tkAccent))
 	}
 	if col.PressedInside() {
+		prevFocused := su.focusedPaneID
 		su.focusedPaneID = leaf.id
 		if entry != nil {
 			entry.notifyRingUntil = time.Time{}
+		}
+		if prevFocused != leaf.id {
+			a.saveLayoutIfChanged()
 		}
 	}
 
