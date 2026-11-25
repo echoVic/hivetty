@@ -12,7 +12,7 @@ import (
 // 无窗口时终端也会在 New 后约 0.5 秒启动程序。
 func TestTermOutput(t *testing.T) {
 	term, err := terminal.New(terminal.Options{
-		Command: []string{"bash", "-c", "echo hello-agentor; echo world; exit 0"},
+		Command: []string{"bash", "-c", "echo hello-hivetty; echo world; exit 0"},
 		Dir:     "/tmp",
 	})
 	if err != nil {

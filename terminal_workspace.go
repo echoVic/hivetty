@@ -15,11 +15,11 @@ import (
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 
-	"agentor/client"
+	"github.com/echoVic/hivetty/client"
 )
 
 // termEntry 持有单个后台 PTY 的前端 Terminal 渲染实例与 WebSocket 连接，
-// 按 sid/tid 缓存，切会话或切 Tab 时不中断渲染与 scrollback。
+// 按 sid/tid 缓存，切工作区或切 Tab 时不中断渲染与 scrollback。
 type termEntry struct {
 	key             string
 	sid             string
@@ -55,20 +55,20 @@ type paneNode struct {
 	activeTID string
 }
 
-// sessionUI 保存每个会话在前端的递归分屏树与聚焦窗格。
-type sessionUI struct {
+// workspaceUI 保存每个工作区在前端的递归分屏树与聚焦窗格。
+type workspaceUI struct {
 	root          *paneNode
 	focusedPaneID string
 	zoomedPaneID  string
 	paneSeq       int
 }
 
-func (su *sessionUI) nextPaneID() string {
+func (su *workspaceUI) nextPaneID() string {
 	su.paneSeq++
 	return fmt.Sprintf("p%d", su.paneSeq)
 }
 
-func (su *sessionUI) leaves() []*paneNode {
+func (su *workspaceUI) leaves() []*paneNode {
 	var out []*paneNode
 	var walk func(*paneNode)
 	walk = func(n *paneNode) {
@@ -86,7 +86,7 @@ func (su *sessionUI) leaves() []*paneNode {
 	return out
 }
 
-func (su *sessionUI) findLeaf(id string) *paneNode {
+func (su *workspaceUI) findLeaf(id string) *paneNode {
 	for _, l := range su.leaves() {
 		if l.id == id {
 			return l
@@ -95,7 +95,7 @@ func (su *sessionUI) findLeaf(id string) *paneNode {
 	return nil
 }
 
-func (su *sessionUI) focusedLeaf() *paneNode {
+func (su *workspaceUI) focusedLeaf() *paneNode {
 	if l := su.findLeaf(su.focusedPaneID); l != nil {
 		return l
 	}
@@ -107,7 +107,7 @@ func (su *sessionUI) focusedLeaf() *paneNode {
 	return nil
 }
 
-func (su *sessionUI) findLeafByTID(tid string) *paneNode {
+func (su *workspaceUI) findLeafByTID(tid string) *paneNode {
 	if tid == "" {
 		return nil
 	}
@@ -119,18 +119,18 @@ func (su *sessionUI) findLeafByTID(tid string) *paneNode {
 	return nil
 }
 
-func (su *sessionUI) isSplit() bool {
+func (su *workspaceUI) isSplit() bool {
 	return su.root != nil && su.root.dir != splitNone
 }
 
-func (su *sessionUI) activeTID() string {
+func (su *workspaceUI) activeTID() string {
 	if l := su.focusedLeaf(); l != nil {
 		return l.activeTID
 	}
 	return ""
 }
 
-func (su *sessionUI) splitLeaf(leafID string, dir splitDir, newTID string) string {
+func (su *workspaceUI) splitLeaf(leafID string, dir splitDir, newTID string) string {
 	if dir == splitNone || newTID == "" {
 		return ""
 	}
@@ -185,7 +185,7 @@ func (su *sessionUI) splitLeaf(leafID string, dir splitDir, newTID string) strin
 	return right.id
 }
 
-func (su *sessionUI) prune() {
+func (su *workspaceUI) prune() {
 	var walk func(*paneNode) *paneNode
 	walk = func(n *paneNode) *paneNode {
 		if n == nil {
@@ -231,7 +231,7 @@ func (su *sessionUI) prune() {
 	}
 }
 
-func (su *sessionUI) closeLeafKeepMain(leafID string) []string {
+func (su *workspaceUI) closeLeafKeepMain(leafID string) []string {
 	ls := su.leaves()
 	if len(ls) <= 1 {
 		return nil
@@ -271,7 +271,7 @@ func (su *sessionUI) closeLeafKeepMain(leafID string) []string {
 	return toClose
 }
 
-func (su *sessionUI) reconcile(terms []client.SessionTerminal) {
+func (su *workspaceUI) reconcile(terms []client.WorkspaceTerminal) {
 	if su.root == nil {
 		su.root = &paneNode{id: su.nextPaneID(), pct: 50}
 		su.focusedPaneID = su.root.id
@@ -363,7 +363,7 @@ type paneRect struct {
 	x0, y0, x1, y1 float32
 }
 
-func (su *sessionUI) paneRects() map[string]paneRect {
+func (su *workspaceUI) paneRects() map[string]paneRect {
 	out := map[string]paneRect{}
 	var walk func(*paneNode, paneRect)
 	walk = func(n *paneNode, r paneRect) {
@@ -393,14 +393,14 @@ func (su *sessionUI) paneRects() map[string]paneRect {
 	return out
 }
 
-func (a *app) sessionViewState(s *client.Session) *sessionUI {
-	if a.sessionUIs == nil {
-		a.sessionUIs = map[string]*sessionUI{}
+func (a *app) workspaceViewState(s *client.Workspace) *workspaceUI {
+	if a.workspaceUIs == nil {
+		a.workspaceUIs = map[string]*workspaceUI{}
 	}
-	su, ok := a.sessionUIs[s.ID]
+	su, ok := a.workspaceUIs[s.ID]
 	if !ok {
-		su = &sessionUI{}
-		a.sessionUIs[s.ID] = su
+		su = &workspaceUI{}
+		a.workspaceUIs[s.ID] = su
 	}
 	su.reconcile(s.Terminals)
 	return su
@@ -408,7 +408,7 @@ func (a *app) sessionViewState(s *client.Session) *sessionUI {
 
 func termKey(sid, tid string) string { return sid + "/" + tid }
 
-func (a *app) findTerminal(s *client.Session, tid string) *client.SessionTerminal {
+func (a *app) findTerminal(s *client.Workspace, tid string) *client.WorkspaceTerminal {
 	for i := range s.Terminals {
 		if s.Terminals[i].ID == tid {
 			return &s.Terminals[i]
@@ -422,7 +422,7 @@ func (a *app) findTerminal(s *client.Session, tid string) *client.SessionTermina
 
 // ensureTermEntry 返回并按需异步建立指定终端的 WS 连接。
 // 当服务端主终端重启导致 Gen 递增时，自动丢弃旧连接并重连新 PTY。
-func (a *app) ensureTermEntry(s *client.Session, tm *client.SessionTerminal) *termEntry {
+func (a *app) ensureTermEntry(s *client.Workspace, tm *client.WorkspaceTerminal) *termEntry {
 	if tm == nil {
 		return nil
 	}
@@ -445,7 +445,7 @@ func (a *app) ensureTermEntry(s *client.Session, tm *client.SessionTerminal) *te
 	return e
 }
 
-func (a *app) dialTermEntry(e *termEntry, sessionDir string) {
+func (a *app) dialTermEntry(e *termEntry, wsDir string) {
 	e.connecting = true
 	e.err = ""
 	parent := a.ctx
@@ -510,8 +510,8 @@ func (a *app) dialTermEntry(e *termEntry, sessionDir string) {
 					a.handleTerminalCleanExit(sid, tid, code)
 				})
 				go func() {
-					if s, gErr := a.cli.GetSession(sid); gErr == nil {
-						a.update(func() { a.upsertSession(s) })
+					if s, gErr := a.cli.GetWorkspace(sid); gErr == nil {
+						a.update(func() { a.upsertWorkspace(s) })
 					}
 				}()
 			},
@@ -521,7 +521,7 @@ func (a *app) dialTermEntry(e *termEntry, sessionDir string) {
 				}
 			},
 			OpenLink: func(link string) bool {
-				dir := sessionDir
+				dir := wsDir
 				if cur := a.termViews[key]; cur != nil && cur.term != nil {
 					if d := cur.term.Dir(); d != "" {
 						dir = d
@@ -557,7 +557,7 @@ func (a *app) dialTermEntry(e *termEntry, sessionDir string) {
 }
 
 // openTerminalLink 让 ⌘+点击 终端里的文件路径直接用系统默认应用打开；URL 交给默认处理器。
-func openTerminalLink(link, sessionDir string) bool {
+func openTerminalLink(link, wsDir string) bool {
 	if strings.HasPrefix(link, "http://") || strings.HasPrefix(link, "https://") || strings.HasPrefix(link, "mailto:") {
 		return false
 	}
@@ -569,8 +569,8 @@ func openTerminalLink(link, sessionDir string) bool {
 		if home, err := os.UserHomeDir(); err == nil {
 			p = filepath.Join(home, p[2:])
 		}
-	} else if !filepath.IsAbs(p) && sessionDir != "" {
-		p = filepath.Join(sessionDir, p)
+	} else if !filepath.IsAbs(p) && wsDir != "" {
+		p = filepath.Join(wsDir, p)
 	}
 	if _, err := os.Stat(p); err != nil {
 		return false
@@ -645,7 +645,7 @@ func (a *app) closeTermEntry(key string) {
 	}
 }
 
-func (a *app) closeSessionTermEntries(sid string) {
+func (a *app) closeWorkspaceTermEntries(sid string) {
 	prefix := sid + "/"
 	for k := range a.termViews {
 		if strings.HasPrefix(k, prefix) {
@@ -655,11 +655,11 @@ func (a *app) closeSessionTermEntries(sid string) {
 }
 
 func (a *app) focusMainTerminal(sid string) {
-	s := a.findSession(sid)
+	s := a.findWorkspace(sid)
 	if s == nil || len(s.Terminals) == 0 {
 		return
 	}
-	su := a.sessionViewState(s)
+	su := a.workspaceViewState(s)
 	mainID := s.Terminals[0].ID
 	if leaf := su.findLeafByTID(mainID); leaf != nil {
 		leaf.activeTID = mainID
@@ -669,11 +669,11 @@ func (a *app) focusMainTerminal(sid string) {
 
 // activeTerminal 返回当前聚焦窗格对应的 Terminal 实例。
 func (a *app) activeTerminal() *terminal.Terminal {
-	s := a.selSession()
+	s := a.selWorkspace()
 	if s == nil {
 		return nil
 	}
-	su := a.sessionViewState(s)
+	su := a.workspaceViewState(s)
 	tid := su.activeTID()
 	if e := a.termViews[termKey(s.ID, tid)]; e != nil {
 		return e.term
@@ -683,7 +683,7 @@ func (a *app) activeTerminal() *terminal.Terminal {
 
 // ── 终端动作（开新 shell、关 Tab、递归分屏、缩放、方向导航、重启）──
 
-func (a *app) terminalLiveDir(s *client.Session, tid string) string {
+func (a *app) terminalLiveDir(s *client.Workspace, tid string) string {
 	if s == nil || tid == "" {
 		return ""
 	}
@@ -703,11 +703,11 @@ func (a *app) terminalLiveDir(s *client.Session, tid string) string {
 	return ""
 }
 
-func (a *app) paneLiveDir(s *client.Session, paneID string) string {
+func (a *app) paneLiveDir(s *client.Workspace, paneID string) string {
 	if s == nil {
 		return ""
 	}
-	su := a.sessionViewState(s)
+	su := a.workspaceViewState(s)
 	leaf := su.findLeaf(paneID)
 	if leaf == nil {
 		leaf = su.focusedLeaf()
@@ -717,14 +717,14 @@ func (a *app) paneLiveDir(s *client.Session, paneID string) string {
 			return d
 		}
 	}
-	return liveSessionDir(s)
+	return liveWorkspaceDir(s)
 }
 
 func (a *app) addShellTab(sid string) {
-	s := a.findSession(sid)
+	s := a.findWorkspace(sid)
 	paneID := ""
 	if s != nil {
-		if leaf := a.sessionViewState(s).focusedLeaf(); leaf != nil {
+		if leaf := a.workspaceViewState(s).focusedLeaf(); leaf != nil {
 			paneID = leaf.id
 		}
 	}
@@ -736,7 +736,7 @@ func (a *app) addShellTabInPane(sid, paneID string) {
 		return
 	}
 	cwd := ""
-	if s := a.findSession(sid); s != nil {
+	if s := a.findWorkspace(sid); s != nil {
 		cwd = a.paneLiveDir(s, paneID)
 	}
 	go func() {
@@ -745,10 +745,10 @@ func (a *app) addShellTabInPane(sid, paneID string) {
 			a.update(func() { a.notifyErr("新建终端失败", err) })
 			return
 		}
-		s, gErr := a.cli.GetSession(sid)
+		s, gErr := a.cli.GetWorkspace(sid)
 		a.update(func() {
-			if cur := a.findSession(sid); cur != nil {
-				su := a.sessionViewState(cur)
+			if cur := a.findWorkspace(sid); cur != nil {
+				su := a.workspaceViewState(cur)
 				target := su.findLeaf(paneID)
 				if target == nil {
 					target = su.focusedLeaf()
@@ -762,7 +762,7 @@ func (a *app) addShellTabInPane(sid, paneID string) {
 				}
 			}
 			if gErr == nil {
-				a.upsertSession(s)
+				a.upsertWorkspace(s)
 			}
 			a.saveLayoutIfChanged()
 		})
@@ -774,7 +774,7 @@ func (a *app) closeTerminalTab(sid, tid string) {
 		return
 	}
 	if a.skipDial || a.cli == nil {
-		if cur := a.findSession(sid); cur != nil {
+		if cur := a.findWorkspace(sid); cur != nil {
 			out := cur.Terminals[:0]
 			for _, tm := range cur.Terminals {
 				if tm.ID != tid {
@@ -783,7 +783,7 @@ func (a *app) closeTerminalTab(sid, tid string) {
 			}
 			cur.Terminals = out
 			a.closeTermEntry(termKey(sid, tid))
-			a.sessionViewState(cur)
+			a.workspaceViewState(cur)
 			a.saveLayoutIfChanged()
 		}
 		return
@@ -793,13 +793,13 @@ func (a *app) closeTerminalTab(sid, tid string) {
 			a.update(func() { a.notifyErr("关闭终端失败", err) })
 			return
 		}
-		s, gErr := a.cli.GetSession(sid)
+		s, gErr := a.cli.GetWorkspace(sid)
 		a.update(func() {
 			a.closeTermEntry(termKey(sid, tid))
 			if gErr == nil {
-				a.upsertSession(s)
-				if cur := a.findSession(sid); cur != nil {
-					a.sessionViewState(cur)
+				a.upsertWorkspace(s)
+				if cur := a.findWorkspace(sid); cur != nil {
+					a.workspaceViewState(cur)
 				}
 			}
 			a.saveLayoutIfChanged()
@@ -821,18 +821,18 @@ func (a *app) handleTerminalCleanExit(sid, tid string, exitCode int) {
 		a.closeTerminalTab(sid, tid)
 		return
 	}
-	s := a.findSession(sid)
-	if s != nil && s.Agent == "shell" && s.Kind == "local" && len(s.Terminals) == 1 && len(a.sessions) > 1 {
-		a.archiveSessionQuiet(sid)
+	s := a.findWorkspace(sid)
+	if s != nil && s.Agent == "shell" && s.Kind == "local" && len(s.Terminals) == 1 && len(a.workspaces) > 1 {
+		a.archiveWorkspaceQuiet(sid)
 	}
 }
 
 func (a *app) splitFocusedPane(dir splitDir) {
-	s := a.selSession()
+	s := a.selWorkspace()
 	if s == nil {
 		return
 	}
-	su := a.sessionViewState(s)
+	su := a.workspaceViewState(s)
 	paneID := ""
 	if leaf := su.focusedLeaf(); leaf != nil {
 		paneID = leaf.id
@@ -844,11 +844,11 @@ func (a *app) splitPane(sid, paneID string, dir splitDir) {
 	if sid == "" || dir == splitNone {
 		return
 	}
-	s := a.findSession(sid)
+	s := a.findWorkspace(sid)
 	if s == nil {
 		return
 	}
-	su := a.sessionViewState(s)
+	su := a.workspaceViewState(s)
 	leaf := su.findLeaf(paneID)
 	if leaf == nil {
 		leaf = su.focusedLeaf()
@@ -870,7 +870,7 @@ func (a *app) splitPane(sid, paneID string, dir splitDir) {
 		}
 		if splitTID == "" {
 			splitTID = fmt.Sprintf("t-sim-%d", su.paneSeq+1)
-			s.Terminals = append(s.Terminals, client.SessionTerminal{
+			s.Terminals = append(s.Terminals, client.WorkspaceTerminal{
 				ID: splitTID, Role: "shell", Title: "shell", Cwd: cwd, Alive: true,
 			})
 		}
@@ -886,16 +886,16 @@ func (a *app) splitPane(sid, paneID string, dir splitDir) {
 			a.update(func() { a.notifyErr("分屏创建终端失败", err) })
 			return
 		}
-		updated, gErr := a.cli.GetSession(sid)
+		updated, gErr := a.cli.GetWorkspace(sid)
 		a.update(func() {
-			if cur := a.findSession(sid); cur != nil {
-				csu := a.sessionViewState(cur)
+			if cur := a.findWorkspace(sid); cur != nil {
+				csu := a.workspaceViewState(cur)
 				csu.splitLeaf(targetPaneID, dir, tm.ID)
 			}
 			if gErr == nil {
-				a.upsertSession(updated)
-				if cur := a.findSession(sid); cur != nil {
-					a.sessionViewState(cur)
+				a.upsertWorkspace(updated)
+				if cur := a.findWorkspace(sid); cur != nil {
+					a.workspaceViewState(cur)
 				}
 			}
 			a.saveLayoutIfChanged()
@@ -904,11 +904,11 @@ func (a *app) splitPane(sid, paneID string, dir splitDir) {
 }
 
 func (a *app) closeSpecificPane(sid, paneID string) {
-	s := a.findSession(sid)
+	s := a.findWorkspace(sid)
 	if s == nil {
 		return
 	}
-	su := a.sessionViewState(s)
+	su := a.workspaceViewState(s)
 	closed := su.closeLeafKeepMain(paneID)
 	for _, tid := range closed {
 		a.closeTerminalTab(sid, tid)
@@ -931,14 +931,14 @@ func (a *app) handleTerminalAlert(sid, tid, title, body string, showToast bool) 
 
 	var shouldPushServer bool
 	a.update(func() {
-		s := a.findSession(sid)
+		s := a.findWorkspace(sid)
 		if sid != a.selID {
 			a.markLocalUnread(sid, title, body)
 			a.recordNotification(sid, tid, title, body, time.Now())
 			a.sendDesktopNotification(sid, title, body)
 			shouldPushServer = !a.skipDial && a.cli != nil
 		} else if s != nil {
-			su := a.sessionViewState(s)
+			su := a.workspaceViewState(s)
 			activePaneTID := su.activeTID()
 			if su.isSplit() && tid != activePaneTID {
 				if entry := a.termViews[termKey(sid, tid)]; entry != nil {
@@ -961,21 +961,21 @@ func (a *app) handleTerminalAlert(sid, tid, title, body string, showToast bool) 
 
 	if shouldPushServer {
 		go func() {
-			if updated, err := a.cli.NotifySession(sid, title, body); err == nil {
-				a.update(func() { a.upsertSession(updated) })
+			if updated, err := a.cli.NotifyWorkspace(sid, title, body); err == nil {
+				a.update(func() { a.upsertWorkspace(updated) })
 			}
 		}()
 	}
 }
 
-func (a *app) restartSessionMain(sid string) {
+func (a *app) restartWorkspaceMain(sid string) {
 	a.act("已重启主终端", "重启 ", func() error {
-		updated, err := a.cli.RestartSession(sid)
+		updated, err := a.cli.RestartWorkspace(sid)
 		if err != nil {
 			return err
 		}
 		a.update(func() {
-			a.upsertSession(updated)
+			a.upsertWorkspace(updated)
 			a.invalidateDiff(sid)
 		})
 		return nil
@@ -987,9 +987,9 @@ func (a *app) reopenShellTab(sid, oldTID string) {
 		return
 	}
 	cwd := ""
-	if cur := a.findSession(sid); cur != nil {
+	if cur := a.findWorkspace(sid); cur != nil {
 		if cwd = a.terminalLiveDir(cur, oldTID); cwd == "" {
-			cwd = liveSessionDir(cur)
+			cwd = liveWorkspaceDir(cur)
 		}
 	}
 	go func() {
@@ -1001,11 +1001,11 @@ func (a *app) reopenShellTab(sid, oldTID string) {
 		if oldTID != "" && oldTID != "agent" {
 			_ = a.cli.CloseTerminal(sid, oldTID)
 		}
-		s, gErr := a.cli.GetSession(sid)
+		s, gErr := a.cli.GetWorkspace(sid)
 		a.update(func() {
 			a.closeTermEntry(termKey(sid, oldTID))
-			if cur := a.findSession(sid); cur != nil {
-				su := a.sessionViewState(cur)
+			if cur := a.findWorkspace(sid); cur != nil {
+				su := a.workspaceViewState(cur)
 				if leaf := su.findLeafByTID(oldTID); leaf != nil {
 					if idx := slices.Index(leaf.tabs, oldTID); idx >= 0 {
 						leaf.tabs[idx] = tm.ID
@@ -1017,9 +1017,9 @@ func (a *app) reopenShellTab(sid, oldTID string) {
 				}
 			}
 			if gErr == nil {
-				a.upsertSession(s)
-				if cur := a.findSession(sid); cur != nil {
-					a.sessionViewState(cur)
+				a.upsertWorkspace(s)
+				if cur := a.findWorkspace(sid); cur != nil {
+					a.workspaceViewState(cur)
 				}
 			}
 			a.saveLayoutIfChanged()
@@ -1029,11 +1029,11 @@ func (a *app) reopenShellTab(sid, oldTID string) {
 
 // closeActivePaneOrTab 关闭当前聚焦标签（多标签时）或当前分屏窗格（⌘W，主终端不会被删）。
 func (a *app) closeActivePaneOrTab() {
-	s := a.selSession()
+	s := a.selWorkspace()
 	if s == nil {
 		return
 	}
-	su := a.sessionViewState(s)
+	su := a.workspaceViewState(s)
 	leaf := su.focusedLeaf()
 	if leaf == nil {
 		return
@@ -1052,11 +1052,11 @@ func (a *app) closeActivePaneOrTab() {
 }
 
 func (a *app) switchTabDelta(delta int) {
-	s := a.selSession()
+	s := a.selWorkspace()
 	if s == nil {
 		return
 	}
-	su := a.sessionViewState(s)
+	su := a.workspaceViewState(s)
 	leaf := su.focusedLeaf()
 	if leaf == nil || len(leaf.tabs) <= 1 {
 		return
@@ -1071,11 +1071,11 @@ func (a *app) switchTabDelta(delta int) {
 }
 
 func (a *app) focusPaneDelta(delta int) {
-	s := a.selSession()
+	s := a.selWorkspace()
 	if s == nil {
 		return
 	}
-	su := a.sessionViewState(s)
+	su := a.workspaceViewState(s)
 	su.zoomedPaneID = ""
 	ls := su.leaves()
 	if len(ls) <= 1 {
@@ -1094,11 +1094,11 @@ func (a *app) focusPaneDelta(delta int) {
 }
 
 func (a *app) togglePaneZoom() {
-	s := a.selSession()
+	s := a.selWorkspace()
 	if s == nil {
 		return
 	}
-	su := a.sessionViewState(s)
+	su := a.workspaceViewState(s)
 	if !su.isSplit() {
 		su.zoomedPaneID = ""
 		return
@@ -1115,11 +1115,11 @@ func (a *app) focusPaneDirection(dx, dy int) {
 	if dx == 0 && dy == 0 {
 		return
 	}
-	s := a.selSession()
+	s := a.selWorkspace()
 	if s == nil {
 		return
 	}
-	su := a.sessionViewState(s)
+	su := a.workspaceViewState(s)
 	su.zoomedPaneID = ""
 	if len(su.leaves()) <= 1 {
 		return
@@ -1274,7 +1274,7 @@ func shortenTabTitle(title string, maxRunes int) string {
 
 // ── 终端工作区视图（cmux 分窗格标签条，无全局冗余顶栏）──
 
-func (a *app) termTabLabel(s *client.Session, tm *client.SessionTerminal) string {
+func (a *app) termTabLabel(s *client.Workspace, tm *client.WorkspaceTerminal) string {
 	if tm == nil {
 		return "shell"
 	}
@@ -1291,7 +1291,7 @@ func (a *app) termTabLabel(s *client.Session, tm *client.SessionTerminal) string
 	}
 	dir := tm.Cwd
 	if dir == "" {
-		dir = liveSessionDir(s)
+		dir = liveWorkspaceDir(s)
 	}
 	if dir != "" {
 		return compactTailPath(dir)
@@ -1334,8 +1334,8 @@ func compactTailPath(p string) string {
 	return base
 }
 
-func (a *app) terminalWorkspace(c *ui.Context, t *ui.Theme, s *client.Session) {
-	su := a.sessionViewState(s)
+func (a *app) terminalWorkspace(c *ui.Context, t *ui.Theme, s *client.Workspace) {
+	su := a.workspaceViewState(s)
 
 	ui.Column(c).Fill().Background(ui.Hex(tkTerminalBg)).Children(func() {
 		if len(s.Terminals) == 0 {
@@ -1356,7 +1356,7 @@ func (a *app) terminalWorkspace(c *ui.Context, t *ui.Theme, s *client.Session) {
 	})
 }
 
-func (a *app) renderPaneTree(c *ui.Context, t *ui.Theme, s *client.Session, su *sessionUI, node *paneNode, multiPane, atTop, atLeft, atRight bool) {
+func (a *app) renderPaneTree(c *ui.Context, t *ui.Theme, s *client.Workspace, su *workspaceUI, node *paneNode, multiPane, atTop, atLeft, atRight bool) {
 	if node == nil {
 		return
 	}
@@ -1379,7 +1379,7 @@ func (a *app) renderPaneTree(c *ui.Context, t *ui.Theme, s *client.Session, su *
 		SplitReset(50).Grow(1).Fill()
 }
 
-func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Session, su *sessionUI, leaf *paneNode, multiPane, atTop, atLeft, atRight, hasTopAccent bool) {
+func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Workspace, su *workspaceUI, leaf *paneNode, multiPane, atTop, atLeft, atRight, hasTopAccent bool) {
 	barH := float32(30)
 	if atTop {
 		barH = titleBarHeight
@@ -1483,7 +1483,7 @@ func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Session, su
 		if !s.Alive && slices.Contains(leaf.tabs, "agent") {
 			ui.Button(c.Key("pane-restart-main-"+leaf.id), "↻ 重启").Height(22).Radius(5).FontSize(11).
 				Tooltip("主终端已退出，重新拉起（epoch +1）").
-				OnClick(func() { a.restartSessionMain(s.ID) })
+				OnClick(func() { a.restartWorkspaceMain(s.ID) })
 		}
 
 		iconButton(c, "pane-split-h-"+leaf.id, iconSplitRight, 14, 24, 22, "左右分屏", "左右分屏 ⌘D",
@@ -1518,7 +1518,7 @@ func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Session, su
 	})
 }
 
-func (a *app) renderTermPane(c *ui.Context, t *ui.Theme, s *client.Session, su *sessionUI, leaf *paneNode, tm *client.SessionTerminal, multiPane, atTop, atLeft, atRight bool) {
+func (a *app) renderTermPane(c *ui.Context, t *ui.Theme, s *client.Workspace, su *workspaceUI, leaf *paneNode, tm *client.WorkspaceTerminal, multiPane, atTop, atLeft, atRight bool) {
 	if tm == nil {
 		return
 	}
@@ -1604,7 +1604,7 @@ func (a *app) renderTermPane(c *ui.Context, t *ui.Theme, s *client.Session, su *
 	})
 }
 
-func (a *app) termExitedBar(c *ui.Context, t *ui.Theme, s *client.Session, tm *client.SessionTerminal, entry *termEntry, exitCode int) {
+func (a *app) termExitedBar(c *ui.Context, t *ui.Theme, s *client.Workspace, tm *client.WorkspaceTerminal, entry *termEntry, exitCode int) {
 	statusCol := t.TextMuted
 	if exitCode != 0 {
 		statusCol = ui.Hex(tkDanger)
@@ -1632,18 +1632,18 @@ func (a *app) termExitedBar(c *ui.Context, t *ui.Theme, s *client.Session, tm *c
 				}
 			}
 			ui.PrimaryButton(c.Key("term-exit-restart-"+entry.key), "↻ 重启").Height(24).Radius(5).FontSize(11).
-				OnClick(func() { a.restartSessionMain(s.ID) })
+				OnClick(func() { a.restartWorkspaceMain(s.ID) })
 			if s.Agent != "shell" {
 				ui.Button(c.Key("term-exit-shell-"+entry.key), "❯ 新开 Shell").Height(24).Radius(5).FontSize(11).
 					OnClick(func() { a.addShellTab(s.ID) })
 			}
-			archLabel := "关闭会话"
+			archLabel := "关闭工作区"
 			if s.Kind == "worktree" {
 				archLabel = "归档 Worktree"
 			}
 			ui.Button(c.Key("term-exit-arch-"+entry.key), archLabel).Height(24).Radius(5).FontSize(11).
 				TextColor(ui.Hex(tkDanger)).
-				OnClick(func() { a.archiveSession(s.ID) })
+				OnClick(func() { a.archiveWorkspace(s.ID) })
 			return
 		}
 

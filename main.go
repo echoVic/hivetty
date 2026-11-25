@@ -1,4 +1,4 @@
-// agentor — 终端优先的轻量并行 agent 工作台（MyGo v0.10.0 native UI）。
+// Hivetty — 终端优先的轻量并行 agent 工作台（MyGo v0.10.0 native UI）。
 //
 // 定位：首先是一把开箱即用的原生终端（Ghostty VT + GPU 渲染 + 多 Tab/分屏），
 // 其次是轻量化的 herdr（daemon 持久托管 PTY、关窗不死、语义状态检测），
@@ -6,9 +6,9 @@
 //
 // 用法：
 //
-//	agentor                      # 单命令直接启动：自动连接/拉起 daemon 并打开本地终端
-//	agentor -repo /path/to/repo  # 指定仓库或目录
-//	agentor -daemon              # 仅以无头 daemon 模式运行
+//	hivetty                      # 单命令直接启动：自动连接/拉起 daemon 并打开本地终端
+//	hivetty -repo /path/to/repo  # 指定仓库或目录
+//	hivetty -daemon              # 仅以无头 daemon 模式运行
 package main
 
 import (
@@ -29,8 +29,8 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
-	"agentor/client"
-	"agentor/engine"
+	"github.com/echoVic/hivetty/client"
+	"github.com/echoVic/hivetty/engine"
 )
 
 // ── Design Tokens（cmux 深色风格）──
@@ -129,7 +129,7 @@ type app struct {
 	stopDaemon  func()
 	skipDial    bool // 单测中跳过 WS 实际网络拨号
 
-	sessions []client.Session
+	workspaces []client.Workspace
 	agents   []client.Agent
 	selID    string
 	selRow   int
@@ -143,7 +143,7 @@ type app struct {
 
 	// 终端多 Tab / 分屏缓存与字体缩放
 	termViews    map[string]*termEntry
-	sessionUIs   map[string]*sessionUI
+	workspaceUIs   map[string]*workspaceUI
 	termFontSize float32
 
 	// 终端搜索栏
@@ -166,7 +166,7 @@ type app struct {
 	comments     map[string][]*diffComment
 	commentSeq   int
 
-	// 新建 Worktree / Agent 会话弹窗（⇧⌘N）
+	// 新建 Worktree / Agent 工作区弹窗（⇧⌘N）
 	createOpen bool
 	fKind      int
 	fName      string
@@ -299,36 +299,36 @@ func reviewMini(v string) (string, ui.Color) {
 	}
 }
 
-func (a *app) findSession(sid string) *client.Session {
-	for i := range a.sessions {
-		if a.sessions[i].ID == sid {
-			return &a.sessions[i]
+func (a *app) findWorkspace(sid string) *client.Workspace {
+	for i := range a.workspaces {
+		if a.workspaces[i].ID == sid {
+			return &a.workspaces[i]
 		}
 	}
 	return nil
 }
 
-func (a *app) selSession() *client.Session {
-	if s := a.findSession(a.selID); s != nil {
+func (a *app) selWorkspace() *client.Workspace {
+	if s := a.findWorkspace(a.selID); s != nil {
 		return s
 	}
-	if len(a.sessions) > 0 {
-		return &a.sessions[0]
+	if len(a.workspaces) > 0 {
+		return &a.workspaces[0]
 	}
 	return nil
 }
 
-func (a *app) selectSession(sid string) {
+func (a *app) selectWorkspace(sid string) {
 	a.selID = sid
 	a.clearConfirm()
 	a.resetTermSearch()
 
-	if s := a.findSession(sid); s != nil && s.UnreadCount > 0 {
+	if s := a.findWorkspace(sid); s != nil && s.UnreadCount > 0 {
 		s.UnreadCount = 0
 		if !a.skipDial && a.cli != nil {
 			go func() {
-				if updated, err := a.cli.MarkSessionRead(sid); err == nil {
-					a.update(func() { a.upsertSession(updated) })
+				if updated, err := a.cli.MarkWorkspaceRead(sid); err == nil {
+					a.update(func() { a.upsertWorkspace(updated) })
 				}
 			}()
 		}
@@ -336,33 +336,33 @@ func (a *app) selectSession(sid string) {
 	a.saveLayoutIfChanged()
 }
 
-func (a *app) upsertSession(s client.Session) {
-	for i := range a.sessions {
-		if a.sessions[i].ID == s.ID {
-			a.sessions[i] = s
+func (a *app) upsertWorkspace(s client.Workspace) {
+	for i := range a.workspaces {
+		if a.workspaces[i].ID == s.ID {
+			a.workspaces[i] = s
 			return
 		}
 	}
-	a.sessions = append(a.sessions, s)
+	a.workspaces = append(a.workspaces, s)
 }
 
-func (a *app) removeSessionLocal(sid string) {
-	a.closeSessionTermEntries(sid)
-	delete(a.sessionUIs, sid)
+func (a *app) removeWorkspaceLocal(sid string) {
+	a.closeWorkspaceTermEntries(sid)
+	delete(a.workspaceUIs, sid)
 	delete(a.comments, sid)
 	delete(a.diffCwd, sid)
 	a.invalidateDiff(sid)
-	out := a.sessions[:0]
-	for _, s := range a.sessions {
+	out := a.workspaces[:0]
+	for _, s := range a.workspaces {
 		if s.ID != sid {
 			out = append(out, s)
 		}
 	}
-	a.sessions = out
+	a.workspaces = out
 	if a.selID == sid {
 		a.selID = ""
-		if len(a.sessions) > 0 {
-			a.selID = a.sessions[0].ID
+		if len(a.workspaces) > 0 {
+			a.selID = a.workspaces[0].ID
 		}
 	}
 	a.saveLayoutIfChanged()
@@ -390,8 +390,8 @@ func (a *app) connect() {
 			return
 		}
 		h, herr := a.cli.HealthInfo()
-		ags, _ := a.cli.AgentsV1()
-		ss, lerr := a.cli.ListSessions()
+		ags, _ := a.cli.Agents()
+		ss, lerr := a.cli.ListWorkspaces()
 		if lerr != nil {
 			a.update(func() {
 				a.connecting = false
@@ -401,16 +401,16 @@ func (a *app) connect() {
 			return
 		}
 
-		// 终端优先：若 daemon 里还没有任何会话，自动在当前目录开一个默认 shell 终端！
+		// 终端优先：若 daemon 里还没有任何工作区，自动在当前目录开一个默认 shell 终端！
 		if len(ss) == 0 && herr == nil {
 			name := filepath.Base(h.Repo)
 			if name == "" || name == "." || name == string(filepath.Separator) {
 				name = "shell"
 			}
-			if created, cerr := a.cli.CreateSession(client.CreateSessionRequest{
+			if created, cerr := a.cli.CreateWorkspace(client.CreateWorkspaceRequest{
 				Name: name, Agent: "shell", Kind: "local",
 			}); cerr == nil {
-				ss = []client.Session{created}
+				ss = []client.Workspace{created}
 			}
 		}
 
@@ -432,9 +432,9 @@ func (a *app) connect() {
 				a.repoIsGit = h.Git
 			}
 			a.agents = ags
-			a.sessions = ss
+			a.workspaces = ss
 			a.reconcileLoadedLayout(ss)
-			a.syncSessionNotifications(ss)
+			a.syncWorkspaceNotifications(ss)
 			a.recordStates(ss, false)
 			a.saveLayoutIfChanged()
 		})
@@ -451,7 +451,7 @@ func (a *app) startPolling(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-tick.C:
-				ss, err := a.cli.ListSessions()
+				ss, err := a.cli.ListWorkspaces()
 				if a.win == nil {
 					continue
 				}
@@ -467,23 +467,23 @@ func (a *app) startPolling(ctx context.Context) {
 						}
 						return
 					}
-					changed := !a.connOK || a.errMsg != "" || !sessionsEqual(a.sessions, ss)
+					changed := !a.connOK || a.errMsg != "" || !workspacesEqual(a.workspaces, ss)
 					a.connOK = true
 					a.errMsg = ""
-					a.sessions = ss
+					a.workspaces = ss
 					if a.selID == "" && len(ss) > 0 {
 						a.selID = ss[0].ID
 						changed = true
 					}
-					a.syncSessionNotifications(ss)
+					a.syncWorkspaceNotifications(ss)
 					if !a.skipDial && a.cli != nil && a.win.IsFocused() {
-						if s := a.selSession(); s != nil && s.UnreadCount > 0 {
+						if s := a.selWorkspace(); s != nil && s.UnreadCount > 0 {
 							sid := s.ID
 							s.UnreadCount = 0
 							changed = true
 							go func() {
-								if updated, mErr := a.cli.MarkSessionRead(sid); mErr == nil {
-									a.update(func() { a.upsertSession(updated) })
+								if updated, mErr := a.cli.MarkWorkspaceRead(sid); mErr == nil {
+									a.update(func() { a.upsertWorkspace(updated) })
 								}
 							}()
 						}
@@ -499,7 +499,7 @@ func (a *app) startPolling(ctx context.Context) {
 	}()
 }
 
-func notifyEqual(a, b *client.SessionNotification) bool {
+func notifyEqual(a, b *client.WorkspaceNotification) bool {
 	if a == nil && b == nil {
 		return true
 	}
@@ -509,7 +509,7 @@ func notifyEqual(a, b *client.SessionNotification) bool {
 	return a.Title == b.Title && a.Body == b.Body && a.At.Equal(b.At)
 }
 
-func sessionsEqual(a, b []client.Session) bool {
+func workspacesEqual(a, b []client.Workspace) bool {
 	if len(a) != len(b) {
 		return false
 	}
@@ -529,9 +529,9 @@ func sessionsEqual(a, b []client.Session) bool {
 }
 
 func (a *app) markLocalUnread(sid, title, body string) {
-	if s := a.findSession(sid); s != nil {
+	if s := a.findWorkspace(sid); s != nil {
 		s.UnreadCount++
-		s.LastNotify = &client.SessionNotification{
+		s.LastNotify = &client.WorkspaceNotification{
 			Title: title,
 			Body:  body,
 			At:    time.Now(),
@@ -539,7 +539,7 @@ func (a *app) markLocalUnread(sid, title, body string) {
 	}
 }
 
-func (a *app) recordStates(ss []client.Session, notifyBlocked bool) {
+func (a *app) recordStates(ss []client.Workspace, notifyBlocked bool) {
 	if a.prevStates == nil {
 		a.prevStates = map[string]string{}
 	}
@@ -564,8 +564,8 @@ func (a *app) recordStates(ss []client.Session, notifyBlocked bool) {
 					if !a.skipDial && a.cli != nil {
 						sid, sName := s.ID, s.Name
 						go func() {
-							if updated, err := a.cli.NotifySession(sid, sName, detail); err == nil {
-								a.update(func() { a.upsertSession(updated) })
+							if updated, err := a.cli.NotifyWorkspace(sid, sName, detail); err == nil {
+								a.update(func() { a.upsertWorkspace(updated) })
 							}
 						}()
 					}
@@ -582,13 +582,13 @@ func (a *app) quickNewWorkspace() {
 		return
 	}
 	dir := a.repoDir
-	if cur := a.selSession(); cur != nil {
+	if cur := a.selWorkspace(); cur != nil {
 		if d := a.paneLiveDir(cur, ""); d != "" {
 			dir = d
 		}
 	}
 	go func() {
-		s, err := a.cli.CreateSession(client.CreateSessionRequest{
+		s, err := a.cli.CreateWorkspace(client.CreateWorkspaceRequest{
 			Agent: "shell",
 			Kind:  "local",
 			Dir:   dir,
@@ -598,17 +598,17 @@ func (a *app) quickNewWorkspace() {
 				a.notifyErr("新建工作区失败", err)
 				return
 			}
-			a.upsertSession(s)
-			a.selectSession(s.ID)
+			a.upsertWorkspace(s)
+			a.selectWorkspace(s.ID)
 		})
 	}()
 }
 
 // jumpToLatestUnread 一键跳转到最新收到通知（或处于 blocked）的工作区（⇧⌘U）。
 func (a *app) jumpToLatestUnread() {
-	var best *client.Session
-	for i := range a.sessions {
-		s := &a.sessions[i]
+	var best *client.Workspace
+	for i := range a.workspaces {
+		s := &a.workspaces[i]
 		if s.UnreadCount <= 0 {
 			continue
 		}
@@ -621,22 +621,22 @@ func (a *app) jumpToLatestUnread() {
 		}
 	}
 	if best == nil {
-		for i := range a.sessions {
-			if a.sessions[i].AgentState == "blocked" {
-				best = &a.sessions[i]
+		for i := range a.workspaces {
+			if a.workspaces[i].AgentState == "blocked" {
+				best = &a.workspaces[i]
 				break
 			}
 		}
 	}
 	if best != nil {
-		a.selectSession(best.ID)
+		a.selectWorkspace(best.ID)
 	} else {
 		a.notify("暂无未读通知")
 	}
 }
 
 func (a *app) openRename(sid string) {
-	s := a.findSession(sid)
+	s := a.findWorkspace(sid)
 	if s == nil {
 		return
 	}
@@ -647,7 +647,7 @@ func (a *app) openRename(sid string) {
 }
 
 func (a *app) openRenameCurrent() {
-	if s := a.selSession(); s != nil {
+	if s := a.selWorkspace(); s != nil {
 		a.openRename(s.ID)
 	}
 }
@@ -682,14 +682,14 @@ func (a *app) submitRename() {
 	}
 	sid := a.renameSID
 	if a.skipDial || a.cli == nil {
-		if s := a.findSession(sid); s != nil {
+		if s := a.findWorkspace(sid); s != nil {
 			s.Name = name
 		}
 		a.renameOpen = false
 		return
 	}
 	go func() {
-		updated, err := a.cli.RenameSession(sid, name)
+		updated, err := a.cli.RenameWorkspace(sid, name)
 		a.update(func() {
 			if err != nil {
 				a.renameErr = err.Error()
@@ -697,22 +697,22 @@ func (a *app) submitRename() {
 			}
 			a.renameOpen = false
 			a.renameErr = ""
-			a.upsertSession(updated)
+			a.upsertWorkspace(updated)
 		})
 	}()
 }
 
 func (a *app) totalUnread() int {
 	n := 0
-	for i := range a.sessions {
-		if a.sessions[i].UnreadCount > 0 {
+	for i := range a.workspaces {
+		if a.workspaces[i].UnreadCount > 0 {
 			n++
 		}
 	}
 	return n
 }
 
-func liveSessionDir(s *client.Session) string {
+func liveWorkspaceDir(s *client.Workspace) string {
 	if s == nil {
 		return ""
 	}
@@ -771,7 +771,7 @@ func formatPortsCompact(ports []int) string {
 	return strings.Join(parts, " ")
 }
 
-func latestNotifyLine(s *client.Session) string {
+func latestNotifyLine(s *client.Workspace) string {
 	if s == nil || s.LastNotify == nil {
 		return ""
 	}
@@ -802,27 +802,27 @@ func (a *app) act(okMsg, failLabel string, fn func() error) {
 	}()
 }
 
-func (a *app) archiveSession(sid string) {
-	a.archiveSessionWithFeedback(sid, true)
+func (a *app) archiveWorkspace(sid string) {
+	a.archiveWorkspaceWithFeedback(sid, true)
 }
 
-func (a *app) archiveSessionQuiet(sid string) {
-	a.archiveSessionWithFeedback(sid, false)
+func (a *app) archiveWorkspaceQuiet(sid string) {
+	a.archiveWorkspaceWithFeedback(sid, false)
 }
 
-func (a *app) archiveSessionWithFeedback(sid string, showToast bool) {
+func (a *app) archiveWorkspaceWithFeedback(sid string, showToast bool) {
 	if sid == "" {
 		return
 	}
 	if a.skipDial || a.cli == nil {
-		a.removeSessionLocal(sid)
+		a.removeWorkspaceLocal(sid)
 		if showToast {
-			a.notify("已归档会话")
+			a.notify("已关闭工作区")
 		}
 		return
 	}
 	go func() {
-		err := a.cli.ArchiveSession(sid)
+		err := a.cli.ArchiveWorkspace(sid)
 		a.update(func() {
 			if err != nil {
 				var de *client.DirtyWorktreeError
@@ -835,9 +835,9 @@ func (a *app) archiveSessionWithFeedback(sid string, showToast bool) {
 				}
 				return
 			}
-			a.removeSessionLocal(sid)
+			a.removeWorkspaceLocal(sid)
 			if showToast {
-				a.notify("已归档会话")
+				a.notify("已关闭工作区")
 			}
 		})
 	}()
@@ -849,17 +849,17 @@ func (a *app) refreshAll() {
 		return
 	}
 	a.act("已刷新", "刷新 ", func() error {
-		ss, err := a.cli.ListSessions()
+		ss, err := a.cli.ListWorkspaces()
 		if err != nil {
 			return err
 		}
-		ags, _ := a.cli.AgentsV1()
+		ags, _ := a.cli.Agents()
 		a.update(func() {
-			a.sessions = ss
+			a.workspaces = ss
 			if len(ags) > 0 {
 				a.agents = ags
 			}
-			if s := a.selSession(); s != nil && a.diffOpen {
+			if s := a.selWorkspace(); s != nil && a.diffOpen {
 				a.invalidateDiff(s.ID)
 			}
 		})
@@ -949,7 +949,7 @@ func (a *app) view(c *ui.Context) {
 		a.rightColumn(c, t)
 	}
 
-	ui.Modal(c, &a.createOpen, func() { a.newSessionModal(c, t) })
+	ui.Modal(c, &a.createOpen, func() { a.newWorkspaceModal(c, t) })
 	ui.Modal(c, &a.renameOpen, func() { a.renameModal(c, t) })
 	ui.Modal(c, &a.paletteOpen, func() { a.commandPaletteModal(c, t) })
 }
@@ -1002,7 +1002,7 @@ func (a *app) registerShortcuts(c *ui.Context) {
 		a.openRenameCurrent()
 	})
 	c.OnWindowShortcut(ui.Cmd, ui.KeyT, func() {
-		if s := a.selSession(); s != nil {
+		if s := a.selWorkspace(); s != nil {
 			a.addShellTab(s.ID)
 		}
 	})
@@ -1034,7 +1034,7 @@ func (a *app) registerShortcuts(c *ui.Context) {
 		if a.activeTerminal() != nil {
 			a.termFinding = true
 		} else if a.diffOpen {
-			if s := a.selSession(); s != nil {
+			if s := a.selWorkspace(); s != nil {
 				if d := a.diffMap[s.ID]; d != nil {
 					if path := a.diffFile[s.ID]; path != "" {
 						if pd := a.diffStates[s.ID+"\x00"+path]; pd != nil && pd.state != nil {
@@ -1048,8 +1048,8 @@ func (a *app) registerShortcuts(c *ui.Context) {
 	for i := range 9 {
 		idx := i
 		c.OnWindowShortcut(ui.Cmd, ui.Key1+ui.Key(idx), func() {
-			if idx < len(a.sessions) {
-				a.selectSession(a.sessions[idx].ID)
+			if idx < len(a.workspaces) {
+				a.selectWorkspace(a.workspaces[idx].ID)
 			}
 		})
 	}
@@ -1095,7 +1095,7 @@ func (a *app) titleBarQuickControls(c *ui.Context, t *ui.Theme) {
 }
 
 func (a *app) rightColumn(c *ui.Context, t *ui.Theme) {
-	cur := a.selSession()
+	cur := a.selWorkspace()
 	ui.Column(c).Fill().Background(ui.Hex(tkBg)).Children(func() {
 		// 非终端状态且侧栏收起时，保留透明顶栏用于避让红绿灯、拖拽窗口和展开侧栏；
 		// 进入终端后顶部高度全部交给终端标签栏（38px，与左侧栏红绿灯行齐平）。
@@ -1135,7 +1135,7 @@ func (a *app) sidebar(c *ui.Context, t *ui.Theme) {
 			a.titleBarQuickControls(c, t)
 		})
 
-		if len(a.sessions) == 0 {
+		if len(a.workspaces) == 0 {
 			ui.Column(c).Grow(1).FillWidth().Center().Gap(8).Children(func() {
 				if a.connecting {
 					ui.Spinner(c)
@@ -1148,24 +1148,24 @@ func (a *app) sidebar(c *ui.Context, t *ui.Theme) {
 			})
 		} else {
 			a.selRow = -1
-			for i, s := range a.sessions {
+			for i, s := range a.workspaces {
 				if s.ID == a.selID {
 					a.selRow = i
 					break
 				}
 			}
 			a.listSt.Selected = &a.selRow
-			a.listSt.Key = func(i int) any { return a.sessions[i].ID }
-			a.listSt.Label = func(i int) string { return a.sessions[i].Name }
+			a.listSt.Key = func(i int) any { return a.workspaces[i].ID }
+			a.listSt.Label = func(i int) string { return a.workspaces[i].Name }
 
-			list := ui.List(c.Key("session-list"), &a.listSt, len(a.sessions)).
+			list := ui.List(c.Key("workspace-list"), &a.listSt, len(a.workspaces)).
 				Grow(1).FillWidth().Padding(4, 8, 4, 8).Gap(2).
 				Rows(func(row ui.ListRow) {
-					a.sessionRow(row, t, &a.sessions[row.Index])
+					a.workspaceRow(row, t, &a.workspaces[row.Index])
 				})
 
-			if list.Changed() && a.selRow >= 0 && a.selRow < len(a.sessions) {
-				a.selectSession(a.sessions[a.selRow].ID)
+			if list.Changed() && a.selRow >= 0 && a.selRow < len(a.workspaces) {
+				a.selectWorkspace(a.workspaces[a.selRow].ID)
 			}
 		}
 
@@ -1173,7 +1173,7 @@ func (a *app) sidebar(c *ui.Context, t *ui.Theme) {
 		ui.Row(c).FillWidth().Height(30).Padding(0, 8, 2, 8).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Button(c.Key("sb-new-wt"), "＋ Worktree").Height(22).Radius(5).FontSize(11).
 				Background(ui.Transparent).TextColor(t.TextMuted).
-				Disabled(!a.connOK).Tooltip("新建 Worktree 隔离分支 / Agent 会话 ⇧⌘N").
+				Disabled(!a.connOK).Tooltip("新建 Worktree / Agent 工作区 ⇧⌘N").
 				OnClick(a.openCreate)
 			ui.Spacer(c)
 
@@ -1224,7 +1224,7 @@ func cmuxStateMeta(st string, sel bool) (sym, label string, col ui.Color) {
 	}
 }
 
-func (a *app) sessionRow(row ui.ListRow, t *ui.Theme, s *client.Session) {
+func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, s *client.Workspace) {
 	c := row.Context
 	sel := row.Selected()
 	unread := s.UnreadCount > 0 && !sel
@@ -1260,11 +1260,11 @@ func (a *app) sessionRow(row ui.ListRow, t *ui.Theme, s *client.Session) {
 			a.openCreate()
 		}
 		if m.Item("查看 Diff 评审").Chosen() {
-			a.selectSession(s.ID)
+			a.selectWorkspace(s.ID)
 			a.diffOpen = true
 		}
 		if m.Item("重启主终端").Chosen() {
-			a.restartSessionMain(s.ID)
+			a.restartWorkspaceMain(s.ID)
 		}
 		m.Separator()
 		archLabel := "关闭工作区"
@@ -1272,7 +1272,7 @@ func (a *app) sessionRow(row ui.ListRow, t *ui.Theme, s *client.Session) {
 			archLabel = "归档并清理 Worktree"
 		}
 		if m.Item(archLabel).Danger().Chosen() {
-			a.archiveSession(s.ID)
+			a.archiveWorkspace(s.ID)
 		}
 	})
 
@@ -1305,7 +1305,7 @@ func (a *app) sessionRow(row ui.ListRow, t *ui.Theme, s *client.Session) {
 
 	dirs := s.DirEntries
 	if len(dirs) == 0 {
-		if d := liveSessionDir(s); d != "" || s.Branch != "" {
+		if d := liveWorkspaceDir(s); d != "" || s.Branch != "" {
 			dirs = []client.DirEntry{{Cwd: d, Branch: s.Branch, Dirty: s.Dirty}}
 		}
 	}
@@ -1339,7 +1339,7 @@ func (a *app) sessionRow(row ui.ListRow, t *ui.Theme, s *client.Session) {
 						archTip = "归档并清理 Worktree"
 					}
 					iconButton(c, "sb-close-"+s.ID, iconClose, 10, 18, 18, "关闭工作区 "+s.Name, archTip,
-						subCol, ui.Transparent, false, func() { a.archiveSession(s.ID) })
+						subCol, ui.Transparent, false, func() { a.archiveWorkspace(s.ID) })
 				}
 			})
 
@@ -1406,12 +1406,12 @@ func (a *app) sessionRow(row ui.ListRow, t *ui.Theme, s *client.Session) {
 	})
 
 	if card.RowClicked() {
-		a.selectSession(s.ID)
+		a.selectWorkspace(s.ID)
 	}
 }
 
 func (a *app) mainArea(c *ui.Context, t *ui.Theme) {
-	if a.connecting && len(a.sessions) == 0 {
+	if a.connecting && len(a.workspaces) == 0 {
 		ui.Column(c).Fill().Center().Gap(10).Children(func() {
 			ui.Spinner(c)
 			ui.Text(c, "正在启动本地终端工作台…").FontSize(13).TextColor(t.TextMuted)
@@ -1422,11 +1422,11 @@ func (a *app) mainArea(c *ui.Context, t *ui.Theme) {
 		a.errorState(c, t)
 		return
 	}
-	s := a.selSession()
+	s := a.selWorkspace()
 	if s == nil {
 		ui.Column(c).Fill().Center().Gap(12).Children(func() {
 			ui.Text(c, "还没有活跃工作区").FontSize(15).Bold()
-			ui.Text(c, "按 ⌘N 秒开终端工作区，或按 ⇧⌘N 新建 Worktree / Agent 会话").FontSize(12).TextColor(t.TextMuted)
+			ui.Text(c, "按 ⌘N 秒开终端工作区，或按 ⇧⌘N 新建 Worktree / Agent 工作区").FontSize(12).TextColor(t.TextMuted)
 			ui.Row(c).Gap(8).Children(func() {
 				ui.PrimaryButton(c.Key("empty-new-ws"), "＋ 新建工作区").OnClick(a.quickNewWorkspace)
 				ui.Button(c.Key("empty-new-wt"), "新建 Worktree / Agent…").OnClick(a.openCreate)
@@ -1451,7 +1451,7 @@ func (a *app) errorState(c *ui.Context, t *ui.Theme) {
 		if a.errMsg != "" {
 			ui.Text(c, a.errMsg).FontSize(12).TextColor(t.TextMuted)
 		}
-		ui.Text(c, "agentor -daemon -addr "+a.listenAddr).
+		ui.Text(c, "hivetty -daemon -addr "+a.listenAddr).
 			FontSize(12).Font("monospace").Background(ui.Hex(tkSurface)).Radius(6).Padding(6, 10, 6, 10)
 		ui.PrimaryButton(c.Key("err-reconnect"), "重连").OnClick(a.connect)
 	})
@@ -1517,7 +1517,7 @@ func main() {
 		leftSize:      240,
 		centerPct:     60,
 		termViews:     map[string]*termEntry{},
-		sessionUIs:    map[string]*sessionUI{},
+		workspaceUIs:    map[string]*workspaceUI{},
 		termFontSize:  defaultTermFontSize,
 		diffMap:       map[string]*client.Diff{},
 		diffFile:      map[string]string{},
@@ -1532,10 +1532,10 @@ func main() {
 
 	mygo.App.WhenReady(func() {
 		mygo.App.OnNotificationClick(func(id string) {
-			sid := strings.TrimPrefix(id, "agentor:")
+			sid := strings.TrimPrefix(id, "hivetty:")
 			a.update(func() {
-				if sid != "" && a.findSession(sid) != nil {
-					a.selectSession(sid)
+				if sid != "" && a.findWorkspace(sid) != nil {
+					a.selectWorkspace(sid)
 				}
 				if a.win != nil {
 					a.win.Focus()
@@ -1552,12 +1552,12 @@ func main() {
 				{Label: "新建终端工作区", Accelerator: "CmdOrCtrl+N", Click: func(*mygo.MenuItem, *mygo.Window) {
 					a.update(a.quickNewWorkspace)
 				}},
-				{Label: "新建 Worktree / Agent 会话…", Accelerator: "CmdOrCtrl+Shift+N", Click: func(*mygo.MenuItem, *mygo.Window) {
+				{Label: "新建 Worktree / Agent 工作区…", Accelerator: "CmdOrCtrl+Shift+N", Click: func(*mygo.MenuItem, *mygo.Window) {
 					a.update(a.openCreate)
 				}},
 				{Label: "新建终端标签页", Accelerator: "CmdOrCtrl+T", Click: func(*mygo.MenuItem, *mygo.Window) {
 					a.update(func() {
-						if s := a.selSession(); s != nil {
+						if s := a.selWorkspace(); s != nil {
 							a.addShellTab(s.ID)
 						}
 					})
@@ -1640,7 +1640,7 @@ func main() {
 		}))
 
 		win := mygo.NewWindow(mygo.WindowOptions{
-			Title:                "agentor",
+			Title:                "Hivetty",
 			Width:                defaultWindowWidth,
 			Height:               defaultWindowHeight,
 			MinWidth:             880,

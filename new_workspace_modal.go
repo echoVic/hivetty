@@ -6,10 +6,10 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"agentor/client"
+	"github.com/echoVic/hivetty/client"
 )
 
-// openCreate 打开新建 Worktree / Agent 会话弹窗（⇧⌘N），并按当前仓库与选中工作区预填默认项。
+// openCreate 打开新建 Worktree / Agent 工作区弹窗（⇧⌘N），并按当前仓库与选中工作区预填默认项。
 func (a *app) openCreate() {
 	a.createOpen = true
 	a.fErr = ""
@@ -18,8 +18,8 @@ func (a *app) openCreate() {
 	} else {
 		a.fKind = 1 // 本地目录
 	}
-	if s := a.selSession(); s != nil && liveSessionDir(s) != "" {
-		a.fDir = liveSessionDir(s)
+	if w := a.selWorkspace(); w != nil && liveWorkspaceDir(w) != "" {
+		a.fDir = liveWorkspaceDir(w)
 	} else {
 		a.fDir = a.repoDir
 	}
@@ -59,23 +59,23 @@ func parseAgentOption(opt string) string {
 	return strings.TrimSpace(opt)
 }
 
-// newSessionModal 渲染新建 Worktree / Agent 会话弹窗（ui.Modal + ui.Field）。
-func (a *app) newSessionModal(c *ui.Context, t *ui.Theme) {
+// newWorkspaceModal 渲染新建 Worktree / Agent 工作区弹窗（ui.Modal + ui.Field）。
+func (a *app) newWorkspaceModal(c *ui.Context, t *ui.Theme) {
 	ui.Column(c).Width(540).Background(ui.Hex(tkSurface)).Radius(10).Padding(24).Gap(14).Children(func() {
-		ui.Text(c, "新建 Worktree / Agent 会话").FontSize(18).Bold()
-		ui.Text(c, "日常打开本地终端直接按 ⌘N；这里用于创建 Worktree 并行分支或指定 Agent 会话").
+		ui.Text(c, "新建 Worktree / Agent 工作区").FontSize(18).Bold()
+		ui.Text(c, "日常打开本地终端直接按 ⌘N；这里用于创建 Worktree 并行分支或指定 Agent 工作区").
 			FontSize(12).TextColor(t.TextMuted)
 
 		ui.Field(c, "模式", func() {
-			ui.Segmented(c.Key("ns-kind"), &a.fKind, "Worktree 隔离", "本地目录").FillEqually().Label("会话模式")
+			ui.Segmented(c.Key("ns-kind"), &a.fKind, "Worktree 隔离", "本地目录").FillEqually().Label("工作区模式")
 		}).Description(func() string {
 			if a.fKind == 0 && !a.repoIsGit {
 				return "当前目录不是 git 仓库，无法创建 worktree，建议选「本地目录」"
 			}
 			if a.fKind == 0 {
-				return "自动创建独立 git worktree 与分支，可随时 ⌘D Diff 评审、回传批注、合并回 main"
+				return "自动创建独立 git worktree 与分支，可随时 ⇧⌘G Diff 评审、回传批注、合并回 main"
 			}
-			return "在指定项目目录直接开启一个会话（可手动切换任意项目路径）"
+			return "在指定项目目录直接开启一个工作区（可手动切换任意项目路径）"
 		}())
 
 		opts := make([]string, 0, len(a.agents))
@@ -116,12 +116,12 @@ func (a *app) newSessionModal(c *ui.Context, t *ui.Theme) {
 			})
 			ui.PrimaryButton(c.Key("ns-submit"), "创建并进入终端").
 				Disabled(a.fKind == 0 && !a.repoIsGit).
-				OnClick(a.submitNewSession)
+				OnClick(a.submitNewWorkspace)
 		})
 	})
 }
 
-func (a *app) submitNewSession() {
+func (a *app) submitNewWorkspace() {
 	agName := parseAgentOption(a.fAgent)
 	if agName == "" {
 		a.fErr = "请选择一个 Agent 或 Shell"
@@ -137,7 +137,7 @@ func (a *app) submitNewSession() {
 	}
 	a.fErr = ""
 
-	req := client.CreateSessionRequest{
+	req := client.CreateWorkspaceRequest{
 		Name:   strings.TrimSpace(a.fName),
 		Agent:  agName,
 		Branch: strings.TrimSpace(a.fBranch),
@@ -149,11 +149,11 @@ func (a *app) submitNewSession() {
 	}
 
 	go func() {
-		s, err := a.cli.CreateSession(req)
+		ws, err := a.cli.CreateWorkspace(req)
 		if err != nil {
 			a.update(func() {
 				a.fErr = err.Error()
-				a.notifyErr("创建会话失败", err)
+				a.notifyErr("创建工作区失败", err)
 			})
 			return
 		}
@@ -163,9 +163,9 @@ func (a *app) submitNewSession() {
 			a.fBranch = ""
 			a.fPrompt = ""
 			a.fErr = ""
-			a.upsertSession(s)
-			a.selectSession(s.ID)
-			a.notify(fmt.Sprintf("已创建会话：%s", s.Name))
+			a.upsertWorkspace(ws)
+			a.selectWorkspace(ws.ID)
+			a.notify(fmt.Sprintf("已创建工作区：%s", ws.Name))
 		})
 	}()
 }

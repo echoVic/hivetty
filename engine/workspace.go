@@ -12,13 +12,13 @@ import (
 	"sync"
 	"time"
 
-	"agentor/engine/pty"
+	"github.com/echoVic/hivetty/engine/pty"
 )
 
-// 会话类型、运行状态与评审状态常量。
+// 工作区类型、运行状态与评审状态常量。
 const (
-	SessionKindLocal    = "local"    // 直接在仓库目录里开终端，不建 worktree
-	SessionKindWorktree = "worktree" // 独立 git worktree + 分支
+	WorkspaceKindLocal    = "local"    // 直接在目录里开终端，不建 worktree
+	WorkspaceKindWorktree = "worktree" // 独立 git worktree + 分支
 
 	AgentStateWorking = "working"
 	AgentStateBlocked = "blocked"
@@ -30,12 +30,12 @@ const (
 	ReviewRejected = "rejected"
 	ReviewMerged   = "merged"
 
-	// MainTerminalID 是会话主终端的固定 ID（兼容 M0 的 /terminals/agent/ws）。
+	// MainTerminalID 是工作区主终端的固定 ID（兼容 /terminals/agent/ws）。
 	MainTerminalID = "agent"
 )
 
-// ErrNotApproved 表示会话尚未评审通过，不允许合并（合并闸永远在人）。
-var ErrNotApproved = errors.New("engine: 会话尚未评审通过，不能合并")
+// ErrNotApproved 表示工作区尚未评审通过，不允许合并（合并闸永远在人）。
+var ErrNotApproved = errors.New("engine: 工作区尚未评审通过，不能合并")
 
 // StateReason 解释一次 agent_state 判定的依据（供 GUI 悬停查看）。
 type StateReason struct {
@@ -45,8 +45,8 @@ type StateReason struct {
 	At     time.Time `json:"at"`
 }
 
-// SessionTerminal 是会话里的一个 PTY 终端。
-type SessionTerminal struct {
+// WorkspaceTerminal 是工作区里的一个 PTY 终端。
+type WorkspaceTerminal struct {
 	ID        string
 	Role      string // "agent" | "shell"
 	Title     string
@@ -87,15 +87,15 @@ type DirEntry struct {
 	Dirty  bool   `json:"dirty,omitempty"`
 }
 
-// SessionNotification 表示工作区收到的一条最近通知（OSC 9/777、Bell、blocked 确认或 CLI 推送）。
-type SessionNotification struct {
+// WorkspaceNotification 表示工作区收到的一条最近通知（OSC 9/777、Bell、blocked 确认或 CLI 推送）。
+type WorkspaceNotification struct {
 	Title string    `json:"title,omitempty"`
 	Body  string    `json:"body"`
 	At    time.Time `json:"at"`
 }
 
-// SessionInfo 是会话的只读快照（可安全复制，供 API/GUI 使用）。
-type SessionInfo struct {
+// WorkspaceInfo 是工作区的只读快照（可安全复制，供 API/GUI 使用）。
+type WorkspaceInfo struct {
 	ID, Name, Kind, Branch, Dir, Agent string
 	Cwd                                string
 	Dirty                              bool
@@ -103,7 +103,7 @@ type SessionInfo struct {
 	Ports                              []int
 	StatusText                         string
 	UnreadCount                        int
-	LastNotify                         *SessionNotification
+	LastNotify                         *WorkspaceNotification
 	Epoch                              int
 	ReviewState, ReviewNote            string
 	AgentState                         string
@@ -122,9 +122,9 @@ type cachedBranchEntry struct {
 	at     time.Time
 }
 
-// Session 是一个工作会话：目录（仓库或 worktree）+ 一个主 agent 终端 + 若干辅助终端 + 评审状态。
+// Workspace 是一个终端工作区：目录（项目目录或 worktree）+ 一个主终端 + 若干辅助终端 + 评审状态。
 // ID/Kind/Dir/Agent/CreatedAt 创建后不变；Name/Branch 及动态元数据由 mu 保护，请用 Info() 读取。
-type Session struct {
+type Workspace struct {
 	ID        string
 	Name      string
 	Kind      string
@@ -139,11 +139,11 @@ type Session struct {
 	customName  bool
 	statusText  string
 	unread      int
-	lastNotify  *SessionNotification
+	lastNotify  *WorkspaceNotification
 	Epoch       int
 	ReviewState string
 	ReviewNote  string
-	terminals   []*SessionTerminal
+	terminals   []*WorkspaceTerminal
 	argv        []string
 	env         []string
 
@@ -161,10 +161,10 @@ type Session struct {
 	hookAgent string
 }
 
-// SessionManager 管理会话的生命周期。
-type SessionManager struct {
+// WorkspaceManager 管理工作区的生命周期。
+type WorkspaceManager struct {
 	mu          sync.Mutex
-	sessions    map[string]*Session
+	workspaces  map[string]*Workspace
 	orch        *Orchestrator
 	agents      map[string]Agent
 	order       []string
@@ -173,8 +173,8 @@ type SessionManager struct {
 	shimsSynced bool
 }
 
-// SetDaemonAddr 记录 daemon 对外 HTTP 地址，用于向新建 PTY 注入 AGENTOR_ADDR 环境变量。
-func (m *SessionManager) SetDaemonAddr(addr string) {
+// SetDaemonAddr 记录 daemon 对外 HTTP 地址，用于向新建 PTY 注入 HIVETTY_ADDR 环境变量。
+func (m *WorkspaceManager) SetDaemonAddr(addr string) {
 	addr = strings.TrimSpace(addr)
 	addr = strings.TrimPrefix(addr, "http://")
 	addr = strings.TrimPrefix(addr, "https://")
@@ -185,14 +185,14 @@ func (m *SessionManager) SetDaemonAddr(addr string) {
 }
 
 // DaemonAddr 返回当前记录的 daemon HTTP 地址。
-func (m *SessionManager) DaemonAddr() string {
+func (m *WorkspaceManager) DaemonAddr() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.daemonAddr
 }
 
 // SetShimDir 指定运行时 PATH shim 目录（主要用于测试隔离；空则使用 DefaultShimDir）。
-func (m *SessionManager) SetShimDir(dir string) {
+func (m *WorkspaceManager) SetShimDir(dir string) {
 	m.mu.Lock()
 	m.shimDir = strings.TrimSpace(dir)
 	m.shimsSynced = false
@@ -209,7 +209,7 @@ func isGoTestProcess() bool {
 	return false
 }
 
-func (m *SessionManager) ensureShimDir() string {
+func (m *WorkspaceManager) ensureShimDir() string {
 	m.mu.Lock()
 	dir := m.shimDir
 	synced := m.shimsSynced
@@ -219,7 +219,7 @@ func (m *SessionManager) ensureShimDir() string {
 		return dir
 	}
 	if dir == "" && isGoTestProcess() {
-		dir = filepath.Join(os.TempDir(), fmt.Sprintf("agentor-test-shims-%d", os.Getpid()))
+		dir = filepath.Join(os.TempDir(), fmt.Sprintf("hivetty-test-shims-%d", os.Getpid()))
 	}
 	prepared, err := PrepareRuntimeShims(dir, "")
 	if err != nil {
@@ -232,34 +232,34 @@ func (m *SessionManager) ensureShimDir() string {
 	return prepared
 }
 
-func (m *SessionManager) sessionEnv(base []string, sid, tid string, epoch int) []string {
+func (m *WorkspaceManager) workspaceEnv(base []string, wid, tid string, epoch int) []string {
 	env := make([]string, 0, len(base)+6)
 	env = append(env, base...)
 	if addr := m.DaemonAddr(); addr != "" {
-		env = append(env, "AGENTOR_ADDR="+addr)
+		env = append(env, "HIVETTY_ADDR="+addr)
 	}
 	if shimDir := m.ensureShimDir(); shimDir != "" {
-		env = append(env, "AGENTOR_BIN_DIR="+shimDir)
+		env = append(env, "HIVETTY_BIN_DIR="+shimDir)
 	}
-	if sid != "" {
-		env = append(env, "AGENTOR_SESSION_ID="+sid)
+	if wid != "" {
+		env = append(env, "HIVETTY_WORKSPACE_ID="+wid)
 	}
 	if tid != "" {
-		env = append(env, "AGENTOR_TERMINAL_ID="+tid)
+		env = append(env, "HIVETTY_TERMINAL_ID="+tid)
 	}
 	if epoch > 0 {
-		env = append(env, fmt.Sprintf("AGENTOR_EPOCH=%d", epoch))
+		env = append(env, fmt.Sprintf("HIVETTY_EPOCH=%d", epoch))
 	}
-	env = append(env, "TERM_PROGRAM=agentor")
+	env = append(env, "TERM_PROGRAM=hivetty")
 	return env
 }
 
-// NewSessionManager 创建会话管理器。
-func NewSessionManager(orch *Orchestrator, agents []Agent) *SessionManager {
-	m := &SessionManager{
-		sessions: make(map[string]*Session),
-		orch:     orch,
-		agents:   make(map[string]Agent, len(agents)),
+// NewWorkspaceManager 创建工作区管理器。
+func NewWorkspaceManager(orch *Orchestrator, agents []Agent) *WorkspaceManager {
+	m := &WorkspaceManager{
+		workspaces: make(map[string]*Workspace),
+		orch:       orch,
+		agents:     make(map[string]Agent, len(agents)),
 	}
 	for _, a := range agents {
 		if _, dup := m.agents[a.Name]; !dup {
@@ -271,10 +271,10 @@ func NewSessionManager(orch *Orchestrator, agents []Agent) *SessionManager {
 }
 
 // Orchestrator 返回底层编排器。
-func (m *SessionManager) Orchestrator() *Orchestrator { return m.orch }
+func (m *WorkspaceManager) Orchestrator() *Orchestrator { return m.orch }
 
 // Agents 返回注册表（按注册顺序）的只读视图。
-func (m *SessionManager) Agents() []AgentInfo {
+func (m *WorkspaceManager) Agents() []AgentInfo {
 	out := make([]AgentInfo, 0, len(m.order))
 	for _, n := range m.order {
 		a := m.agents[n]
@@ -283,14 +283,14 @@ func (m *SessionManager) Agents() []AgentInfo {
 	return out
 }
 
-// CreateSessionRequest 是创建会话的入参。
-type CreateSessionRequest struct {
+// CreateWorkspaceRequest 是创建工作区的入参。
+type CreateWorkspaceRequest struct {
 	Name   string
 	Agent  string
 	Branch string
 	Prompt string
 	Kind   string // "local" | "worktree"；空则 shell 为 local，其余为 worktree
-	Dir    string // 可选工作目录（local 会话支持直接指定任意项目路径，空则回退 repoDir）
+	Dir    string // 可选工作目录（local 工作区支持直接指定任意项目路径，空则回退 repoDir）
 }
 
 const (
@@ -307,26 +307,26 @@ sh_bin="$1"; ag_name="$2"; shift 2
 "$@"
 ec=$?
 printf '\033[?9;1000;1002;1003;1004;1005;1006;1015;1016l\033[=0;1u\033[>4;0m\033[?25h\r\n\033[2m[%s 已退出 (code=%d) · 已回到交互式 Shell，输入 exit 可结束终端]\033[0m\r\n' "$ag_name" "$ec"
-if [ -n "${AGENTOR_FALLBACK_ZDOTDIR:-}" ]; then
+if [ -n "${HIVETTY_FALLBACK_ZDOTDIR:-}" ]; then
   if [ "${ZDOTDIR+x}" = "x" ]; then
-    export AGENTOR_ORIG_ZDOTDIR="$ZDOTDIR"
+    export HIVETTY_ORIG_ZDOTDIR="$ZDOTDIR"
   fi
-  export ZDOTDIR="$AGENTOR_FALLBACK_ZDOTDIR"
-  unset AGENTOR_FALLBACK_ZDOTDIR
+  export ZDOTDIR="$HIVETTY_FALLBACK_ZDOTDIR"
+  unset HIVETTY_FALLBACK_ZDOTDIR
 fi
 case "${sh_bin##*/}" in
   zsh|bash|fish) exec "$sh_bin" -l ;;
   *) exec "$sh_bin" ;;
 esac`
 
-func buildInteractiveCommand(ag Agent, sessionName, shellBin string) ([]string, []string) {
+func buildInteractiveCommand(ag Agent, wsName, shellBin string) ([]string, []string) {
 	env := append([]string{}, ag.Env...)
 	baseArgv := make([]string, 0, 1+len(ag.Interactive)+1)
 	baseArgv = append(baseArgv, ag.Bin)
 	baseArgv = append(baseArgv, ag.Interactive...)
 	if ag.Name == "demo" {
-		baseArgv = append(baseArgv, sessionName)
-		env = append(env, "AGENTOR_DEMO_INTERACTIVE=1")
+		baseArgv = append(baseArgv, wsName)
+		env = append(env, "HIVETTY_DEMO_INTERACTIVE=1")
 	}
 	if !ag.KeepShell {
 		return baseArgv, env
@@ -335,7 +335,7 @@ func buildInteractiveCommand(ag Agent, sessionName, shellBin string) ([]string, 
 		shellBin = DefaultShell()
 	}
 	if filepath.Base(shellBin) == "zsh" {
-		env = append(env, "AGENTOR_PREPARE_ZSH=1")
+		env = append(env, "HIVETTY_PREPARE_ZSH=1")
 	}
 	argv := make([]string, 0, 5+len(baseArgv))
 	argv = append(argv, "/bin/sh", "-c", agentKeepShellScript, "_", shellBin, ag.Name)
@@ -343,8 +343,8 @@ func buildInteractiveCommand(ag Agent, sessionName, shellBin string) ([]string, 
 	return argv, env
 }
 
-// Create 创建会话并启动主终端。
-func (m *SessionManager) Create(req CreateSessionRequest) (*Session, error) {
+// Create 创建工作区并启动主终端。
+func (m *WorkspaceManager) Create(req CreateWorkspaceRequest) (*Workspace, error) {
 	ag, ok := m.agents[req.Agent]
 	if !ok {
 		return nil, fmt.Errorf("未知 agent %q", req.Agent)
@@ -353,19 +353,19 @@ func (m *SessionManager) Create(req CreateSessionRequest) (*Session, error) {
 	switch kind {
 	case "":
 		if req.Agent == "shell" {
-			kind = SessionKindLocal
+			kind = WorkspaceKindLocal
 		} else {
-			kind = SessionKindWorktree
+			kind = WorkspaceKindWorktree
 		}
-	case SessionKindLocal, SessionKindWorktree:
+	case WorkspaceKindLocal, WorkspaceKindWorktree:
 	default:
-		return nil, fmt.Errorf("未知会话类型 %q（可选 local / worktree）", kind)
+		return nil, fmt.Errorf("未知工作区类型 %q（可选 local / worktree）", kind)
 	}
 
-	id := NewTaskID("s")
+	id := NewTaskID("ws")
 	var dir, branch string
 	switch kind {
-	case SessionKindLocal:
+	case WorkspaceKindLocal:
 		if strings.TrimSpace(req.Dir) != "" {
 			dir = filepath.Clean(strings.TrimSpace(req.Dir))
 			st, err := os.Stat(dir)
@@ -383,7 +383,7 @@ func (m *SessionManager) Create(req CreateSessionRequest) (*Session, error) {
 		if !m.orch.IsGitRepo() {
 			// 只允许在空目录里初始化演示仓库；绝不对用户已有的非 git 目录 git init。
 			if entries, err := os.ReadDir(m.orch.RepoDir()); err == nil && len(entries) > 0 {
-				return nil, fmt.Errorf("%s 不是 git 仓库，无法创建 worktree 会话（请改用本地目录会话）", m.orch.RepoDir())
+				return nil, fmt.Errorf("%s 不是 git 仓库，无法创建 worktree 工作区（请改用本地目录工作区）", m.orch.RepoDir())
 			}
 		}
 		branch = req.Branch
@@ -392,7 +392,7 @@ func (m *SessionManager) Create(req CreateSessionRequest) (*Session, error) {
 		}
 		taskName := strings.TrimSpace(req.Name)
 		if taskName == "" {
-			taskName = req.Agent + " session"
+			taskName = req.Agent + " workspace"
 		}
 		tasks, err := m.orch.CreateWorktrees([]TaskSpec{{ID: id, Name: taskName, Branch: branch}})
 		if err != nil {
@@ -409,16 +409,16 @@ func (m *SessionManager) Create(req CreateSessionRequest) (*Session, error) {
 			name = dirDisplayName(dir)
 			customName = false
 		} else {
-			name = req.Agent + " session"
+			name = req.Agent + " workspace"
 		}
 	}
 
 	// 交互模式：用 Agent.Interactive（claude/codex/opencode 默认空，直接跑 bin；KeepShell 时退出后回落交互式 Shell）。
 	argv, env := buildInteractiveCommand(ag, name, DefaultShell())
-	spawnEnv := m.sessionEnv(env, id, MainTerminalID, 1)
+	spawnEnv := m.workspaceEnv(env, id, MainTerminalID, 1)
 	ps, err := pty.Spawn(dir, spawnEnv, defaultCols, defaultRows, argv)
 	if err != nil {
-		if kind == SessionKindWorktree {
+		if kind == WorkspaceKindWorktree {
 			_ = m.orch.RemoveWorktree(dir)
 		}
 		return nil, fmt.Errorf("启动 agent PTY: %w", err)
@@ -426,7 +426,7 @@ func (m *SessionManager) Create(req CreateSessionRequest) (*Session, error) {
 
 	now := time.Now()
 	_, initDirty := m.orch.BranchStatus(dir)
-	s := &Session{
+	w := &Workspace{
 		ID: id, Name: name, Kind: kind, Branch: branch, Dir: dir, Agent: req.Agent,
 		CreatedAt: now, orch: m.orch, customName: customName,
 		Epoch: 1, ReviewState: ReviewNone,
@@ -434,25 +434,25 @@ func (m *SessionManager) Create(req CreateSessionRequest) (*Session, error) {
 		dirBranchCache: map[string]cachedBranchEntry{
 			dir: {branch: branch, dirty: initDirty, at: now},
 		},
-		terminals: []*SessionTerminal{{
+		terminals: []*WorkspaceTerminal{{
 			ID: MainTerminalID, Role: "agent", Title: req.Agent, PTY: ps, CreatedAt: now,
 		}},
 	}
 	m.mu.Lock()
-	m.sessions[id] = s
+	m.workspaces[id] = w
 	m.mu.Unlock()
 
 	// 预填 prompt：等终端就绪（首次输出后连续静默）再 bracketed paste，不自动回车。
 	if req.Prompt != "" {
 		go func() {
 			if !ps.WaitForReady(1500*time.Millisecond, 20*time.Second) {
-				log.Printf("session %s: 等待终端就绪超时，放弃注入 prompt", id)
+				log.Printf("workspace %s: 等待终端就绪超时，放弃注入 prompt", id)
 				return
 			}
 			ps.Write(bracketedPaste(req.Prompt))
 		}()
 	}
-	return s, nil
+	return w, nil
 }
 
 func dirDisplayName(dir string) string {
@@ -463,23 +463,23 @@ func dirDisplayName(dir string) string {
 	return base
 }
 
-// Get 返回会话。
-func (m *SessionManager) Get(id string) (*Session, error) {
+// Get 返回工作区。
+func (m *WorkspaceManager) Get(id string) (*Workspace, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	s, ok := m.sessions[id]
+	w, ok := m.workspaces[id]
 	if !ok {
-		return nil, fmt.Errorf("未知会话 %s", id)
+		return nil, fmt.Errorf("未知工作区 %s", id)
 	}
-	return s, nil
+	return w, nil
 }
 
-// List 按创建时间（再按 ID）稳定排序返回所有会话。
-func (m *SessionManager) List() []*Session {
+// List 按创建时间（再按 ID）稳定排序返回所有工作区。
+func (m *WorkspaceManager) List() []*Workspace {
 	m.mu.Lock()
-	out := make([]*Session, 0, len(m.sessions))
-	for _, s := range m.sessions {
-		out = append(out, s)
+	out := make([]*Workspace, 0, len(m.workspaces))
+	for _, w := range m.workspaces {
+		out = append(out, w)
 	}
 	m.mu.Unlock()
 	sort.Slice(out, func(i, j int) bool {
@@ -491,47 +491,47 @@ func (m *SessionManager) List() []*Session {
 	return out
 }
 
-// CloseAll 停止全部会话的所有终端（daemon 退出、测试清理用）。
-func (m *SessionManager) CloseAll() {
-	for _, s := range m.List() {
-		for _, t := range s.Terminals() {
+// CloseAll 停止全部工作区的所有终端（daemon 退出、测试清理用）。
+func (m *WorkspaceManager) CloseAll() {
+	for _, w := range m.List() {
+		for _, t := range w.Terminals() {
 			_ = t.PTY.StopGraceful(300 * time.Millisecond)
 		}
 	}
 }
 
-// ── Session 方法 ──
+// ── Workspace 方法 ──
 
-func (s *Session) main() *SessionTerminal {
+func (s *Workspace) main() *WorkspaceTerminal {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.terminals[0]
 }
 
-// PTY 返回主终端的 PTY（M0 兼容）。
-func (s *Session) PTY() *pty.Session { return s.main().PTY }
+// PTY 返回主终端的 PTY（兼容快捷访问）。
+func (s *Workspace) PTY() *pty.Session { return s.main().PTY }
 
 // Alive 返回主终端进程是否还活着。
-func (s *Session) Alive() bool {
+func (s *Workspace) Alive() bool {
 	exited, _ := s.PTY().Exited()
 	return !exited
 }
 
 // ExitCode 返回主终端退出码（未退出为 0）。
-func (s *Session) ExitCode() int {
+func (s *Workspace) ExitCode() int {
 	_, code := s.PTY().Exited()
 	return code
 }
 
 // Terminals 返回终端列表快照（主终端在首位）。
-func (s *Session) Terminals() []*SessionTerminal {
+func (s *Workspace) Terminals() []*WorkspaceTerminal {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]*SessionTerminal(nil), s.terminals...)
+	return append([]*WorkspaceTerminal(nil), s.terminals...)
 }
 
 // Terminal 按 ID 查找终端；空 ID 与 "agent" 返回主终端。
-func (s *Session) Terminal(tid string) (*SessionTerminal, error) {
+func (s *Workspace) Terminal(tid string) (*WorkspaceTerminal, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if tid == "" || tid == MainTerminalID {
@@ -546,7 +546,7 @@ func (s *Session) Terminal(tid string) (*SessionTerminal, error) {
 }
 
 // ApplyHook 记录 agent 经 hook 上报的状态；epoch > 0 且与当前派活编号不符时整条丢弃。
-func (s *Session) ApplyHook(epoch int, state, detail string) bool {
+func (s *Workspace) ApplyHook(epoch int, state, detail string) bool {
 	switch state {
 	case AgentStateWorking, AgentStateBlocked, AgentStateIdle:
 	default:
@@ -564,8 +564,8 @@ func (s *Session) ApplyHook(epoch int, state, detail string) bool {
 	return true
 }
 
-// ApplyHookEvent 处理完整的 HookEvent（兼容旧 state 上报并支持 agent、通知、状态文案与已读控制）。
-func (m *SessionManager) ApplyHookEvent(ev HookEvent) (bool, error) {
+// ApplyHookEvent 处理完整的 HookEvent（支持 state 上报、agent 识别、通知、状态文案与已读控制）。
+func (m *WorkspaceManager) ApplyHookEvent(ev HookEvent) (bool, error) {
 	if ev.State != "" {
 		switch ev.State {
 		case AgentStateWorking, AgentStateBlocked, AgentStateIdle:
@@ -573,7 +573,7 @@ func (m *SessionManager) ApplyHookEvent(ev HookEvent) (bool, error) {
 			return false, fmt.Errorf("hook 只能上报 working / blocked / idle，收到 %q", ev.State)
 		}
 	}
-	s, err := m.Get(ev.SessionID)
+	s, err := m.Get(strings.TrimSpace(ev.WorkspaceID))
 	if err != nil {
 		return false, err
 	}
@@ -608,7 +608,7 @@ func (m *SessionManager) ApplyHookEvent(ev HookEvent) (bool, error) {
 		body := strings.TrimSpace(ev.Body)
 		if title != "" || body != "" {
 			s.unread++
-			s.lastNotify = &SessionNotification{Title: title, Body: body, At: now}
+			s.lastNotify = &WorkspaceNotification{Title: title, Body: body, At: now}
 		}
 	}
 	return true, nil
@@ -637,7 +637,7 @@ func stripANSI(b []byte) string {
 
 // DetectState 判定终端里 agent/命令当前在做什么，并给出依据：
 // 进程退出 > hook 上报 > 屏幕启发式（blocked）> 输出活跃度（working）> 前台子进程 > idle。
-func (s *Session) DetectState() (string, StateReason) {
+func (s *Workspace) DetectState() (string, StateReason) {
 	now := time.Now()
 	main := s.main()
 	if exited, code := main.PTY.Exited(); exited {
@@ -691,9 +691,9 @@ func (s *Session) DetectState() (string, StateReason) {
 	return AgentStateIdle, StateReason{Source: "heuristic", Rule: "no_output", Detail: "等待输入", At: now}
 }
 
-// EffectiveDir 返回会话当前生效的工作目录（local 会话优先取主终端实时 OSC 7 CWD）。
-func (s *Session) EffectiveDir() string {
-	if s.Kind == SessionKindLocal {
+// EffectiveDir 返回工作区当前生效的工作目录（local 工作区优先取主终端实时 OSC 7 CWD）。
+func (s *Workspace) EffectiveDir() string {
+	if s.Kind == WorkspaceKindLocal {
 		if cwd := s.main().PTY.Cwd(); cwd != "" {
 			return cwd
 		}
@@ -701,7 +701,7 @@ func (s *Session) EffectiveDir() string {
 	return s.Dir
 }
 
-func (s *Session) branchStatusCached(cwd string) (string, bool) {
+func (s *Workspace) branchStatusCached(cwd string) (string, bool) {
 	if cwd == "" || s.orch == nil {
 		return "", false
 	}
@@ -745,12 +745,12 @@ func meaningfulTermTitle(raw string) string {
 	return t
 }
 
-// Info 返回会话的只读快照（含多窗格实时 CWD/Git 分支+脏状态/OSC 标题/监听端口/未读通知与 agent_state）。
-func (s *Session) Info() SessionInfo {
+// Info 返回工作区的只读快照（含多窗格实时 CWD/Git 分支+脏状态/OSC 标题/监听端口/未读通知与 agent_state）。
+func (s *Workspace) Info() WorkspaceInfo {
 	liveCwd := s.EffectiveDir()
 
 	s.mu.Lock()
-	terms := append([]*SessionTerminal(nil), s.terminals...)
+	terms := append([]*WorkspaceTerminal(nil), s.terminals...)
 	s.mu.Unlock()
 
 	termInfos := make([]TerminalInfo, 0, len(terms))
@@ -806,7 +806,7 @@ func (s *Session) Info() SessionInfo {
 	branch := s.Branch
 	dirty := false
 	if len(termInfos) > 0 {
-		if s.Kind == SessionKindLocal {
+		if s.Kind == WorkspaceKindLocal {
 			branch = termInfos[0].Branch
 			dirty = termInfos[0].Dirty
 		} else {
@@ -815,7 +815,7 @@ func (s *Session) Info() SessionInfo {
 	}
 
 	s.mu.Lock()
-	if s.Kind == SessionKindLocal && !s.customName {
+	if s.Kind == WorkspaceKindLocal && !s.customName {
 		smart := ""
 		for _, ti := range termInfos {
 			if ti.Alive {
@@ -840,7 +840,7 @@ func (s *Session) Info() SessionInfo {
 		pidsCopy := append([]int(nil), rootPIDs...)
 		go s.refreshRuntime(pidsCopy)
 	}
-	var lastNotify *SessionNotification
+	var lastNotify *WorkspaceNotification
 	if s.lastNotify != nil {
 		cp := *s.lastNotify
 		lastNotify = &cp
@@ -849,7 +849,7 @@ func (s *Session) Info() SessionInfo {
 	if detAgent == "" {
 		detAgent = s.hookAgent
 	}
-	info := SessionInfo{
+	info := WorkspaceInfo{
 		ID: s.ID, Name: s.Name, Kind: s.Kind, Branch: branch, Dirty: dirty,
 		Dir: s.Dir, Cwd: liveCwd, DirEntries: dirEntries, Agent: s.Agent,
 		Ports:         append([]int(nil), s.cachedPorts...),
@@ -871,7 +871,7 @@ func (s *Session) Info() SessionInfo {
 	return info
 }
 
-func (s *Session) refreshRuntime(pids []int) {
+func (s *Workspace) refreshRuntime(pids []int) {
 	ports, detectedAgent, activeCmd := collectRuntimeMetrics(pids)
 	now := time.Now()
 	s.mu.Lock()
@@ -888,16 +888,16 @@ func (s *Session) refreshRuntime(pids []int) {
 	s.mu.Unlock()
 }
 
-// ── SessionManager：终端 / 生命周期 / 评审 ──
+// ── WorkspaceManager：终端 / 生命周期 / 评审 ──
 
-// AddTerminal 在会话目录里新开一个 PTY 终端。cmd 为空时 shell 角色用默认 shell，agent 角色用会话 agent 的命令。
-func (m *SessionManager) AddTerminal(sid, role, title string, cmd []string) (*SessionTerminal, error) {
-	return m.AddTerminalInDir(sid, role, title, "", cmd)
+// AddTerminal 在工作区目录里新开一个 PTY 终端。cmd 为空时 shell 角色用默认 shell，agent 角色用工作区 agent 的命令。
+func (m *WorkspaceManager) AddTerminal(wid, role, title string, cmd []string) (*WorkspaceTerminal, error) {
+	return m.AddTerminalInDir(wid, role, title, "", cmd)
 }
 
-// AddTerminalInDir 在指定目录（空则回退会话当前生效目录）里新开一个 PTY 终端。
-func (m *SessionManager) AddTerminalInDir(sid, role, title, dir string, cmd []string) (*SessionTerminal, error) {
-	s, err := m.Get(sid)
+// AddTerminalInDir 在指定目录（空则回退工作区当前生效目录）里新开一个 PTY 终端。
+func (m *WorkspaceManager) AddTerminalInDir(wid, role, title, dir string, cmd []string) (*WorkspaceTerminal, error) {
+	s, err := m.Get(wid)
 	if err != nil {
 		return nil, err
 	}
@@ -934,12 +934,12 @@ func (m *SessionManager) AddTerminalInDir(sid, role, title, dir string, cmd []st
 	s.mu.Lock()
 	epoch := s.Epoch
 	s.mu.Unlock()
-	spawnEnv := m.sessionEnv(env, s.ID, tid, epoch)
+	spawnEnv := m.workspaceEnv(env, s.ID, tid, epoch)
 	ps, err := pty.Spawn(spawnDir, spawnEnv, defaultCols, defaultRows, cmd)
 	if err != nil {
 		return nil, fmt.Errorf("启动终端: %w", err)
 	}
-	t := &SessionTerminal{ID: tid, Role: role, Title: title, PTY: ps, CreatedAt: time.Now()}
+	t := &WorkspaceTerminal{ID: tid, Role: role, Title: title, PTY: ps, CreatedAt: time.Now()}
 	s.mu.Lock()
 	s.terminals = append(s.terminals, t)
 	s.mu.Unlock()
@@ -947,13 +947,13 @@ func (m *SessionManager) AddTerminalInDir(sid, role, title, dir string, cmd []st
 }
 
 // CloseTerminal 关闭一个辅助终端；主终端不可关（请用重启或归档）。
-func (m *SessionManager) CloseTerminal(sid, tid string) error {
-	s, err := m.Get(sid)
+func (m *WorkspaceManager) CloseTerminal(wid, tid string) error {
+	s, err := m.Get(wid)
 	if err != nil {
 		return err
 	}
 	if tid == "" || tid == MainTerminalID {
-		return fmt.Errorf("主终端不能关闭，请使用重启或归档会话")
+		return fmt.Errorf("主终端不能关闭，请使用重启或归档工作区")
 	}
 	s.mu.Lock()
 	idx := -1
@@ -966,7 +966,7 @@ func (m *SessionManager) CloseTerminal(sid, tid string) error {
 	if idx <= 0 {
 		s.mu.Unlock()
 		if idx == 0 {
-			return fmt.Errorf("主终端不能关闭，请使用重启或归档会话")
+			return fmt.Errorf("主终端不能关闭，请使用重启或归档工作区")
 		}
 		return fmt.Errorf("未知终端 %s", tid)
 	}
@@ -978,8 +978,8 @@ func (m *SessionManager) CloseTerminal(sid, tid string) error {
 }
 
 // Restart 优雅停止主终端并重新拉起（新派活：epoch+1，评审状态清零）。
-func (m *SessionManager) Restart(sid string) (*Session, error) {
-	s, err := m.Get(sid)
+func (m *WorkspaceManager) Restart(wid string) (*Workspace, error) {
+	s, err := m.Get(wid)
 	if err != nil {
 		return nil, err
 	}
@@ -988,13 +988,13 @@ func (m *SessionManager) Restart(sid string) (*Session, error) {
 	s.mu.Lock()
 	newEpoch := s.Epoch + 1
 	s.mu.Unlock()
-	spawnEnv := m.sessionEnv(s.env, s.ID, MainTerminalID, newEpoch)
+	spawnEnv := m.workspaceEnv(s.env, s.ID, MainTerminalID, newEpoch)
 	ps, err := pty.Spawn(s.Dir, spawnEnv, defaultCols, defaultRows, s.argv)
 	if err != nil {
 		return nil, fmt.Errorf("重启主终端: %w", err)
 	}
 	s.mu.Lock()
-	s.terminals[0] = &SessionTerminal{
+	s.terminals[0] = &WorkspaceTerminal{
 		ID: MainTerminalID, Role: "agent", Title: old.Title, PTY: ps, Gen: old.Gen + 1, CreatedAt: time.Now(),
 	}
 	s.Epoch = newEpoch
@@ -1005,14 +1005,14 @@ func (m *SessionManager) Restart(sid string) (*Session, error) {
 	return s, nil
 }
 
-// Archive 结束会话：worktree 会话先预检未提交改动，有改动直接拒绝（终端保持原样，
+// Archive 结束工作区：worktree 工作区先预检未提交改动，有改动直接拒绝（终端保持原样，
 // 让人回终端里提交或丢弃）；干净才关闭终端并删除 worktree。
-func (m *SessionManager) Archive(sid string) error {
-	s, err := m.Get(sid)
+func (m *WorkspaceManager) Archive(wid string) error {
+	s, err := m.Get(wid)
 	if err != nil {
 		return err
 	}
-	if s.Kind == SessionKindWorktree {
+	if s.Kind == WorkspaceKindWorktree {
 		files, err := m.orch.DirtyFiles(s.Dir)
 		if err != nil {
 			return err
@@ -1024,20 +1024,20 @@ func (m *SessionManager) Archive(sid string) error {
 	for _, t := range s.Terminals() {
 		_ = t.PTY.StopGraceful(time.Second)
 	}
-	if s.Kind == SessionKindWorktree {
+	if s.Kind == WorkspaceKindWorktree {
 		if err := m.orch.RemoveWorktree(s.Dir); err != nil {
 			return err
 		}
 	}
 	m.mu.Lock()
-	delete(m.sessions, sid)
+	delete(m.workspaces, wid)
 	m.mu.Unlock()
 	return nil
 }
 
-// Diff 采集会话当前生效目录相对 main 的全部改动（local 会话跟随实时 CWD）。
-func (m *SessionManager) Diff(sid string) (DiffResult, error) {
-	s, err := m.Get(sid)
+// Diff 采集工作区当前生效目录相对 main 的全部改动（local 工作区跟随实时 CWD）。
+func (m *WorkspaceManager) Diff(wid string) (DiffResult, error) {
+	s, err := m.Get(wid)
 	if err != nil {
 		return DiffResult{}, err
 	}
@@ -1048,8 +1048,8 @@ func (m *SessionManager) Diff(sid string) (DiffResult, error) {
 }
 
 // Rename 重命名工作区并锁定自定义名称（不再随 CWD 自动变化）。
-func (m *SessionManager) Rename(sid, name string) (*Session, error) {
-	s, err := m.Get(sid)
+func (m *WorkspaceManager) Rename(wid, name string) (*Workspace, error) {
+	s, err := m.Get(wid)
 	if err != nil {
 		return nil, err
 	}
@@ -1065,8 +1065,8 @@ func (m *SessionManager) Rename(sid, name string) (*Session, error) {
 }
 
 // SetStatus 设置或清空工作区的自定义状态标签（如 "dev server :3000"）。
-func (m *SessionManager) SetStatus(sid, status string) (*Session, error) {
-	s, err := m.Get(sid)
+func (m *WorkspaceManager) SetStatus(wid, status string) (*Workspace, error) {
+	s, err := m.Get(wid)
 	if err != nil {
 		return nil, err
 	}
@@ -1077,8 +1077,8 @@ func (m *SessionManager) SetStatus(sid, status string) (*Session, error) {
 }
 
 // Notify 为工作区记录一条新通知并递增未读计数。
-func (m *SessionManager) Notify(sid, title, body string) (*Session, error) {
-	s, err := m.Get(sid)
+func (m *WorkspaceManager) Notify(wid, title, body string) (*Workspace, error) {
+	s, err := m.Get(wid)
 	if err != nil {
 		return nil, err
 	}
@@ -1087,7 +1087,7 @@ func (m *SessionManager) Notify(sid, title, body string) (*Session, error) {
 	if title == "" && body == "" {
 		return nil, fmt.Errorf("通知标题与内容不能同时为空")
 	}
-	n := &SessionNotification{Title: title, Body: body, At: time.Now()}
+	n := &WorkspaceNotification{Title: title, Body: body, At: time.Now()}
 	s.mu.Lock()
 	s.unread++
 	s.lastNotify = n
@@ -1096,8 +1096,8 @@ func (m *SessionManager) Notify(sid, title, body string) (*Session, error) {
 }
 
 // ClearUnread 清空工作区的未读通知计数。
-func (m *SessionManager) ClearUnread(sid string) (*Session, error) {
-	s, err := m.Get(sid)
+func (m *WorkspaceManager) ClearUnread(wid string) (*Workspace, error) {
+	s, err := m.Get(wid)
 	if err != nil {
 		return nil, err
 	}
@@ -1108,8 +1108,8 @@ func (m *SessionManager) ClearUnread(sid string) (*Session, error) {
 }
 
 // SetReview 记录评审结论。
-func (m *SessionManager) SetReview(sid, verdict, note string) (*Session, error) {
-	s, err := m.Get(sid)
+func (m *WorkspaceManager) SetReview(wid, verdict, note string) (*Workspace, error) {
+	s, err := m.Get(wid)
 	if err != nil {
 		return nil, err
 	}
@@ -1127,7 +1127,7 @@ func (m *SessionManager) SetReview(sid, verdict, note string) (*Session, error) 
 	s.mu.Lock()
 	if s.ReviewState == ReviewMerged && state != ReviewNone {
 		s.mu.Unlock()
-		return nil, fmt.Errorf("会话已合并，请重新开始一轮工作后再评审")
+		return nil, fmt.Errorf("工作区已合并，请重新开始一轮工作后再评审")
 	}
 	s.ReviewState, s.ReviewNote = state, note
 	s.mu.Unlock()
@@ -1137,7 +1137,7 @@ func (m *SessionManager) SetReview(sid, verdict, note string) (*Session, error) 
 // FormatSendBack 把批注与打回备注格式化成给 agent 看的 Markdown 文本。
 func FormatSendBack(comments []SendBackComment, note string) string {
 	var b strings.Builder
-	b.WriteString("[agentor 评审回传] 请根据以下评审意见继续修改：\n")
+	b.WriteString("[hivetty 评审回传] 请根据以下评审意见继续修改：\n")
 	if strings.TrimSpace(note) != "" {
 		b.WriteString("\n" + strings.TrimSpace(note) + "\n")
 	}
@@ -1157,8 +1157,8 @@ func FormatSendBack(comments []SendBackComment, note string) string {
 
 // SendBack 把批注/打回理由以 bracketed paste 写进主终端（submit 时自动回车），
 // 开启新一轮派活：epoch+1，并把评审状态置为已打回。
-func (m *SessionManager) SendBack(sid string, comments []SendBackComment, note string, submit bool) (*Session, error) {
-	s, err := m.Get(sid)
+func (m *WorkspaceManager) SendBack(wid string, comments []SendBackComment, note string, submit bool) (*Workspace, error) {
+	s, err := m.Get(wid)
 	if err != nil {
 		return nil, err
 	}
@@ -1167,7 +1167,7 @@ func (m *SessionManager) SendBack(sid string, comments []SendBackComment, note s
 	}
 	main := s.main()
 	if exited, _ := main.PTY.Exited(); exited {
-		return nil, fmt.Errorf("主终端已退出，请先重启会话再回传")
+		return nil, fmt.Errorf("主终端已退出，请先重启工作区再回传")
 	}
 	payload := bracketedPaste(FormatSendBack(comments, note))
 	if submit {
@@ -1184,20 +1184,20 @@ func (m *SessionManager) SendBack(sid string, comments []SendBackComment, note s
 	return s, nil
 }
 
-// Merge 把 worktree 会话的分支合并回 main（冲突自动回滚）。必须先评审通过。
-func (m *SessionManager) Merge(sid string) (string, error) {
-	s, err := m.Get(sid)
+// Merge 把 worktree 工作区的分支合并回 main（冲突自动回滚）。必须先评审通过。
+func (m *WorkspaceManager) Merge(wid string) (string, error) {
+	s, err := m.Get(wid)
 	if err != nil {
 		return "", err
 	}
-	if s.Kind != SessionKindWorktree {
-		return "", fmt.Errorf("本地目录会话没有独立分支，无需合并")
+	if s.Kind != WorkspaceKindWorktree {
+		return "", fmt.Errorf("本地目录工作区没有独立分支，无需合并")
 	}
 	s.mu.Lock()
 	state, name := s.ReviewState, s.Name
 	s.mu.Unlock()
 	if state == ReviewMerged {
-		return "", fmt.Errorf("会话 %s 已合并", sid)
+		return "", fmt.Errorf("工作区 %s 已合并", wid)
 	}
 	if state != ReviewApproved {
 		return "", ErrNotApproved
@@ -1213,8 +1213,8 @@ func (m *SessionManager) Merge(sid string) (string, error) {
 }
 
 // Hook 处理 agent 上报的状态；返回 false 表示 epoch 过期被丢弃。
-func (m *SessionManager) Hook(sid string, epoch int, state, detail string) (bool, error) {
-	s, err := m.Get(sid)
+func (m *WorkspaceManager) Hook(wid string, epoch int, state, detail string) (bool, error) {
+	s, err := m.Get(wid)
 	if err != nil {
 		return false, err
 	}

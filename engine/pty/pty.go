@@ -1,4 +1,4 @@
-// Package pty 是 agentor 的 PTY 会话托管：
+// Package pty 是 hivetty 的 PTY 会话托管：
 // 基于 creack/pty 起一个交互式 agent 进程，输出写入环形缓冲并广播给多个订阅者。
 // 订阅者（GUI / CLI）attach 时先拿到 scrollback 回放，再接实时流。
 package pty
@@ -55,7 +55,7 @@ func Spawn(dir string, env []string, cols, rows int, argv []string) (*Session, e
 		return nil, fmt.Errorf("pty: argv 为空")
 	}
 	merged := mergeEnv(os.Environ(), env)
-	wantFallbackZsh := hasEnvFlag(env, "AGENTOR_PREPARE_ZSH")
+	wantFallbackZsh := hasEnvFlag(env, "HIVETTY_PREPARE_ZSH")
 	finalEnv, cleanupDir := prepareZshIntegration(merged, argv, wantFallbackZsh)
 
 	cmd := exec.Command(argv[0], argv[1:]...)
@@ -96,13 +96,13 @@ func hasEnvFlag(env []string, key string) bool {
 	return false
 }
 
-// mergeEnv 以 KEY=VAL 去重覆盖方式合并环境变量，并设置终端常用默认值（移除内部控制键 AGENTOR_PREPARE_ZSH）。
+// mergeEnv 以 KEY=VAL 去重覆盖方式合并环境变量，并设置终端常用默认值（移除内部控制键 HIVETTY_PREPARE_ZSH）。
 func mergeEnv(base, extra []string) []string {
 	out := make([]string, 0, len(base)+len(extra)+5)
 	idx := make(map[string]int, len(base)+len(extra)+5)
 	set := func(kv string) {
 		k, _, ok := strings.Cut(kv, "=")
-		if !ok || k == "" || k == "AGENTOR_PREPARE_ZSH" {
+		if !ok || k == "" || k == "HIVETTY_PREPARE_ZSH" {
 			return
 		}
 		if pos, exists := idx[k]; exists {
@@ -117,7 +117,7 @@ func mergeEnv(base, extra []string) []string {
 	}
 	set("TERM=xterm-256color")
 	set("COLORTERM=truecolor")
-	set("TERM_PROGRAM=agentor")
+	set("TERM_PROGRAM=hivetty")
 	set("GIT_PAGER=cat")
 	for _, kv := range extra {
 		set(kv)
@@ -129,7 +129,7 @@ func mergeEnv(base, extra []string) []string {
 			}
 		}
 	}
-	if binDir, ok := getEnvKey(out, "AGENTOR_BIN_DIR"); ok && strings.TrimSpace(binDir) != "" {
+	if binDir, ok := getEnvKey(out, "HIVETTY_BIN_DIR"); ok && strings.TrimSpace(binDir) != "" {
 		curPath, _ := getEnvKey(out, "PATH")
 		set("PATH=" + prependPathList(curPath, binDir))
 	}
@@ -176,9 +176,9 @@ func getEnvKey(env []string, k string) (string, bool) {
 	return "", false
 }
 
-const agentorZshEnv = `if (( ${+AGENTOR_ORIG_ZDOTDIR} )); then
-  export ZDOTDIR=$AGENTOR_ORIG_ZDOTDIR
-  unset AGENTOR_ORIG_ZDOTDIR
+const hivettyZshEnv = `if (( ${+HIVETTY_ORIG_ZDOTDIR} )); then
+  export ZDOTDIR=$HIVETTY_ORIG_ZDOTDIR
+  unset HIVETTY_ORIG_ZDOTDIR
 else
   unset ZDOTDIR
 fi
@@ -187,7 +187,7 @@ fi
 
 typeset -gi __p9k_force_term_shell_integration=1
 
-_agentor_osc7() {
+_hivetty_osc7() {
   emulate -L zsh
   local p=$PWD out="" i c hex
   for (( i = 1; i <= ${#p}; i++ )); do
@@ -205,13 +205,13 @@ _agentor_osc7() {
   printf '\e]7;file://%s%s\a' "${HOST:-localhost}" "$out"
 }
 
-_agentor_mark_prompt() {
+_hivetty_mark_prompt() {
   local code=$?
   emulate -L zsh
   if ! zle; then
     printf '\e]133;D;%d\a' $code
   fi
-  _agentor_osc7
+  _hivetty_osc7
   [[ -o promptpercent ]] || return
   local start=$'%{\e]133;A\a%}' input=$'%{\e]133;B\a%}'
   local continuation=$'%{\e]133;P;k=s\a%}'
@@ -221,25 +221,25 @@ _agentor_mark_prompt() {
   [[ $PS2 == *$'\e]133;'* ]] || PS2=$continuation$PS2$input
 }
 
-_agentor_command_start() {
+_hivetty_command_start() {
   printf '\e]133;C\a'
 }
 
-_agentor_install_marks() {
+_hivetty_install_marks() {
   emulate -L zsh
-  if [[ -n ${AGENTOR_BIN_DIR:-} && -d $AGENTOR_BIN_DIR ]]; then
-    path=("$AGENTOR_BIN_DIR" ${path:#$AGENTOR_BIN_DIR})
+  if [[ -n ${HIVETTY_BIN_DIR:-} && -d $HIVETTY_BIN_DIR ]]; then
+    path=("$HIVETTY_BIN_DIR" ${path:#$HIVETTY_BIN_DIR})
     export PATH
   fi
   autoload -Uz add-zsh-hook
-  add-zsh-hook -d precmd _agentor_install_marks
-  add-zsh-hook precmd _agentor_mark_prompt
-  add-zsh-hook preexec _agentor_command_start
-  _agentor_mark_prompt
+  add-zsh-hook -d precmd _hivetty_install_marks
+  add-zsh-hook precmd _hivetty_mark_prompt
+  add-zsh-hook preexec _hivetty_command_start
+  _hivetty_mark_prompt
 }
 
 typeset -ga precmd_functions
-precmd_functions+=(_agentor_install_marks)
+precmd_functions+=(_hivetty_install_marks)
 `
 
 // prepareZshIntegration 为直接启动的 zsh 或退出后回落 zsh 的 agent 会话准备无侵入的 OSC 133/OSC 7 集成。
@@ -248,23 +248,23 @@ func prepareZshIntegration(env []string, argv []string, wantFallbackZsh bool) ([
 	if !directZsh && !wantFallbackZsh {
 		return env, ""
 	}
-	dir, err := os.MkdirTemp("", "agentor-zsh-")
+	dir, err := os.MkdirTemp("", "hivetty-zsh-")
 	if err != nil {
 		return env, ""
 	}
-	if err := os.WriteFile(filepath.Join(dir, ".zshenv"), []byte(agentorZshEnv), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, ".zshenv"), []byte(hivettyZshEnv), 0o600); err != nil {
 		_ = os.RemoveAll(dir)
 		return env, ""
 	}
 	if directZsh {
 		out := env
 		if orig, ok := getEnvKey(out, "ZDOTDIR"); ok {
-			out = setEnvKey(out, "AGENTOR_ORIG_ZDOTDIR="+orig)
+			out = setEnvKey(out, "HIVETTY_ORIG_ZDOTDIR="+orig)
 		}
 		out = setEnvKey(out, "ZDOTDIR="+dir)
 		return out, dir
 	}
-	return setEnvKey(env, "AGENTOR_FALLBACK_ZDOTDIR="+dir), dir
+	return setEnvKey(env, "HIVETTY_FALLBACK_ZDOTDIR="+dir), dir
 }
 
 // copyLoop 把 PTY master 的输出写入 scrollback 并广播给订阅者。

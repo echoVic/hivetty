@@ -95,7 +95,7 @@ func TestInstallAndUninstallClaudeHooksIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	bin := "/tmp/My Tools/agentorctl"
+	bin := "/tmp/My Tools/hivettyctl"
 	changed, err := InstallClaudeHooks(path, bin)
 	if err != nil || !changed {
 		t.Fatalf("首次安装失败: changed=%v err=%v", changed, err)
@@ -122,14 +122,14 @@ func TestInstallAndUninstallClaudeHooksIdempotent(t *testing.T) {
 		t.Fatalf("用户原有配置或自定义 hook 丢失: %s", string(raw))
 	}
 
-	// 卸载只删 agentor hook，保留用户设置与自定义 PreToolUse
+	// 卸载只删 hivetty hook，保留用户设置与自定义 PreToolUse
 	unch, err := UninstallClaudeHooks(path)
 	if err != nil || !unch {
 		t.Fatalf("卸载失败: changed=%v err=%v", unch, err)
 	}
 	installedAfter, _, err := ClaudeHooksStatus(path)
 	if err != nil || installedAfter {
-		t.Fatalf("卸载后仍检测到 agentor hook: installed=%v err=%v", installedAfter, err)
+		t.Fatalf("卸载后仍检测到 hivetty hook: installed=%v err=%v", installedAfter, err)
 	}
 	rawAfter, _ := os.ReadFile(path)
 	if !strings.Contains(string(rawAfter), "/usr/local/bin/my-audit") || !strings.Contains(string(rawAfter), `"dark"`) {
@@ -146,7 +146,7 @@ func TestInstallAndUninstallCodexHooksRespectCustom(t *testing.T) {
 	}
 
 	// 不传 force 时拒绝覆盖用户自定义 notify
-	if _, err := InstallCodexHooks(path, "/tmp/agentorctl", false); err == nil {
+	if _, err := InstallCodexHooks(path, "/tmp/hivettyctl", false); err == nil {
 		t.Fatal("已有用户自定义 notify 时不应无 force 覆盖")
 	}
 
@@ -155,11 +155,11 @@ func TestInstallAndUninstallCodexHooksRespectCustom(t *testing.T) {
 	if err := os.WriteFile(cleanPath, []byte("model = \"gpt-5\"\n\n[tui]\nnotifications = true\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	ch, err := InstallCodexHooks(cleanPath, "/tmp/agentorctl", false)
+	ch, err := InstallCodexHooks(cleanPath, "/tmp/hivettyctl", false)
 	if err != nil || !ch {
 		t.Fatalf("安装 Codex hook 失败: ch=%v err=%v", ch, err)
 	}
-	ch2, err := InstallCodexHooks(cleanPath, "/tmp/agentorctl", false)
+	ch2, err := InstallCodexHooks(cleanPath, "/tmp/hivettyctl", false)
 	if err != nil || ch2 {
 		t.Fatalf("重复安装 Codex hook 应幂等: ch=%v err=%v", ch2, err)
 	}

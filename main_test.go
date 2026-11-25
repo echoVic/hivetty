@@ -10,7 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
-	"agentor/client"
+	"github.com/echoVic/hivetty/client"
 )
 
 func newTestWorkbench() *app {
@@ -29,7 +29,7 @@ func newTestWorkbench() *app {
 			{Name: "claude", Bin: "claude", Available: true},
 			{Name: "demo", Bin: "bash", Available: true},
 		},
-		sessions: []client.Session{
+		workspaces: []client.Workspace{
 			{
 				ID:          "s-1",
 				Name:        "demo-repo",
@@ -41,7 +41,7 @@ func newTestWorkbench() *app {
 				AgentState:  "idle",
 				StateReason: client.StateReason{Source: "heuristic", Rule: "no_output", Detail: "等待输入"},
 				ReviewState: "none",
-				Terminals: []client.SessionTerminal{
+				Terminals: []client.WorkspaceTerminal{
 					{ID: "agent", Role: "agent", Title: "shell", Alive: true},
 					{ID: "t-2", Role: "shell", Title: "build", Alive: true},
 				},
@@ -57,14 +57,14 @@ func newTestWorkbench() *app {
 				AgentState:  "blocked",
 				StateReason: client.StateReason{Source: "heuristic", Rule: "(y/n)", Detail: "疑似等待是否确认"},
 				ReviewState: "approved",
-				Terminals: []client.SessionTerminal{
+				Terminals: []client.WorkspaceTerminal{
 					{ID: "agent", Role: "agent", Title: "claude", Alive: true},
 				},
 			},
 		},
 		selID:         "s-1",
 		termViews:     map[string]*termEntry{},
-		sessionUIs:    map[string]*sessionUI{},
+		workspaceUIs:    map[string]*workspaceUI{},
 		diffMap:       map[string]*client.Diff{},
 		diffFile:      map[string]string{},
 		diffLoad:      map[string]bool{},
@@ -103,9 +103,9 @@ func attachFakeTerm(t *testing.T, a *app, sid, tid, text string) *terminal.Termi
 	return term
 }
 
-// TestWorkbenchRenderAndSessionSwitch 验证终端优先工作台的基础渲染、语义状态展示、
-// 点击切换会话、⌘1/⌘2 快捷键切换以及 ⌘B 收起/展开侧栏。
-func TestWorkbenchRenderAndSessionSwitch(t *testing.T) {
+// TestWorkbenchRenderAndWorkspaceSwitch 验证终端优先工作台的基础渲染、语义状态展示、
+// 点击切换工作区、⌘1/⌘2 快捷键切换以及 ⌘B 收起/展开侧栏。
+func TestWorkbenchRenderAndWorkspaceSwitch(t *testing.T) {
 	a := newTestWorkbench()
 	attachFakeTerm(t, a, "s-1", "agent", "zsh% echo ready\n")
 	attachFakeTerm(t, a, "s-2", "agent", "Do you want to proceed? (y/n)\n")
@@ -118,15 +118,15 @@ func TestWorkbenchRenderAndSessionSwitch(t *testing.T) {
 		}
 	}
 
-	// 点击切换到第二个 worktree 会话
+	// 点击切换到第二个 worktree 工作区
 	if err := tt.Click("修复登录超时"); err != nil {
-		t.Fatalf("点击会话失败: %v", err)
+		t.Fatalf("点击工作区失败: %v", err)
 	}
 	if a.selID != "s-2" {
 		t.Fatalf("期望选中 s-2，实际 %q", a.selID)
 	}
 
-	// ⌘1 切回第一个会话
+	// ⌘1 切回第一个工作区
 	tt.Key(ui.Cmd, ui.Key1)
 	if a.selID != "s-1" {
 		t.Fatalf("⌘1 应切回 s-1，实际 %q", a.selID)
@@ -185,7 +185,7 @@ func TestTerminalTabsAndSplitPane(t *testing.T) {
 	if err := tt.Click("build"); err != nil {
 		t.Fatalf("点击终端 Tab 失败: %v", err)
 	}
-	su := a.sessionViewState(&a.sessions[0])
+	su := a.workspaceViewState(&a.workspaces[0])
 	if su.activeTID() != "t-2" {
 		t.Fatalf("期望 activeTID=t-2，实际 %q", su.activeTID())
 	}
@@ -330,14 +330,14 @@ func TestDiffDrawerAndInlineAnnotations(t *testing.T) {
 	}
 
 	// 未批准时合并按钮应 Disabled；已批准时点击进入 3s 二次确认并自动过期
-	a.sessions[1].ReviewState = "none"
+	a.workspaces[1].ReviewState = "none"
 	tt.Frame()
 	mergeBtn, ok := tt.AccessByRole(ui.RoleButton, "⇥ 合并回 main")
 	if !ok || !mergeBtn.Disabled {
 		t.Errorf("未批准时合并按钮应禁用: found=%v disabled=%v", ok, mergeBtn.Disabled)
 	}
 
-	a.sessions[1].ReviewState = "approved"
+	a.workspaces[1].ReviewState = "approved"
 	tt.Frame()
 	if err := tt.Click("⇥ 合并回 main"); err != nil {
 		t.Fatalf("首次点击合并失败: %v", err)
@@ -351,8 +351,8 @@ func TestDiffDrawerAndInlineAnnotations(t *testing.T) {
 	}
 }
 
-// TestNewSessionModal 验证 ⇧⌘N 打开新建 Worktree / Agent 会话弹窗、非 git 仓库自动回退本地目录以及 Escape 关闭。
-func TestNewSessionModal(t *testing.T) {
+// TestNewWorkspaceModal 验证 ⇧⌘N 打开新建 Worktree / Agent 工作区弹窗、非 git 仓库自动回退本地目录以及 Escape 关闭。
+func TestNewWorkspaceModal(t *testing.T) {
 	a := newTestWorkbench()
 	a.repoIsGit = false
 	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
@@ -360,12 +360,12 @@ func TestNewSessionModal(t *testing.T) {
 	tt := ui.NewTester(a.view, 1100, 700)
 	tt.Key(ui.Cmd|ui.Shift, ui.KeyN)
 	if !a.createOpen {
-		t.Fatalf("⇧⌘N 应打开新建会话弹窗")
+		t.Fatalf("⇧⌘N 应打开新建工作区弹窗")
 	}
 	if a.fKind != 1 {
 		t.Errorf("非 git 目录默认应选本地目录(1)，实际 %d", a.fKind)
 	}
-	if !tt.HasText("新建 Worktree / Agent 会话") {
+	if !tt.HasText("新建 Worktree / Agent 工作区") {
 		t.Errorf("弹窗未渲染，文本: %q", tt.Texts())
 	}
 
@@ -401,7 +401,7 @@ func TestStatusLabel(t *testing.T) {
 
 func TestCleanLinkPath(t *testing.T) {
 	cases := map[string]string{
-		"engine/session.go:42:3":  "engine/session.go",
+		"engine/workspace.go:42:3":  "engine/workspace.go",
 		"main.go:120":             "main.go",
 		"app.ts(12,3)":            "app.ts",
 		"app.go#L12C3":            "app.go",
@@ -417,10 +417,10 @@ func TestCleanLinkPath(t *testing.T) {
 func TestExitedTerminalActionBarAndResumeExtract(t *testing.T) {
 	a := newTestWorkbench()
 	a.selID = "s-2"
-	a.sessions[1].Alive = false
-	a.sessions[1].ExitCode = 0
-	a.sessions[1].AgentState = "exited"
-	a.sessions[1].Terminals[0].Alive = false
+	a.workspaces[1].Alive = false
+	a.workspaces[1].ExitCode = 0
+	a.workspaces[1].AgentState = "exited"
+	a.workspaces[1].Terminals[0].Alive = false
 	attachFakeTerm(t, a, "s-2", "agent", "Resume this session with:\nclaude --resume 1e9bfb27-1610-494b-9668-58f172222aa3\n")
 
 	tt := ui.NewTester(a.view, 1100, 700)
@@ -438,9 +438,9 @@ func TestExitedTerminalActionBarAndResumeExtract(t *testing.T) {
 
 	// 切到 s-1 的辅助终端并标记已退出：应渲染重新打开与关闭标签页按钮
 	a.selID = "s-1"
-	a.sessions[0].Terminals[1].Alive = false
-	a.sessions[0].Terminals[1].ExitCode = 1
-	su := a.sessionViewState(&a.sessions[0])
+	a.workspaces[0].Terminals[1].Alive = false
+	a.workspaces[0].Terminals[1].ExitCode = 1
+	su := a.workspaceViewState(&a.workspaces[0])
 	if leaf := su.focusedLeaf(); leaf != nil {
 		leaf.activeTID = "t-2"
 	}
@@ -463,7 +463,7 @@ func TestTerminalShortcutsTabsSplitAndZoom(t *testing.T) {
 	attachFakeTerm(t, a, "s-1", "t-2", "aux\n")
 
 	tt := ui.NewTester(a.view, 1100, 700)
-	su := a.sessionViewState(&a.sessions[0])
+	su := a.workspaceViewState(&a.workspaces[0])
 	if su.activeTID() != "agent" {
 		t.Fatalf("初始应选中主终端，实际 %q", su.activeTID())
 	}
@@ -519,18 +519,18 @@ func TestTerminalShortcutsTabsSplitAndZoom(t *testing.T) {
 func TestCmuxSidebarMetadataAndUnreadJump(t *testing.T) {
 	a := newTestWorkbench()
 	now := time.Now()
-	a.sessions[0].Cwd = "/tmp/web-app"
-	a.sessions[0].Branch = "dev"
-	a.sessions[0].Dirty = true
-	a.sessions[0].DirEntries = []client.DirEntry{
+	a.workspaces[0].Cwd = "/tmp/web-app"
+	a.workspaces[0].Branch = "dev"
+	a.workspaces[0].Dirty = true
+	a.workspaces[0].DirEntries = []client.DirEntry{
 		{Cwd: "/tmp/web-app", Branch: "dev", Dirty: true},
 		{Cwd: "/tmp/api-srv", Branch: "main", Dirty: false},
 	}
-	a.sessions[0].Ports = []int{3000, 5173}
-	a.sessions[0].StatusText = "vite dev server"
+	a.workspaces[0].Ports = []int{3000, 5173}
+	a.workspaces[0].StatusText = "vite dev server"
 
-	a.sessions[1].UnreadCount = 2
-	a.sessions[1].LastNotify = &client.SessionNotification{
+	a.workspaces[1].UnreadCount = 2
+	a.workspaces[1].LastNotify = &client.WorkspaceNotification{
 		Title: "Claude",
 		Body:  "请确认文件写入",
 		At:    now,
@@ -551,8 +551,8 @@ func TestCmuxSidebarMetadataAndUnreadJump(t *testing.T) {
 	if a.selID != "s-2" {
 		t.Fatalf("⇧⌘U 应跳转到未读工作区 s-2，实际 %q", a.selID)
 	}
-	if a.sessions[1].UnreadCount != 0 {
-		t.Fatalf("跳转后 s-2 未读计数应清零，实际 %d", a.sessions[1].UnreadCount)
+	if a.workspaces[1].UnreadCount != 0 {
+		t.Fatalf("跳转后 s-2 未读计数应清零，实际 %d", a.workspaces[1].UnreadCount)
 	}
 	if tt.HasText("● 2") || tt.HasText("🔔 1") {
 		t.Errorf("清零后不应再显示未读角标，文本: %q", tt.Texts())
@@ -587,8 +587,8 @@ func TestCmuxQuickNewAndRenameModal(t *testing.T) {
 	if a.renameOpen {
 		t.Fatalf("提交后重命名弹窗应关闭")
 	}
-	if a.sessions[0].Name != "我的核心工作区" || !tt.HasText("我的核心工作区") {
-		t.Errorf("工作区名称未更新，实际 name=%q texts=%q", a.sessions[0].Name, tt.Texts())
+	if a.workspaces[0].Name != "我的核心工作区" || !tt.HasText("我的核心工作区") {
+		t.Errorf("工作区名称未更新，实际 name=%q texts=%q", a.workspaces[0].Name, tt.Texts())
 	}
 }
 
@@ -603,7 +603,7 @@ func TestLayoutPersistenceRoundTrip(t *testing.T) {
 	// 建立 3 窗格嵌套分屏树，设置自定义比例、缩放、侧栏状态与字号
 	tt.Key(ui.Cmd, ui.KeyD)
 	tt.Key(ui.Cmd|ui.Shift, ui.KeyD)
-	su := a.sessionViewState(&a.sessions[0])
+	su := a.workspaceViewState(&a.workspaces[0])
 	ls := su.leaves()
 	if len(ls) != 3 {
 		t.Fatalf("期望 3 窗格，实际 %d", len(ls))
@@ -622,7 +622,7 @@ func TestLayoutPersistenceRoundTrip(t *testing.T) {
 	b.layoutPath = layoutFile
 	b.loadLayoutState()
 
-	liveSessions := []client.Session{
+	liveWorkspaces := []client.Workspace{
 		{
 			ID:        "s-1",
 			Name:      "demo-repo",
@@ -630,21 +630,21 @@ func TestLayoutPersistenceRoundTrip(t *testing.T) {
 			Dir:       "/tmp/demo-repo",
 			Agent:     "shell",
 			Alive:     true,
-			Terminals: a.sessions[0].Terminals[:2], // 去掉第 3 个虚拟终端 simTID
+			Terminals: a.workspaces[0].Terminals[:2], // 去掉第 3 个虚拟终端 simTID
 		},
-		a.sessions[1],
+		a.workspaces[1],
 	}
 	if simTID == "agent" || simTID == "t-2" {
 		t.Fatalf("第 3 个终端不应与保留终端冲突: %q", simTID)
 	}
-	b.reconcileLoadedLayout(liveSessions)
+	b.reconcileLoadedLayout(liveWorkspaces)
 	if b.sidebarOpen {
 		t.Errorf("持久化后的 sidebarOpen 应为 false")
 	}
 	if b.leftSize != 288 || b.currentTermFontSize() != 15 {
 		t.Errorf("期望 leftSize=288 fontSize=15，实际 leftSize=%v fontSize=%v", b.leftSize, b.currentTermFontSize())
 	}
-	bsu := b.sessionViewState(&liveSessions[0])
+	bsu := b.workspaceViewState(&liveWorkspaces[0])
 	if !bsu.isSplit() || len(bsu.leaves()) != 2 || bsu.root.pct != 62 {
 		t.Fatalf("还原并裁剪后应保留 2 窗格及 pct=62，实际 isSplit=%v leaves=%d pct=%v", bsu.isSplit(), len(bsu.leaves()), bsu.root.pct)
 	}
@@ -663,7 +663,7 @@ func TestPaneZoomAndDirectionalNavigation(t *testing.T) {
 	tt.Key(ui.Cmd, ui.KeyD)
 	tt.Key(ui.Cmd|ui.Shift, ui.KeyD)
 
-	su := a.sessionViewState(&a.sessions[0])
+	su := a.workspaceViewState(&a.workspaces[0])
 	ls := su.leaves()
 	if len(ls) != 3 {
 		t.Fatalf("期望 3 窗格，实际 %d", len(ls))
@@ -706,9 +706,9 @@ func TestPaneZoomAndDirectionalNavigation(t *testing.T) {
 func TestCleanShellExitAutoClosesAuxPane(t *testing.T) {
 	a := newTestWorkbench()
 	// 新增一个多工作区环境下的本地 shell 工作区 s-3，用于测试主 shell exit=0 自动关闭工作区
-	a.sessions = append(a.sessions, client.Session{
+	a.workspaces = append(a.workspaces, client.Workspace{
 		ID: "s-3", Name: "temp-sh", Kind: "local", Dir: "/tmp/temp-sh", Agent: "shell", Alive: true,
-		Terminals: []client.SessionTerminal{{ID: "agent", Role: "agent", Title: "shell", Alive: true}},
+		Terminals: []client.WorkspaceTerminal{{ID: "agent", Role: "agent", Title: "shell", Alive: true}},
 	})
 	attachFakeTerm(t, a, "s-1", "agent", "main\n")
 	attachFakeTerm(t, a, "s-1", "t-2", "aux\n")
@@ -716,30 +716,30 @@ func TestCleanShellExitAutoClosesAuxPane(t *testing.T) {
 	attachFakeTerm(t, a, "s-3", "agent", "temp\n")
 
 	// 1. 辅助 shell exit=1 应保留退出栏，不自动关闭
-	a.sessions[0].Terminals[1].Alive = false
-	a.sessions[0].Terminals[1].ExitCode = 1
+	a.workspaces[0].Terminals[1].Alive = false
+	a.workspaces[0].Terminals[1].ExitCode = 1
 	a.termViews[termKey("s-1", "t-2")].exited = true
 	a.termViews[termKey("s-1", "t-2")].exitCode = 1
 	a.handleTerminalCleanExit("s-1", "t-2", 1)
-	if len(a.sessions[0].Terminals) != 2 {
-		t.Fatalf("非 0 退出不应自动关闭辅助终端，实际终端数=%d", len(a.sessions[0].Terminals))
+	if len(a.workspaces[0].Terminals) != 2 {
+		t.Fatalf("非 0 退出不应自动关闭辅助终端，实际终端数=%d", len(a.workspaces[0].Terminals))
 	}
 
 	// 2. 辅助 shell exit=0 自动关闭
 	a.handleTerminalCleanExit("s-1", "t-2", 0)
-	if len(a.sessions[0].Terminals) != 1 {
-		t.Fatalf("code=0 退出应自动关闭辅助 shell，实际终端数=%d", len(a.sessions[0].Terminals))
+	if len(a.workspaces[0].Terminals) != 1 {
+		t.Fatalf("code=0 退出应自动关闭辅助 shell，实际终端数=%d", len(a.workspaces[0].Terminals))
 	}
 
-	// 3. Claude agent 会话即使 code=0 也不自动关闭（保留 resume 栏）
+	// 3. Claude agent 工作区即使 code=0 也不自动关闭（保留 resume 栏）
 	a.handleTerminalCleanExit("s-2", "agent", 0)
-	if a.findSession("s-2") == nil {
-		t.Fatalf("Agent 会话 code=0 不应自动关闭")
+	if a.findWorkspace("s-2") == nil {
+		t.Fatalf("Agent 工作区 code=0 不应自动关闭")
 	}
 
 	// 4. 多工作区时单终端本地 shell 工作区 code=0 自动关闭工作区
 	a.handleTerminalCleanExit("s-3", "agent", 0)
-	if a.findSession("s-3") != nil {
+	if a.findWorkspace("s-3") != nil {
 		t.Fatalf("多余本地 shell 工作区单终端 code=0 应自动关闭")
 	}
 }
@@ -777,7 +777,7 @@ func TestCommandPaletteAndNotifyPopover(t *testing.T) {
 
 	// 写入通知并验证铃铛弹窗与点击跳转
 	a.selID = "s-1"
-	a.sessions[1].UnreadCount = 1
+	a.workspaces[1].UnreadCount = 1
 	a.recordNotification("s-2", "agent", "Claude", "请审阅代码", time.Now())
 	tt.Frame()
 
@@ -797,18 +797,18 @@ func TestCommandPaletteAndNotifyPopover(t *testing.T) {
 
 func TestAgentHookAndProcessMetadataDisplay(t *testing.T) {
 	a := newTestWorkbench()
-	a.sessions[0].AgentState = "working"
-	a.sessions[0].DetectedAgent = "claude"
-	a.sessions[0].StateReason = client.StateReason{Source: "hook", Detail: "Running Bash"}
-	a.sessions[0].LastNotify = &client.SessionNotification{
+	a.workspaces[0].AgentState = "working"
+	a.workspaces[0].DetectedAgent = "claude"
+	a.workspaces[0].StateReason = client.StateReason{Source: "hook", Detail: "Running Bash"}
+	a.workspaces[0].LastNotify = &client.WorkspaceNotification{
 		Title: "Claude",
 		Body:  "Task completed",
 		At:    time.Now(),
 	}
-	a.sessions[1].Agent = "shell"
-	a.sessions[1].AgentState = "working"
-	a.sessions[1].ActiveCmd = "go test"
-	a.sessions[1].StateReason = client.StateReason{Source: "process", Detail: "运行中: go test"}
+	a.workspaces[1].Agent = "shell"
+	a.workspaces[1].AgentState = "working"
+	a.workspaces[1].ActiveCmd = "go test"
+	a.workspaces[1].StateReason = client.StateReason{Source: "process", Detail: "运行中: go test"}
 
 	attachFakeTerm(t, a, "s-1", "agent", "working\n")
 	attachFakeTerm(t, a, "s-2", "agent", "testing\n")

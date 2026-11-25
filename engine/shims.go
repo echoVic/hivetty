@@ -15,7 +15,7 @@ func DefaultShimDir() string {
 	if err != nil || strings.TrimSpace(base) == "" {
 		base = os.TempDir()
 	}
-	return filepath.Join(base, "agentor", "shims")
+	return filepath.Join(base, "hivetty", "shims")
 }
 
 func buildClaudeHooksSettingsJSON(hookBin string) ([]byte, error) {
@@ -70,7 +70,7 @@ real_bin=$(find_real_bin "claude") || {
   exit 127
 }
 
-if [ "${AGENTOR_HOOKS_DISABLED:-}" = "1" ] || [ "${AGENTOR_CLAUDE_HOOKS_DISABLED:-}" = "1" ] || [ -z "${AGENTOR_SESSION_ID:-}" ] || [ -z "${AGENTOR_ADDR:-}" ]; then
+if [ "${HIVETTY_HOOKS_DISABLED:-}" = "1" ] || [ "${HIVETTY_CLAUDE_HOOKS_DISABLED:-}" = "1" ] || [ -z "${HIVETTY_WORKSPACE_ID:-}" ] || [ -z "${HIVETTY_ADDR:-}" ]; then
   exec "$real_bin" "$@"
 fi
 
@@ -151,7 +151,7 @@ real_bin=$(find_real_bin "codex") || {
   exit 127
 }
 
-if [ "${AGENTOR_HOOKS_DISABLED:-}" = "1" ] || [ "${AGENTOR_CODEX_HOOKS_DISABLED:-}" = "1" ] || [ -z "${AGENTOR_SESSION_ID:-}" ] || [ -z "${AGENTOR_ADDR:-}" ]; then
+if [ "${HIVETTY_HOOKS_DISABLED:-}" = "1" ] || [ "${HIVETTY_CODEX_HOOKS_DISABLED:-}" = "1" ] || [ -z "${HIVETTY_WORKSPACE_ID:-}" ] || [ -z "${HIVETTY_ADDR:-}" ]; then
   exec "$real_bin" "$@"
 fi
 

@@ -15,9 +15,9 @@ import (
 	"syscall"
 	"time"
 
-	"agentor/client"
-	"agentor/engine"
-	"agentor/server"
+	"github.com/echoVic/hivetty/client"
+	"github.com/echoVic/hivetty/engine"
+	"github.com/echoVic/hivetty/server"
 )
 
 // resolveRepoDir 确定工作目录：显式 -repo 优先，否则沿 cwd 向上探测 git 根目录，
@@ -64,34 +64,34 @@ func isLoopbackAddr(addr string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-func buildDaemonComponents(repoDir, listenAddr string) (*engine.Orchestrator, *engine.SessionManager, error) {
+func buildDaemonComponents(repoDir, listenAddr string) (*engine.Orchestrator, *engine.WorkspaceManager, error) {
 	orch, err := engine.New(repoDir)
 	if err != nil {
 		return nil, nil, err
 	}
 	base := engine.DemoBaseDir()
 	if _, err := engine.WriteDemoAgent(base); err != nil {
-		log.Printf("agentor: 写入 demo-agent 失败（非致命）: %v", err)
+		log.Printf("hivetty: 写入 demo-agent 失败（非致命）: %v", err)
 	}
 	agents := engine.DefaultAgents(base)
-	sm := engine.NewSessionManager(orch, agents)
-	sm.SetDaemonAddr(listenAddr)
-	return orch, sm, nil
+	wm := engine.NewWorkspaceManager(orch, agents)
+	wm.SetDaemonAddr(listenAddr)
+	return orch, wm, nil
 }
 
-// runDaemonMode 以无头常驻 daemon 形态运行（供 `agentor -daemon` 使用）。
+// runDaemonMode 以无头常驻 daemon 形态运行（供 `hivetty -daemon` 使用）。
 func runDaemonMode(addr, repoFlag string) error {
 	listenAddr := normalizeListenAddr(addr)
 	repoDir := resolveRepoDir(repoFlag)
-	orch, sm, err := buildDaemonComponents(repoDir, listenAddr)
+	orch, wm, err := buildDaemonComponents(repoDir, listenAddr)
 	if err != nil {
 		return err
 	}
-	defer sm.CloseAll()
+	defer wm.CloseAll()
 
 	srv := &http.Server{
 		Addr:              listenAddr,
-		Handler:           server.NewStandaloneMux(orch, sm),
+		Handler:           server.NewStandaloneMux(orch, wm),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
@@ -100,7 +100,7 @@ func runDaemonMode(addr, repoFlag string) error {
 
 	errCh := make(chan error, 1)
 	go func() {
-		log.Printf("agentor-daemon: 监听 %s（dir=%s, git=%v）", listenAddr, repoDir, orch.IsGitRepo())
+		log.Printf("hivettyd: 监听 %s（dir=%s, git=%v）", listenAddr, repoDir, orch.IsGitRepo())
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
@@ -153,7 +153,7 @@ func spawnDetachedDaemon(addr, repoDir string) error {
 	if err != nil {
 		cacheDir = os.TempDir()
 	}
-	logDir := filepath.Join(cacheDir, "agentor")
+	logDir := filepath.Join(cacheDir, "hivetty")
 	_ = os.MkdirAll(logDir, 0o755)
 	logFile, err := os.OpenFile(filepath.Join(logDir, "daemon.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
@@ -175,28 +175,28 @@ func spawnDetachedDaemon(addr, repoDir string) error {
 }
 
 func startEmbeddedDaemon(addr, repoDir string) (func(), error) {
-	orch, sm, err := buildDaemonComponents(repoDir, addr)
+	orch, wm, err := buildDaemonComponents(repoDir, addr)
 	if err != nil {
 		return nil, err
 	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		sm.CloseAll()
+		wm.CloseAll()
 		return nil, err
 	}
 	srv := &http.Server{
-		Handler:           server.NewStandaloneMux(orch, sm),
+		Handler:           server.NewStandaloneMux(orch, wm),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	go func() {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Printf("agentor: 内嵌 daemon 异常退出: %v", err)
+			log.Printf("hivetty: 内嵌 daemon 异常退出: %v", err)
 		}
 	}()
 	return func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(ctx)
-		sm.CloseAll()
+		wm.CloseAll()
 	}, nil
 }

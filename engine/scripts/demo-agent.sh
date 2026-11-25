@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# demo-agent：一个模拟 coding agent 的脚本，用于演示 agentor 的并行编排能力。
+# demo-agent：一个模拟 coding agent 的脚本，用于演示 hivetty 的并行编排能力。
 # 用法：demo-agent.sh "<任务名>"
 # 真实使用中，把这里的命令换成任意 agent CLI（codex / claude / opencode / …）即可，
-# agentor 对 agent 的唯一要求是：它是一个能在 worktree 目录里运行的命令行程序。
+# hivetty 对 agent 的唯一要求是：它是一个能在 worktree 目录里运行的命令行程序。
 set -uo pipefail
 
 # 非交互式运行：禁用 git pager，避免 git diff 等命令在 PTY 里挂起等待按键
@@ -55,9 +55,9 @@ sleep 2.5
 ok "任务完成：${TASK}"
 say ""
 
-# ── M0 交互模式（v3 PTY 会话专用，由 AGENTOR_DEMO_INTERACTIVE=1 触发）──
+# ── M0 交互模式（v3 PTY 会话专用，由 HIVETTY_DEMO_INTERACTIVE=1 触发）──
 # 旧 /api/tasks 管道模式不会设置这个变量，行为与之前完全一致。
-if [ "${AGENTOR_DEMO_INTERACTIVE:-0}" = "1" ]; then
+if [ "${HIVETTY_DEMO_INTERACTIVE:-0}" = "1" ]; then
     say ""
     say "\033[1;33m[demo-agent]\033[0m 进入交互模式（输入 exit 退出）"
     PS1='demo> '

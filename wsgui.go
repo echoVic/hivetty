@@ -29,15 +29,15 @@ type wsConn struct {
 	closeOnce sync.Once
 }
 
-func newWSConn(base, sid string) (*wsConn, error) {
-	return newWSConnContext(context.Background(), base, sid, "agent")
+func newWSConn(base, wid string) (*wsConn, error) {
+	return newWSConnContext(context.Background(), base, wid, "agent")
 }
 
-func newWSConnContext(parent context.Context, base, sid, tid string) (*wsConn, error) {
+func newWSConnContext(parent context.Context, base, wid, tid string) (*wsConn, error) {
 	if tid == "" {
 		tid = "agent"
 	}
-	wsURL := toWSBase(base) + "/api/v1/sessions/" + sid + "/terminals/" + tid + "/ws"
+	wsURL := toWSBase(base) + "/api/v1/workspaces/" + wid + "/terminals/" + tid + "/ws"
 
 	dialCtx, dialCancel := context.WithTimeout(parent, 5*time.Second)
 	defer dialCancel()

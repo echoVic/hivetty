@@ -172,7 +172,7 @@ var (
 		"tcsh": true, "csh": true, "ksh": true, "login": true,
 	}
 	ignoredHelperBins = map[string]bool{
-		"ps": true, "lsof": true, "agentor": true, "agentorctl": true, "sleep": true,
+		"ps": true, "lsof": true, "hivetty": true, "hivettyctl": true, "hivettyd": true, "sleep": true,
 		"cat": true, "grep": true, "awk": true, "sed": true, "starship": true,
 		"direnv": true, "zoxide": true, "fzf": true, "tty": true, "tput": true,
 		"dirname": true, "basename": true, "uname": true, "wc": true, "head": true,

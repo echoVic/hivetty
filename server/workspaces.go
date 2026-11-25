@@ -1,4 +1,4 @@
-// Package server 提供 v3 会话与 WebSocket 终端的 HTTP 路由，
+// Package server 提供工作区与 WebSocket 终端的 HTTP 路由，
 // 供 daemon 二进制、GUI 内嵌 daemon 和测试共用，避免测试手抄一份简化路由。
 package server
 
@@ -8,13 +8,14 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
-	"agentor/engine"
 	"github.com/coder/websocket"
+	"github.com/echoVic/hivetty/engine"
 )
 
-// TerminalJSON 是会话内一个终端的对外视图。
+// TerminalJSON 是工作区内一个终端的对外视图。
 type TerminalJSON struct {
 	ID        string `json:"id"`
 	Role      string `json:"role"`
@@ -30,32 +31,32 @@ type TerminalJSON struct {
 	Rows      int    `json:"rows"`
 }
 
-// SessionJSON 是会话对外视图（id/name/branch/dir/agent/alive/exit_code 与 M0 兼容）。
-type SessionJSON struct {
-	ID            string                      `json:"id"`
-	Name          string                      `json:"name"`
-	Branch        string                      `json:"branch"`
-	Dirty         bool                        `json:"dirty,omitempty"`
-	Dir           string                      `json:"dir"`
-	Cwd           string                      `json:"cwd,omitempty"`
-	DirEntries    []engine.DirEntry           `json:"dir_entries,omitempty"`
-	Ports         []int                       `json:"ports,omitempty"`
-	StatusText    string                      `json:"status_text,omitempty"`
-	UnreadCount   int                         `json:"unread_count,omitempty"`
-	LastNotify    *engine.SessionNotification `json:"last_notify,omitempty"`
-	Agent         string                      `json:"agent"`
-	Alive         bool                        `json:"alive"`
-	ExitCode      int                         `json:"exit_code"`
-	Kind          string                      `json:"kind"`
-	Epoch         int                         `json:"epoch"`
-	AgentState    string                      `json:"agent_state"`
-	ActiveCmd     string                      `json:"active_cmd,omitempty"`
-	DetectedAgent string                      `json:"detected_agent,omitempty"`
-	StateReason   engine.StateReason          `json:"state_reason"`
-	ReviewState   string                      `json:"review_state"`
-	ReviewNote    string                      `json:"review_note"`
-	Terminals     []TerminalJSON              `json:"terminals"`
-	CreatedAt     time.Time                   `json:"created_at"`
+// WorkspaceJSON 是工作区对外视图。
+type WorkspaceJSON struct {
+	ID            string                        `json:"id"`
+	Name          string                        `json:"name"`
+	Branch        string                        `json:"branch"`
+	Dirty         bool                          `json:"dirty,omitempty"`
+	Dir           string                        `json:"dir"`
+	Cwd           string                        `json:"cwd,omitempty"`
+	DirEntries    []engine.DirEntry             `json:"dir_entries,omitempty"`
+	Ports         []int                         `json:"ports,omitempty"`
+	StatusText    string                        `json:"status_text,omitempty"`
+	UnreadCount   int                           `json:"unread_count,omitempty"`
+	LastNotify    *engine.WorkspaceNotification `json:"last_notify,omitempty"`
+	Agent         string                        `json:"agent"`
+	Alive         bool                          `json:"alive"`
+	ExitCode      int                           `json:"exit_code"`
+	Kind          string                        `json:"kind"`
+	Epoch         int                           `json:"epoch"`
+	AgentState    string                        `json:"agent_state"`
+	ActiveCmd     string                        `json:"active_cmd,omitempty"`
+	DetectedAgent string                        `json:"detected_agent,omitempty"`
+	StateReason   engine.StateReason            `json:"state_reason"`
+	ReviewState   string                        `json:"review_state"`
+	ReviewNote    string                        `json:"review_note"`
+	Terminals     []TerminalJSON                `json:"terminals"`
+	CreatedAt     time.Time                     `json:"created_at"`
 }
 
 func toTerminalJSON(t engine.TerminalInfo) TerminalJSON {
@@ -66,10 +67,10 @@ func toTerminalJSON(t engine.TerminalInfo) TerminalJSON {
 	}
 }
 
-// ToSessionJSON 把会话转成对外视图。
-func ToSessionJSON(s *engine.Session) SessionJSON {
-	info := s.Info()
-	out := SessionJSON{
+// ToWorkspaceJSON 把工作区转成对外视图。
+func ToWorkspaceJSON(w *engine.Workspace) WorkspaceJSON {
+	info := w.Info()
+	out := WorkspaceJSON{
 		ID: info.ID, Name: info.Name, Branch: info.Branch, Dirty: info.Dirty,
 		Dir: info.Dir, Cwd: info.Cwd, DirEntries: info.DirEntries,
 		Ports: info.Ports, StatusText: info.StatusText,
@@ -88,22 +89,42 @@ func ToSessionJSON(s *engine.Session) SessionJSON {
 // wsReadLimit 允许 8MB 帧（scrollback 上限 1MB，留余量给粘贴）。
 const wsReadLimit = 8 << 20
 
-// AddSessionRoutes 注册 v3 会话、终端 WebSocket、评审与回传路由。
-func AddSessionRoutes(mux *http.ServeMux, sm *engine.SessionManager) {
-	session := func(w http.ResponseWriter, r *http.Request) (*engine.Session, bool) {
-		s, err := sm.Get(r.PathValue("sid"))
+// AddWorkspaceRoutes 注册工作区、终端 WebSocket、评审与回传路由（/api/v1/workspaces）。
+func AddWorkspaceRoutes(mux *http.ServeMux, wm *engine.WorkspaceManager) {
+	workspace := func(w http.ResponseWriter, r *http.Request) (*engine.Workspace, bool) {
+		ws, err := wm.Get(r.PathValue("wid"))
 		if err != nil {
 			writeErr(w, http.StatusNotFound, err)
 			return nil, false
 		}
-		return s, true
+		return ws, true
 	}
 
 	mux.HandleFunc("GET /api/v1/agents", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, sm.Agents())
+		writeJSON(w, wm.Agents())
 	})
 
-	mux.HandleFunc("POST /api/v1/sessions", func(w http.ResponseWriter, r *http.Request) {
+	// hook：agent/脚本上报状态（working/blocked/idle）、通知与摘要控制，不触发合并/评审。
+	mux.HandleFunc("POST /api/v1/hook", func(w http.ResponseWriter, r *http.Request) {
+		var ev engine.HookEvent
+		if err := json.NewDecoder(r.Body).Decode(&ev); err != nil {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("body 必须为 JSON: %w", err))
+			return
+		}
+		if _, err := wm.Get(strings.TrimSpace(ev.WorkspaceID)); err != nil {
+			writeErr(w, http.StatusNotFound, err)
+			return
+		}
+		accepted, err := wm.ApplyHookEvent(ev)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, map[string]bool{"accepted": accepted})
+	})
+
+	const prefix = "/api/v1/workspaces"
+	mux.HandleFunc("POST "+prefix, func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Name   string `json:"name"`
 			Agent  string `json:"agent"`
@@ -116,7 +137,7 @@ func AddSessionRoutes(mux *http.ServeMux, sm *engine.SessionManager) {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("body 必须为 JSON: %w", err))
 			return
 		}
-		agents := sm.Agents()
+		agents := wm.Agents()
 		if body.Agent == "" {
 			for _, a := range agents {
 				if a.Name == "shell" {
@@ -139,34 +160,34 @@ func AddSessionRoutes(mux *http.ServeMux, sm *engine.SessionManager) {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("未知 agent %q", body.Agent))
 			return
 		}
-		s, err := sm.Create(engine.CreateSessionRequest{
+		ws, err := wm.Create(engine.CreateWorkspaceRequest{
 			Name: body.Name, Agent: body.Agent, Branch: body.Branch, Prompt: body.Prompt, Kind: body.Kind, Dir: body.Dir,
 		})
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
-		log.Printf("agentord: v3 会话 %s（agent=%s，kind=%s，branch=%s，dir=%s）", s.ID, s.Agent, s.Kind, s.Branch, s.Dir)
-		writeJSON(w, ToSessionJSON(s))
+		log.Printf("hivettyd: 工作区 %s（agent=%s，kind=%s，branch=%s，dir=%s）", ws.ID, ws.Agent, ws.Kind, ws.Branch, ws.Dir)
+		writeJSON(w, ToWorkspaceJSON(ws))
 	})
 
-	mux.HandleFunc("GET /api/v1/sessions", func(w http.ResponseWriter, r *http.Request) {
-		ss := sm.List()
-		out := make([]SessionJSON, 0, len(ss))
-		for _, s := range ss {
-			out = append(out, ToSessionJSON(s))
+	mux.HandleFunc("GET "+prefix, func(w http.ResponseWriter, r *http.Request) {
+		wsList := wm.List()
+		out := make([]WorkspaceJSON, 0, len(wsList))
+		for _, ws := range wsList {
+			out = append(out, ToWorkspaceJSON(ws))
 		}
 		writeJSON(w, out)
 	})
 
-	mux.HandleFunc("GET /api/v1/sessions/{sid}", func(w http.ResponseWriter, r *http.Request) {
-		if s, ok := session(w, r); ok {
-			writeJSON(w, ToSessionJSON(s))
+	mux.HandleFunc("GET "+prefix+"/{wid}", func(w http.ResponseWriter, r *http.Request) {
+		if ws, ok := workspace(w, r); ok {
+			writeJSON(w, ToWorkspaceJSON(ws))
 		}
 	})
 
-	mux.HandleFunc("PATCH /api/v1/sessions/{sid}", func(w http.ResponseWriter, r *http.Request) {
-		s, ok := session(w, r)
+	mux.HandleFunc("PATCH "+prefix+"/{wid}", func(w http.ResponseWriter, r *http.Request) {
+		ws, ok := workspace(w, r)
 		if !ok {
 			return
 		}
@@ -183,22 +204,22 @@ func AddSessionRoutes(mux *http.ServeMux, sm *engine.SessionManager) {
 			return
 		}
 		if body.Name != nil {
-			if _, err := sm.Rename(s.ID, *body.Name); err != nil {
+			if _, err := wm.Rename(ws.ID, *body.Name); err != nil {
 				writeErr(w, http.StatusBadRequest, err)
 				return
 			}
 		}
 		if body.StatusText != nil {
-			if _, err := sm.SetStatus(s.ID, *body.StatusText); err != nil {
+			if _, err := wm.SetStatus(ws.ID, *body.StatusText); err != nil {
 				writeErr(w, http.StatusBadRequest, err)
 				return
 			}
 		}
-		writeJSON(w, ToSessionJSON(s))
+		writeJSON(w, ToWorkspaceJSON(ws))
 	})
 
-	mux.HandleFunc("POST /api/v1/sessions/{sid}/notify", func(w http.ResponseWriter, r *http.Request) {
-		s, ok := session(w, r)
+	mux.HandleFunc("POST "+prefix+"/{wid}/notify", func(w http.ResponseWriter, r *http.Request) {
+		ws, ok := workspace(w, r)
 		if !ok {
 			return
 		}
@@ -210,31 +231,31 @@ func AddSessionRoutes(mux *http.ServeMux, sm *engine.SessionManager) {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("body 必须为 JSON: %w", err))
 			return
 		}
-		if _, err := sm.Notify(s.ID, body.Title, body.Body); err != nil {
+		if _, err := wm.Notify(ws.ID, body.Title, body.Body); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
-		writeJSON(w, ToSessionJSON(s))
+		writeJSON(w, ToWorkspaceJSON(ws))
 	})
 
-	mux.HandleFunc("POST /api/v1/sessions/{sid}/read", func(w http.ResponseWriter, r *http.Request) {
-		s, ok := session(w, r)
+	mux.HandleFunc("POST "+prefix+"/{wid}/read", func(w http.ResponseWriter, r *http.Request) {
+		ws, ok := workspace(w, r)
 		if !ok {
 			return
 		}
-		if _, err := sm.ClearUnread(s.ID); err != nil {
+		if _, err := wm.ClearUnread(ws.ID); err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
-		writeJSON(w, ToSessionJSON(s))
+		writeJSON(w, ToWorkspaceJSON(ws))
 	})
 
-	mux.HandleFunc("DELETE /api/v1/sessions/{sid}", func(w http.ResponseWriter, r *http.Request) {
-		s, ok := session(w, r)
+	mux.HandleFunc("DELETE "+prefix+"/{wid}", func(w http.ResponseWriter, r *http.Request) {
+		ws, ok := workspace(w, r)
 		if !ok {
 			return
 		}
-		if err := sm.Archive(s.ID); err != nil {
+		if err := wm.Archive(ws.ID); err != nil {
 			var de *engine.DirtyWorktreeError
 			if errors.As(err, &de) {
 				writeJSONStatus(w, http.StatusConflict, map[string]any{
@@ -248,24 +269,24 @@ func AddSessionRoutes(mux *http.ServeMux, sm *engine.SessionManager) {
 		writeJSON(w, map[string]bool{"ok": true})
 	})
 
-	mux.HandleFunc("POST /api/v1/sessions/{sid}/restart", func(w http.ResponseWriter, r *http.Request) {
-		s, ok := session(w, r)
+	mux.HandleFunc("POST "+prefix+"/{wid}/restart", func(w http.ResponseWriter, r *http.Request) {
+		ws, ok := workspace(w, r)
 		if !ok {
 			return
 		}
-		if _, err := sm.Restart(s.ID); err != nil {
+		if _, err := wm.Restart(ws.ID); err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
-		writeJSON(w, ToSessionJSON(s))
+		writeJSON(w, ToWorkspaceJSON(ws))
 	})
 
-	mux.HandleFunc("GET /api/v1/sessions/{sid}/terminals", func(w http.ResponseWriter, r *http.Request) {
-		s, ok := session(w, r)
+	mux.HandleFunc("GET "+prefix+"/{wid}/terminals", func(w http.ResponseWriter, r *http.Request) {
+		ws, ok := workspace(w, r)
 		if !ok {
 			return
 		}
-		info := s.Info()
+		info := ws.Info()
 		out := make([]TerminalJSON, 0, len(info.Terminals))
 		for _, t := range info.Terminals {
 			out = append(out, toTerminalJSON(t))
@@ -273,8 +294,8 @@ func AddSessionRoutes(mux *http.ServeMux, sm *engine.SessionManager) {
 		writeJSON(w, out)
 	})
 
-	mux.HandleFunc("POST /api/v1/sessions/{sid}/terminals", func(w http.ResponseWriter, r *http.Request) {
-		s, ok := session(w, r)
+	mux.HandleFunc("POST "+prefix+"/{wid}/terminals", func(w http.ResponseWriter, r *http.Request) {
+		ws, ok := workspace(w, r)
 		if !ok {
 			return
 		}
@@ -289,12 +310,12 @@ func AddSessionRoutes(mux *http.ServeMux, sm *engine.SessionManager) {
 				return
 			}
 		}
-		t, err := sm.AddTerminalInDir(s.ID, body.Role, body.Title, body.Dir, nil)
+		t, err := wm.AddTerminalInDir(ws.ID, body.Role, body.Title, body.Dir, nil)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
-		for _, ti := range s.Info().Terminals {
+		for _, ti := range ws.Info().Terminals {
 			if ti.ID == t.ID {
 				writeJSON(w, toTerminalJSON(ti))
 				return
@@ -303,24 +324,24 @@ func AddSessionRoutes(mux *http.ServeMux, sm *engine.SessionManager) {
 		writeJSON(w, TerminalJSON{ID: t.ID, Role: t.Role, Title: t.Title, Alive: true})
 	})
 
-	mux.HandleFunc("DELETE /api/v1/sessions/{sid}/terminals/{tid}", func(w http.ResponseWriter, r *http.Request) {
-		s, ok := session(w, r)
+	mux.HandleFunc("DELETE "+prefix+"/{wid}/terminals/{tid}", func(w http.ResponseWriter, r *http.Request) {
+		ws, ok := workspace(w, r)
 		if !ok {
 			return
 		}
-		if err := sm.CloseTerminal(s.ID, r.PathValue("tid")); err != nil {
+		if err := wm.CloseTerminal(ws.ID, r.PathValue("tid")); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
 		writeJSON(w, map[string]bool{"ok": true})
 	})
 
-	mux.HandleFunc("GET /api/v1/sessions/{sid}/terminals/{tid}/ws", func(w http.ResponseWriter, r *http.Request) {
-		s, ok := session(w, r)
+	mux.HandleFunc("GET "+prefix+"/{wid}/terminals/{tid}/ws", func(w http.ResponseWriter, r *http.Request) {
+		ws, ok := workspace(w, r)
 		if !ok {
 			return
 		}
-		term, err := s.Terminal(r.PathValue("tid"))
+		term, err := ws.Terminal(r.PathValue("tid"))
 		if err != nil {
 			writeErr(w, http.StatusNotFound, err)
 			return
@@ -328,12 +349,12 @@ func AddSessionRoutes(mux *http.ServeMux, sm *engine.SessionManager) {
 		serveTerminalWS(w, r, term)
 	})
 
-	mux.HandleFunc("GET /api/v1/sessions/{sid}/diff", func(w http.ResponseWriter, r *http.Request) {
-		s, ok := session(w, r)
+	mux.HandleFunc("GET "+prefix+"/{wid}/diff", func(w http.ResponseWriter, r *http.Request) {
+		ws, ok := workspace(w, r)
 		if !ok {
 			return
 		}
-		res, err := sm.Diff(s.ID)
+		res, err := wm.Diff(ws.ID)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
@@ -341,8 +362,8 @@ func AddSessionRoutes(mux *http.ServeMux, sm *engine.SessionManager) {
 		writeJSON(w, res)
 	})
 
-	mux.HandleFunc("POST /api/v1/sessions/{sid}/review", func(w http.ResponseWriter, r *http.Request) {
-		s, ok := session(w, r)
+	mux.HandleFunc("POST "+prefix+"/{wid}/review", func(w http.ResponseWriter, r *http.Request) {
+		ws, ok := workspace(w, r)
 		if !ok {
 			return
 		}
@@ -358,15 +379,15 @@ func AddSessionRoutes(mux *http.ServeMux, sm *engine.SessionManager) {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
-		if _, err := sm.SetReview(s.ID, body.Verdict, body.Note); err != nil {
+		if _, err := wm.SetReview(ws.ID, body.Verdict, body.Note); err != nil {
 			writeErr(w, http.StatusConflict, err)
 			return
 		}
-		writeJSON(w, ToSessionJSON(s))
+		writeJSON(w, ToWorkspaceJSON(ws))
 	})
 
-	mux.HandleFunc("POST /api/v1/sessions/{sid}/send-back", func(w http.ResponseWriter, r *http.Request) {
-		s, ok := session(w, r)
+	mux.HandleFunc("POST "+prefix+"/{wid}/send-back", func(w http.ResponseWriter, r *http.Request) {
+		ws, ok := workspace(w, r)
 		if !ok {
 			return
 		}
@@ -379,19 +400,19 @@ func AddSessionRoutes(mux *http.ServeMux, sm *engine.SessionManager) {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("body 必须为 JSON: %w", err))
 			return
 		}
-		if _, err := sm.SendBack(s.ID, body.Comments, body.Note, body.Submit); err != nil {
+		if _, err := wm.SendBack(ws.ID, body.Comments, body.Note, body.Submit); err != nil {
 			writeErr(w, http.StatusConflict, err)
 			return
 		}
-		writeJSON(w, ToSessionJSON(s))
+		writeJSON(w, ToWorkspaceJSON(ws))
 	})
 
-	mux.HandleFunc("POST /api/v1/sessions/{sid}/merge", func(w http.ResponseWriter, r *http.Request) {
-		s, ok := session(w, r)
+	mux.HandleFunc("POST "+prefix+"/{wid}/merge", func(w http.ResponseWriter, r *http.Request) {
+		ws, ok := workspace(w, r)
 		if !ok {
 			return
 		}
-		out, err := sm.Merge(s.ID)
+		out, err := wm.Merge(ws.ID)
 		if err != nil {
 			code := "merge_failed"
 			if errors.Is(err, engine.ErrNotApproved) {
@@ -400,50 +421,28 @@ func AddSessionRoutes(mux *http.ServeMux, sm *engine.SessionManager) {
 			writeJSONStatus(w, http.StatusConflict, map[string]any{"error": code, "message": err.Error()})
 			return
 		}
-		writeJSON(w, map[string]string{"merged": s.Branch, "output": out})
-	})
-
-	// hook：agent/脚本上报状态（working/blocked/idle）、通知与摘要控制，不触发合并/评审。
-	mux.HandleFunc("POST /api/v1/hook", func(w http.ResponseWriter, r *http.Request) {
-		var ev engine.HookEvent
-		if err := json.NewDecoder(r.Body).Decode(&ev); err != nil {
-			writeErr(w, http.StatusBadRequest, fmt.Errorf("body 必须为 JSON: %w", err))
-			return
-		}
-		if _, err := sm.Get(ev.SessionID); err != nil {
-			writeErr(w, http.StatusNotFound, err)
-			return
-		}
-		accepted, err := sm.ApplyHookEvent(ev)
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err)
-			return
-		}
-		writeJSON(w, map[string]bool{"accepted": accepted})
+		writeJSON(w, map[string]string{"merged": ws.Branch, "output": out})
 	})
 }
 
-// NewStandaloneMux 返回只含会话能力的 daemon 路由（healthz + agents + v1），
-// 供 agentor -daemon 与 GUI 内嵌兜底使用。
-func NewStandaloneMux(orch *engine.Orchestrator, sm *engine.SessionManager) http.Handler {
+// NewStandaloneMux 返回只含工作区能力的 daemon 路由（healthz + /api/v1），
+// 供 hivettyd、hivetty -daemon 与 GUI 内嵌兜底使用。
+func NewStandaloneMux(orch *engine.Orchestrator, wm *engine.WorkspaceManager) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": true, "repo": orch.RepoDir(), "git": orch.IsGitRepo()})
 	})
-	mux.HandleFunc("GET /api/agents", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, sm.Agents())
-	})
-	AddSessionRoutes(mux, sm)
+	AddWorkspaceRoutes(mux, wm)
 	return mux
 }
 
 // serveTerminalWS 把一个终端 PTY 通过 WebSocket 双向转发：
 // 二进制帧 = PTY 字节；文本帧 = JSON 控制消息（ready/exit/resize_echo/pong 下行，input/resize/ping 上行）。
-func serveTerminalWS(w http.ResponseWriter, r *http.Request, term *engine.SessionTerminal) {
+func serveTerminalWS(w http.ResponseWriter, r *http.Request, term *engine.WorkspaceTerminal) {
 	upgrader := &websocket.AcceptOptions{InsecureSkipVerify: true}
 	c, err := websocket.Accept(w, r, upgrader)
 	if err != nil {
-		log.Printf("agentord: ws upgrade: %v", err)
+		log.Printf("hivettyd: ws upgrade: %v", err)
 		return
 	}
 	defer c.CloseNow()

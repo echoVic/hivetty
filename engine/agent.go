@@ -11,7 +11,7 @@ import (
 
 // Agent 描述一个可用的 CLI coding agent（BYO agent 适配器）。
 //
-// agentor 对 agent 的唯一要求是"能在 worktree 目录里运行的命令行程序"：
+// hivetty 对 agent 的唯一要求是"能在 worktree 目录里运行的命令行程序"：
 // 引擎把 prompt 作为命令的最后一个参数注入，agent 在任务自己的 worktree
 // 里以该 prompt 开始工作。内置注册表默认提供 demo（模拟 agent），并自动
 // 探测 PATH 里的真实 CLI agent（claude / codex / opencode）。

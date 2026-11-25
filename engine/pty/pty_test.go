@@ -205,30 +205,30 @@ func TestRingBufOverflow(t *testing.T) {
 func TestMergeEnvAndZshIntegration(t *testing.T) {
 	merged := mergeEnv(
 		[]string{"PATH=/usr/local/bin:/usr/bin:/opt/shims", "TERM=vt100", "FOO=bar"},
-		[]string{"TERM=screen-256color", "AGENTOR_PREPARE_ZSH=1", "AGENTOR_BIN_DIR=/opt/shims", "BAZ=qux"},
+		[]string{"TERM=screen-256color", "HIVETTY_PREPARE_ZSH=1", "HIVETTY_BIN_DIR=/opt/shims", "BAZ=qux"},
 	)
 	if got, ok := getEnvKey(merged, "PATH"); !ok || got != "/opt/shims:/usr/local/bin:/usr/bin" {
-		t.Fatalf("AGENTOR_BIN_DIR 应去重置于 PATH 最前面，实际 ok=%v val=%q", ok, got)
+		t.Fatalf("HIVETTY_BIN_DIR 应去重置于 PATH 最前面，实际 ok=%v val=%q", ok, got)
 	}
 	if got, ok := getEnvKey(merged, "TERM"); !ok || got != "screen-256color" {
 		t.Fatalf("TERM 应被 extra 覆盖，实际 ok=%v val=%q", ok, got)
 	}
-	if got, ok := getEnvKey(merged, "TERM_PROGRAM"); !ok || got != "agentor" {
-		t.Fatalf("TERM_PROGRAM 应为 agentor，实际 ok=%v val=%q", ok, got)
+	if got, ok := getEnvKey(merged, "TERM_PROGRAM"); !ok || got != "hivetty" {
+		t.Fatalf("TERM_PROGRAM 应为 hivetty，实际 ok=%v val=%q", ok, got)
 	}
 	if got, ok := getEnvKey(merged, "COLORTERM"); !ok || got != "truecolor" {
 		t.Fatalf("COLORTERM 应为 truecolor，实际 ok=%v val=%q", ok, got)
 	}
-	if _, ok := getEnvKey(merged, "AGENTOR_PREPARE_ZSH"); ok {
-		t.Fatal("AGENTOR_PREPARE_ZSH 不应透传到子进程环境")
+	if _, ok := getEnvKey(merged, "HIVETTY_PREPARE_ZSH"); ok {
+		t.Fatal("HIVETTY_PREPARE_ZSH 不应透传到子进程环境")
 	}
 	if got, ok := getEnvKey(merged, "LANG"); !ok || got == "" {
 		t.Fatalf("未设置 locale 时应补 LANG，实际 ok=%v val=%q", ok, got)
 	}
 
-	// 验证 AGENTOR_PREPARE_ZSH=1 生成 fallback 目录而不改 ZDOTDIR，退出后自动清理。
-	s, err := Spawn(t.TempDir(), []string{"AGENTOR_PREPARE_ZSH=1"}, 80, 24,
-		[]string{"/bin/sh", "-c", `printf "FALLBACK=%s|ZDOT=%s\n" "${AGENTOR_FALLBACK_ZDOTDIR:-}" "${ZDOTDIR:-}"; exit 0`})
+	// 验证 HIVETTY_PREPARE_ZSH=1 生成 fallback 目录而不改 ZDOTDIR，退出后自动清理。
+	s, err := Spawn(t.TempDir(), []string{"HIVETTY_PREPARE_ZSH=1"}, 80, 24,
+		[]string{"/bin/sh", "-c", `printf "FALLBACK=%s|ZDOT=%s\n" "${HIVETTY_FALLBACK_ZDOTDIR:-}" "${ZDOTDIR:-}"; exit 0`})
 	if err != nil {
 		t.Fatalf("Spawn fallback env: %v", err)
 	}
@@ -248,8 +248,8 @@ func TestMergeEnvAndZshIntegration(t *testing.T) {
 	}
 	parts := strings.SplitN(line, "|", 2)
 	fallbackDir := strings.TrimPrefix(parts[0], "FALLBACK=")
-	if fallbackDir == "" || !strings.Contains(filepath.Base(fallbackDir), "agentor-zsh-") {
-		t.Fatalf("期望生成 agentor-zsh-* fallback 目录，实际 %q (line=%q)", fallbackDir, line)
+	if fallbackDir == "" || !strings.Contains(filepath.Base(fallbackDir), "hivetty-zsh-") {
+		t.Fatalf("期望生成 hivetty-zsh-* fallback 目录，实际 %q (line=%q)", fallbackDir, line)
 	}
 	// waitLoop 会在 close(done) 前清掉临时目录
 	deadline := time.Now().Add(time.Second)

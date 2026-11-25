@@ -1,4 +1,4 @@
-// Package engine 是 agentor 的核心编排引擎，与 UI 完全解耦：
+// Package engine 是 hivetty 的核心编排引擎，与 UI 完全解耦：
 // 初始化演示仓库、创建并行 git worktree、为每个 worktree 编排一个 agent 任务。
 // 后续 headless daemon（REST/WebSocket API）可直接复用本包。
 package engine
@@ -25,16 +25,6 @@ type Task struct {
 	// OPENAI_BASE_URL+OPENAI_API_KEY（codex/opencode 等）。
 	Env []string `json:"env,omitempty"`
 }
-
-// Status 是任务的运行状态，供 UI/daemon 展示。
-type Status string
-
-const (
-	StatusPending Status = "pending" // 尚未启动
-	StatusRunning Status = "running" // 运行中
-	StatusDone    Status = "done"    // 正常退出
-	StatusFailed  Status = "failed"  // 非零退出
-)
 
 // Orchestrator 负责仓库初始化与 worktree 编排。
 type Orchestrator struct {
@@ -65,6 +55,8 @@ func (o *Orchestrator) WorktreeDir(id string) string {
 func (o *Orchestrator) git(dir string, args ...string) (string, error) {
 	cmd := exec.Command(o.gitBin, args...)
 	cmd.Dir = dir
+	// 强制 C locale，避免中文等系统语言导致 MergeBranch / porcelain 解析失效。
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return string(out), fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
@@ -94,16 +86,16 @@ func (o *Orchestrator) InitDemoRepo() error {
 	if _, err := o.git(o.repoDir, "init", "-b", "main"); err != nil {
 		return err
 	}
-	if _, err := o.git(o.repoDir, "config", "user.email", "agentor@example.com"); err != nil {
+	if _, err := o.git(o.repoDir, "config", "user.email", "hivetty@example.com"); err != nil {
 		return err
 	}
-	if _, err := o.git(o.repoDir, "config", "user.name", "agentor"); err != nil {
+	if _, err := o.git(o.repoDir, "config", "user.name", "hivetty"); err != nil {
 		return err
 	}
 
-	seed := `# agentor-demo
+	seed := `# hivetty-demo
 
-一个用于演示 agentor 并行 agent 编排的最小仓库。
+一个用于演示 hivetty 并行 agent 编排的最小仓库。
 
 ## 目录
 
@@ -123,14 +115,14 @@ import "fmt"
 func add(a, b int) int { return a + b }
 
 func main() {
-	fmt.Println("agentor-demo:", add(1, 2))
+	fmt.Println("hivetty-demo:", add(1, 2))
 }
 `
 	if err := os.WriteFile(filepath.Join(o.repoDir, "main.go"), []byte(mainGo), 0o644); err != nil {
 		return err
 	}
 
-	goMod := "module agentor-demo\n\ngo 1.21\n"
+	goMod := "module hivetty-demo\n\ngo 1.21\n"
 	if err := os.WriteFile(filepath.Join(o.repoDir, "go.mod"), []byte(goMod), 0o644); err != nil {
 		return err
 	}
@@ -176,30 +168,6 @@ type TaskSpec struct {
 	Name    string
 	Branch  string
 	Command []string
-}
-
-// SetupTask 为单个任务创建 worktree 并组装命令（真实 agent 接入入口）：
-//   - 仓库未初始化时自动初始化（幂等）；已有 .git 的自定义仓库直接复用
-//   - branch 为空时自动生成 feat/<id>
-//   - prompt 由 Agent 构建为命令最后一个参数
-//
-// 返回可直接 Add/Start 到 Runner 的任务。
-func (o *Orchestrator) SetupTask(id, name, branch string, ag Agent, prompt string) (Task, error) {
-	if id == "" {
-		return Task{}, fmt.Errorf("engine: 任务 ID 不能为空")
-	}
-	if branch == "" {
-		branch = "feat/" + id
-	}
-	specs := []TaskSpec{{ID: id, Name: name, Branch: branch, Command: ag.Command(prompt)}}
-	tasks, err := o.CreateWorktrees(specs)
-	if err != nil {
-		return Task{}, err
-	}
-	tk := tasks[0]
-	tk.Env = ag.Env // 真实 agent 的端点/密钥等附加环境变量注入子进程
-	tk.Agent = ag.Name
-	return tk, nil
 }
 
 // DirtyWorktreeError 表示 worktree 里有未提交改动，拒绝删除（绝不强删）。

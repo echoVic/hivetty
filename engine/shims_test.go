@@ -30,7 +30,7 @@ func TestPrepareRuntimeShimsClaudeAndCodex(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	hookBin := filepath.Join(tmp, "agentor")
+	hookBin := filepath.Join(tmp, "hivetty")
 	gotDir, err := PrepareRuntimeShims(shimDir, hookBin)
 	if err != nil || gotDir != shimDir {
 		t.Fatalf("PrepareRuntimeShims 失败: dir=%q err=%v", gotDir, err)
@@ -57,8 +57,8 @@ func TestPrepareRuntimeShimsClaudeAndCodex(t *testing.T) {
 		cmd := exec.Command(filepath.Join(shimDir, bin), args...)
 		env := []string{
 			"PATH=" + shimDir + ":" + realDir + ":/usr/bin:/bin",
-			"AGENTOR_SESSION_ID=s-test",
-			"AGENTOR_ADDR=127.0.0.1:18082",
+			"HIVETTY_WORKSPACE_ID=ws-test",
+			"HIVETTY_ADDR=127.0.0.1:18082",
 		}
 		env = append(env, extraEnv...)
 		cmd.Env = env
@@ -97,16 +97,16 @@ func TestPrepareRuntimeShimsClaudeAndCodex(t *testing.T) {
 		}
 	}
 
-	// 3. 禁用环境变量开关与外部终端（无 AGENTOR_SESSION_ID）均原样透传
-	if out := runShim("claude", []string{"hi"}, "AGENTOR_CLAUDE_HOOKS_DISABLED=1"); out != "ARGS:|hi" {
-		t.Fatalf("AGENTOR_CLAUDE_HOOKS_DISABLED=1 应禁用注入，实际 %q", out)
+	// 3. 禁用环境变量开关与外部终端（无 HIVETTY_WORKSPACE_ID）均原样透传
+	if out := runShim("claude", []string{"hi"}, "HIVETTY_CLAUDE_HOOKS_DISABLED=1"); out != "ARGS:|hi" {
+		t.Fatalf("HIVETTY_CLAUDE_HOOKS_DISABLED=1 应禁用注入，实际 %q", out)
 	}
-	if out := runShim("codex", []string{"hi"}, "AGENTOR_HOOKS_DISABLED=1"); out != "ARGS:|hi" {
-		t.Fatalf("AGENTOR_HOOKS_DISABLED=1 应禁用 codex 注入，实际 %q", out)
+	if out := runShim("codex", []string{"hi"}, "HIVETTY_HOOKS_DISABLED=1"); out != "ARGS:|hi" {
+		t.Fatalf("HIVETTY_HOOKS_DISABLED=1 应禁用 codex 注入，实际 %q", out)
 	}
 	cmdNoSess := exec.Command(filepath.Join(shimDir, "claude"), "hi")
 	cmdNoSess.Env = []string{"PATH=" + shimDir + ":" + realDir + ":/usr/bin:/bin"}
 	if out, err := cmdNoSess.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "ARGS:|hi" {
-		t.Fatalf("无 AGENTOR_SESSION_ID 应原样透传，实际 err=%v out=%q", err, string(out))
+		t.Fatalf("无 HIVETTY_WORKSPACE_ID 应原样透传，实际 err=%v out=%q", err, string(out))
 	}
 }

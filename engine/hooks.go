@@ -18,7 +18,7 @@ import (
 
 // HookEvent 表示来自 Claude Code / Codex 或自定义脚本上报的状态与通知事件。
 type HookEvent struct {
-	SessionID   string  `json:"session_id"`
+	WorkspaceID string  `json:"workspace_id,omitempty"`
 	TerminalID  string  `json:"terminal_id,omitempty"`
 	Epoch       int     `json:"epoch,omitempty"`
 	State       string  `json:"state,omitempty"`
@@ -216,7 +216,7 @@ func PostHookEvent(addr string, ev HookEvent) error {
 	addr = strings.TrimPrefix(addr, "https://")
 	addr = strings.TrimSuffix(addr, "/")
 	if addr == "" {
-		return fmt.Errorf("agentor daemon 地址为空")
+		return fmt.Errorf("hivetty daemon 地址为空")
 	}
 	body, err := json.Marshal(ev)
 	if err != nil {
@@ -254,24 +254,24 @@ func DefaultCodexConfigPath() string {
 }
 
 // ResolveHookBinary 返回用于外部 agent hook 回调的可执行文件：
-// 当前进程本身若是 agentor / agentorctl（非测试二进制）则优先复用同版本二进制，
-// 否则依次查找同目录兄弟文件、PATH 中的 agentorctl / agentor，最后回退自身路径。
+// 当前进程本身若是 hivetty / hivettyctl（非测试二进制）则优先复用同版本二进制，
+// 否则依次查找同目录兄弟文件、PATH 中的 hivettyctl / hivetty，最后回退自身路径。
 func ResolveHookBinary() string {
 	exe, err := os.Executable()
 	if err == nil && exe != "" {
 		base := filepath.Base(exe)
-		if base == "agentor" || base == "agentorctl" {
+		if base == "hivetty" || base == "hivettyctl" {
 			return exe
 		}
 		dir := filepath.Dir(exe)
-		for _, name := range []string{"agentorctl", "agentor"} {
+		for _, name := range []string{"hivettyctl", "hivetty"} {
 			cand := filepath.Join(dir, name)
 			if st, serr := os.Stat(cand); serr == nil && !st.IsDir() {
 				return cand
 			}
 		}
 	}
-	for _, name := range []string{"agentorctl", "agentor"} {
+	for _, name := range []string{"hivettyctl", "hivetty"} {
 		if p, lerr := exec.LookPath(name); lerr == nil && p != "" {
 			return p
 		}
@@ -279,12 +279,12 @@ func ResolveHookBinary() string {
 	if exe != "" {
 		return exe
 	}
-	return "agentorctl"
+	return "hivettyctl"
 }
 
-func isAgentorHookCommand(cmd string) bool {
+func isHivettyHookCommand(cmd string) bool {
 	return strings.Contains(cmd, "hook claude") || strings.Contains(cmd, "hook codex") ||
-		strings.Contains(cmd, "agentorctl hook") || strings.Contains(cmd, "agentor hook")
+		strings.Contains(cmd, "hivettyctl hook") || strings.Contains(cmd, "hivetty hook")
 }
 
 func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
@@ -292,7 +292,7 @@ func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".agentor-tmp-*")
+	tmp, err := os.CreateTemp(dir, ".hivetty-tmp-*")
 	if err != nil {
 		return err
 	}
@@ -362,20 +362,20 @@ func extractHookMatcherCommands(entry any) ([]string, bool) {
 	return cmds, true
 }
 
-func isAgentorMatcherEntry(entry any) bool {
+func isHivettyMatcherEntry(entry any) bool {
 	cmds, ok := extractHookMatcherCommands(entry)
 	if !ok || len(cmds) == 0 {
 		return false
 	}
 	for _, c := range cmds {
-		if isAgentorHookCommand(c) {
+		if isHivettyHookCommand(c) {
 			return true
 		}
 	}
 	return false
 }
 
-// InstallClaudeHooks 无损幂等地写入 Claude Code settings.json 中的 agentor hook 条目。
+// InstallClaudeHooks 无损幂等地写入 Claude Code settings.json 中的 hivetty hook 条目。
 func InstallClaudeHooks(settingsPath, binPath string) (bool, error) {
 	if strings.TrimSpace(settingsPath) == "" {
 		settingsPath = DefaultClaudeSettingsPath()
@@ -412,7 +412,7 @@ func InstallClaudeHooks(settingsPath, binPath string) (bool, error) {
 		matchedExact := false
 		removedStale := false
 		for _, item := range existingList {
-			if isAgentorMatcherEntry(item) {
+			if isHivettyMatcherEntry(item) {
 				cmds, _ := extractHookMatcherCommands(item)
 				if !matchedExact && len(cmds) == 1 && cmds[0] == wantCmd {
 					matchedExact = true
@@ -445,7 +445,7 @@ func InstallClaudeHooks(settingsPath, binPath string) (bool, error) {
 	return true, atomicWriteFile(settingsPath, data, 0o644)
 }
 
-// UninstallClaudeHooks 从 Claude Code settings.json 中移除由 agentor 安装的 hook 条目，其余设置保持不变。
+// UninstallClaudeHooks 从 Claude Code settings.json 中移除由 hivetty 安装的 hook 条目，其余设置保持不变。
 func UninstallClaudeHooks(settingsPath string) (bool, error) {
 	if strings.TrimSpace(settingsPath) == "" {
 		settingsPath = DefaultClaudeSettingsPath()
@@ -466,7 +466,7 @@ func UninstallClaudeHooks(settingsPath string) (bool, error) {
 		}
 		kept := make([]any, 0, len(list))
 		for _, item := range list {
-			if isAgentorMatcherEntry(item) {
+			if isHivettyMatcherEntry(item) {
 				changed = true
 				continue
 			}
@@ -494,7 +494,7 @@ func UninstallClaudeHooks(settingsPath string) (bool, error) {
 	return true, atomicWriteFile(settingsPath, data, 0o644)
 }
 
-// ClaudeHooksStatus 检查 Claude Code settings.json 中已安装的 agentor hook 事件列表。
+// ClaudeHooksStatus 检查 Claude Code settings.json 中已安装的 hivetty hook 事件列表。
 func ClaudeHooksStatus(settingsPath string) (bool, []string, error) {
 	if strings.TrimSpace(settingsPath) == "" {
 		settingsPath = DefaultClaudeSettingsPath()
@@ -511,7 +511,7 @@ func ClaudeHooksStatus(settingsPath string) (bool, []string, error) {
 	for _, evName := range claudeHookEvents {
 		list, _ := hooksMap[evName].([]any)
 		for _, item := range list {
-			if isAgentorMatcherEntry(item) {
+			if isHivettyMatcherEntry(item) {
 				events = append(events, evName)
 				break
 			}
@@ -557,8 +557,8 @@ func parseCodexNotifyRange(lines []string) (start, end int, found bool) {
 	return -1, -1, false
 }
 
-func isAgentorCodexNotifyBlock(block string) bool {
-	return strings.Contains(block, "agentor") && strings.Contains(block, "codex")
+func isHivettyCodexNotifyBlock(block string) bool {
+	return strings.Contains(block, "hivetty") && strings.Contains(block, "codex")
 }
 
 func codexNotifyLine(binPath string) string {
@@ -566,7 +566,7 @@ func codexNotifyLine(binPath string) string {
 	return fmt.Sprintf("notify = [%s, \"hook\", \"codex\"]", string(b1))
 }
 
-// InstallCodexHooks 安装 Codex 顶层 notify hook；若用户已有非 agentor notify 且 !force，返回错误不覆盖。
+// InstallCodexHooks 安装 Codex 顶层 notify hook；若用户已有非 hivetty notify 且 !force，返回错误不覆盖。
 func InstallCodexHooks(configPath, binPath string, force bool) (bool, error) {
 	if strings.TrimSpace(configPath) == "" {
 		configPath = DefaultCodexConfigPath()
@@ -596,7 +596,7 @@ func InstallCodexHooks(configPath, binPath string, force bool) (bool, error) {
 		if strings.TrimSpace(block) == wantLine {
 			return false, nil
 		}
-		if !isAgentorCodexNotifyBlock(block) && !force {
+		if !isHivettyCodexNotifyBlock(block) && !force {
 			return false, fmt.Errorf("%s 已配置自定义 notify（如需覆盖请加 -force）", configPath)
 		}
 		updated := make([]string, 0, len(lines)-(end-start))
@@ -624,7 +624,7 @@ func InstallCodexHooks(configPath, binPath string, force bool) (bool, error) {
 	return true, atomicWriteFile(configPath, []byte(strings.Join(updated, "\n")+"\n"), 0o644)
 }
 
-// UninstallCodexHooks 从 Codex config.toml 中移除由 agentor 写入的顶层 notify 行。
+// UninstallCodexHooks 从 Codex config.toml 中移除由 hivetty 写入的顶层 notify 行。
 func UninstallCodexHooks(configPath string) (bool, error) {
 	if strings.TrimSpace(configPath) == "" {
 		configPath = DefaultCodexConfigPath()
@@ -646,7 +646,7 @@ func UninstallCodexHooks(configPath string) (bool, error) {
 		return false, nil
 	}
 	block := strings.Join(lines[start:end+1], "\n")
-	if !isAgentorCodexNotifyBlock(block) {
+	if !isHivettyCodexNotifyBlock(block) {
 		return false, nil
 	}
 	updated := make([]string, 0, len(lines)-(end-start+1))
@@ -662,7 +662,7 @@ func UninstallCodexHooks(configPath string) (bool, error) {
 	return true, atomicWriteFile(configPath, []byte(out), 0o644)
 }
 
-// CodexHooksStatus 检查 Codex config.toml 是否配置了 agentor notify hook。
+// CodexHooksStatus 检查 Codex config.toml 是否配置了 hivetty notify hook。
 func CodexHooksStatus(configPath string) (installed bool, customOther bool, err error) {
 	if strings.TrimSpace(configPath) == "" {
 		configPath = DefaultCodexConfigPath()
@@ -680,13 +680,13 @@ func CodexHooksStatus(configPath string) (installed bool, customOther bool, err 
 		return false, false, nil
 	}
 	block := strings.Join(lines[start:end+1], "\n")
-	if isAgentorCodexNotifyBlock(block) {
+	if isHivettyCodexNotifyBlock(block) {
 		return true, false, nil
 	}
 	return false, true, nil
 }
 
-// RunHookCLI 提供 `hook` 与 `hooks` 子命令的统一实现（供 agentorctl 与 agentor 单二进制共用）。
+// RunHookCLI 提供 `hook` 与 `hooks` 子命令的统一实现（供 hivettyctl 与 hivetty 单二进制共用）。
 func RunHookCLI(args []string) error {
 	if len(args) == 0 {
 		return fmt.Errorf("用法: hook <claude|codex|report> | hooks <status|install|uninstall>")
@@ -713,11 +713,11 @@ func readStdinNonEmpty() []byte {
 	return data
 }
 
-func hookEnvContext() (addr, sid, tid string, epoch int) {
-	addr = strings.TrimSpace(os.Getenv("AGENTOR_ADDR"))
-	sid = strings.TrimSpace(os.Getenv("AGENTOR_SESSION_ID"))
-	tid = strings.TrimSpace(os.Getenv("AGENTOR_TERMINAL_ID"))
-	if ep := strings.TrimSpace(os.Getenv("AGENTOR_EPOCH")); ep != "" {
+func hookEnvContext() (addr, wid, tid string, epoch int) {
+	addr = strings.TrimSpace(os.Getenv("HIVETTY_ADDR"))
+	wid = strings.TrimSpace(os.Getenv("HIVETTY_WORKSPACE_ID"))
+	tid = strings.TrimSpace(os.Getenv("HIVETTY_TERMINAL_ID"))
+	if ep := strings.TrimSpace(os.Getenv("HIVETTY_EPOCH")); ep != "" {
 		epoch, _ = strconv.Atoi(ep)
 	}
 	return
@@ -733,10 +733,10 @@ func runHookSubcommand(args []string) error {
 	if sub == "report" {
 		fs := flag.NewFlagSet("hook report", flag.ContinueOnError)
 		var (
-			addrFlag   = fs.String("addr", "", "daemon 地址（默认 AGENTOR_ADDR）")
-			sidFlag    = fs.String("sid", "", "会话 ID（默认 AGENTOR_SESSION_ID）")
-			tidFlag    = fs.String("tid", "", "终端 ID（默认 AGENTOR_TERMINAL_ID）")
-			epochFlag  = fs.Int("epoch", 0, "派活 epoch（默认 AGENTOR_EPOCH）")
+			addrFlag   = fs.String("addr", "", "daemon 地址（默认 HIVETTY_ADDR）")
+			widFlag    = fs.String("wid", "", "工作区 ID（默认 HIVETTY_WORKSPACE_ID）")
+			tidFlag    = fs.String("tid", "", "终端 ID（默认 HIVETTY_TERMINAL_ID）")
+			epochFlag  = fs.Int("epoch", 0, "派活 epoch（默认 HIVETTY_EPOCH）")
 			stateFlag  = fs.String("state", "", "状态：working|blocked|idle")
 			detailFlag = fs.String("detail", "", "状态详情")
 			agentFlag  = fs.String("agent", "", "agent 名")
@@ -747,12 +747,12 @@ func runHookSubcommand(args []string) error {
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
-		addr, sid, tid, epoch := hookEnvContext()
+		addr, wid, tid, epoch := hookEnvContext()
 		if *addrFlag != "" {
 			addr = *addrFlag
 		}
-		if *sidFlag != "" {
-			sid = *sidFlag
+		if *widFlag != "" {
+			wid = *widFlag
 		}
 		if *tidFlag != "" {
 			tid = *tidFlag
@@ -760,25 +760,25 @@ func runHookSubcommand(args []string) error {
 		if *epochFlag > 0 {
 			epoch = *epochFlag
 		}
-		if sid == "" || addr == "" {
+		if wid == "" || addr == "" {
 			return nil
 		}
 		return PostHookEvent(addr, HookEvent{
-			SessionID:  sid,
-			TerminalID: tid,
-			Epoch:      epoch,
-			State:      *stateFlag,
-			Detail:     *detailFlag,
-			Agent:      *agentFlag,
-			Notify:     *notifyFlag,
-			Title:      *titleFlag,
-			Body:       *bodyFlag,
+			WorkspaceID: wid,
+			TerminalID:  tid,
+			Epoch:       epoch,
+			State:       *stateFlag,
+			Detail:      *detailFlag,
+			Agent:       *agentFlag,
+			Notify:      *notifyFlag,
+			Title:       *titleFlag,
+			Body:        *bodyFlag,
 		})
 	}
 
-	addr, sid, tid, epoch := hookEnvContext()
-	if sid == "" || addr == "" {
-		// 不在 agentor 终端内时静默返回 0，绝不影响外部 Claude / Codex 使用。
+	addr, wid, tid, epoch := hookEnvContext()
+	if wid == "" || addr == "" {
+		// 不在 hivetty 终端内时静默返回 0，绝不影响外部 Claude / Codex 使用。
 		return nil
 	}
 
@@ -800,7 +800,7 @@ func runHookSubcommand(args []string) error {
 	default:
 		return fmt.Errorf("未知 hook 类型 %q（支持 claude / codex / report）", sub)
 	}
-	ev.SessionID = sid
+	ev.WorkspaceID = wid
 	ev.TerminalID = tid
 	ev.Epoch = epoch
 	// 上报失败时不阻塞或弄脏 agent 会话输出。
@@ -815,7 +815,7 @@ func runHooksManageSubcommand(args []string) error {
 		codexShim := filepath.Join(shimDir, "codex")
 		if _, err1 := os.Stat(claudeShim); err1 == nil {
 			if _, err2 := os.Stat(codexShim); err2 == nil {
-				fmt.Printf("零配置运行时 Shim (claude, codex): ✔ 开箱已启用（不改用户配置，AGENTOR_HOOKS_DISABLED=1 可关闭）\n  路径: %s\n", shimDir)
+				fmt.Printf("零配置运行时 Shim (claude, codex): ✔ 开箱已启用（不改用户配置，HIVETTY_HOOKS_DISABLED=1 可关闭）\n  路径: %s\n", shimDir)
 			} else {
 				fmt.Printf("零配置运行时 Shim (claude): ✔ 已准备 (%s)\n", shimDir)
 			}
@@ -892,9 +892,9 @@ func runHooksManageSubcommand(args []string) error {
 				return err
 			}
 			if ch {
-				fmt.Printf("✔ 已从 %s 移除 agentor Claude Code Hook\n", DefaultClaudeSettingsPath())
+				fmt.Printf("✔ 已从 %s 移除 hivetty Claude Code Hook\n", DefaultClaudeSettingsPath())
 			} else {
-				fmt.Printf("— %s 中未发现 agentor Claude Code Hook\n", DefaultClaudeSettingsPath())
+				fmt.Printf("— %s 中未发现 hivetty Claude Code Hook\n", DefaultClaudeSettingsPath())
 			}
 		}
 		if *codexOn {
@@ -903,9 +903,9 @@ func runHooksManageSubcommand(args []string) error {
 				return err
 			}
 			if ch {
-				fmt.Printf("✔ 已从 %s 移除 agentor Codex Hook\n", DefaultCodexConfigPath())
+				fmt.Printf("✔ 已从 %s 移除 hivetty Codex Hook\n", DefaultCodexConfigPath())
 			} else {
-				fmt.Printf("— %s 中未发现 agentor Codex Hook\n", DefaultCodexConfigPath())
+				fmt.Printf("— %s 中未发现 hivetty Codex Hook\n", DefaultCodexConfigPath())
 			}
 		}
 		return nil

@@ -17,73 +17,73 @@ import (
 	"golang.org/x/term"
 )
 
-// cmdSessions 处理 `agentorctl sessions ...` 子命令。
-func cmdSessions(base string, args []string) {
+// cmdWorkspaces 处理 `hivettyctl workspaces|ws ...` 子命令。
+func cmdWorkspaces(base string, args []string) {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "用法: agentorctl sessions new|list|attach|term|diff|merge|archive|rename|status|notify|read")
+		fmt.Fprintln(os.Stderr, "用法: hivettyctl workspaces new|list|attach|term|diff|merge|archive|rename|status|notify|read")
 		os.Exit(2)
 	}
 	switch args[0] {
 	case "new":
-		ctlSessionsNew(base, args[1:])
+		ctlWorkspacesNew(base, args[1:])
 	case "list":
-		ctlSessionsList(base)
+		ctlWorkspacesList(base)
 	case "attach":
 		if len(args) < 2 {
-			fatal(fmt.Errorf("attach 需要 <sid> [tid]"))
+			fatal(fmt.Errorf("attach 需要 <wid> [tid]"))
 		}
 		tid := "agent"
 		if len(args) >= 3 {
 			tid = args[2]
 		}
-		ctlSessionsAttach(base, args[1], tid)
+		ctlWorkspacesAttach(base, args[1], tid)
 	case "term":
 		if len(args) < 2 {
-			fatal(fmt.Errorf("term 需要 <sid>"))
+			fatal(fmt.Errorf("term 需要 <wid>"))
 		}
-		ctlSessionsTerm(base, args[1])
+		ctlWorkspacesTerm(base, args[1])
 	case "diff":
 		if len(args) < 2 {
-			fatal(fmt.Errorf("diff 需要 <sid>"))
+			fatal(fmt.Errorf("diff 需要 <wid>"))
 		}
-		ctlSessionsDiff(base, args[1])
+		ctlWorkspacesDiff(base, args[1])
 	case "merge":
 		if len(args) < 2 {
-			fatal(fmt.Errorf("merge 需要 <sid>"))
+			fatal(fmt.Errorf("merge 需要 <wid>"))
 		}
-		ctlSessionsMerge(base, args[1])
+		ctlWorkspacesMerge(base, args[1])
 	case "archive":
 		if len(args) < 2 {
-			fatal(fmt.Errorf("archive 需要 <sid>"))
+			fatal(fmt.Errorf("archive 需要 <wid>"))
 		}
-		ctlSessionsArchive(base, args[1])
+		ctlWorkspacesArchive(base, args[1])
 	case "rename":
-		sid, rest, ok := resolveSessionArg(args[1:], true)
+		wid, rest, ok := resolveWorkspaceArg(args[1:], true)
 		if !ok || len(rest) == 0 {
-			fatal(fmt.Errorf("rename 需要 [<sid>] <name>（在 agentor 终端内可省略 <sid>）"))
+			fatal(fmt.Errorf("rename 需要 [<wid>] <name>（在 hivetty 终端内可省略 <wid>）"))
 		}
-		ctlSessionsPatch(base, sid, map[string]string{"name": strings.Join(rest, " ")})
+		ctlWorkspacesPatch(base, wid, map[string]string{"name": strings.Join(rest, " ")})
 	case "status":
-		sid, rest, ok := resolveSessionArg(args[1:], false)
+		wid, rest, ok := resolveWorkspaceArg(args[1:], false)
 		if !ok {
-			fatal(fmt.Errorf("status 需要 [<sid>] [text]（在 agentor 终端内可省略 <sid>）"))
+			fatal(fmt.Errorf("status 需要 [<wid>] [text]（在 hivetty 终端内可省略 <wid>）"))
 		}
-		ctlSessionsPatch(base, sid, map[string]string{"status_text": strings.Join(rest, " ")})
+		ctlWorkspacesPatch(base, wid, map[string]string{"status_text": strings.Join(rest, " ")})
 	case "notify":
-		ctlSessionsNotify(base, args[1:])
+		ctlWorkspacesNotify(base, args[1:])
 	case "read":
-		sid, _, ok := resolveSessionArg(args[1:], false)
+		wid, _, ok := resolveWorkspaceArg(args[1:], false)
 		if !ok {
-			fatal(fmt.Errorf("read 需要 [<sid>]（在 agentor 终端内可省略 <sid>）"))
+			fatal(fmt.Errorf("read 需要 [<wid>]（在 hivetty 终端内可省略 <wid>）"))
 		}
-		ctlSessionsRead(base, sid)
+		ctlWorkspacesRead(base, wid)
 	default:
-		fmt.Fprintf(os.Stderr, "未知 sessions 子命令 %q\n", args[0])
+		fmt.Fprintf(os.Stderr, "未知 workspaces 子命令 %q\n", args[0])
 		os.Exit(2)
 	}
 }
 
-type sessionView struct {
+type workspaceView struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
 	Kind        string `json:"kind"`
@@ -103,15 +103,15 @@ type sessionView struct {
 	} `json:"terminals"`
 }
 
-func ctlSessionsList(base string) {
-	var ss []sessionView
-	getJSON(base+"/api/v1/sessions", &ss)
-	if len(ss) == 0 {
-		fmt.Println("（无 v3 会话）")
+func ctlWorkspacesList(base string) {
+	var wsList []workspaceView
+	getJSON(base+"/api/v1/workspaces", &wsList)
+	if len(wsList) == 0 {
+		fmt.Println("（无工作区）")
 		return
 	}
 	fmt.Printf("%-10s %-14s %-9s %-16s %-8s %-8s %-6s %-12s %s\n", "ID", "名称", "类型", "分支", "agent", "状态", "终端", "端口", "未读/状态")
-	for _, s := range ss {
+	for _, s := range wsList {
 		kind := s.Kind
 		if kind == "" {
 			kind = "-"
@@ -140,13 +140,13 @@ func ctlSessionsList(base string) {
 	}
 }
 
-func ctlSessionsNew(base string, args []string) {
-	fs := flag.NewFlagSet("sessions new", flag.ExitOnError)
+func ctlWorkspacesNew(base string, args []string) {
+	fs := flag.NewFlagSet("workspaces new", flag.ExitOnError)
 	var (
-		name   = fs.String("name", "", "会话名")
+		name   = fs.String("name", "", "工作区名")
 		agent  = fs.String("agent", "shell", "agent 名（shell / claude / codex / demo …）")
-		kind   = fs.String("kind", "", "会话类型：local | worktree（空则自动）")
-		dir    = fs.String("dir", "", "工作目录（仅 local 会话）")
+		kind   = fs.String("kind", "", "工作区类型：local | worktree（空则自动）")
+		dir    = fs.String("dir", "", "工作目录（仅 local 工作区）")
 		branch = fs.String("branch", "", "分支（空则自动）")
 		prompt = fs.String("prompt", "", "初始 prompt（bracketed paste 预填，不自动回车）")
 	)
@@ -154,7 +154,7 @@ func ctlSessionsNew(base string, args []string) {
 	body, _ := json.Marshal(map[string]string{
 		"name": *name, "agent": *agent, "kind": *kind, "dir": *dir, "branch": *branch, "prompt": *prompt,
 	})
-	resp, err := http.Post(base+"/api/v1/sessions", "application/json", strings.NewReader(string(body)))
+	resp, err := http.Post(base+"/api/v1/workspaces", "application/json", strings.NewReader(string(body)))
 	if err != nil {
 		fatal(err)
 	}
@@ -163,15 +163,15 @@ func ctlSessionsNew(base string, args []string) {
 		b, _ := io.ReadAll(resp.Body)
 		fatal(fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b))))
 	}
-	var s sessionView
+	var s workspaceView
 	_ = json.NewDecoder(resp.Body).Decode(&s)
-	fmt.Printf("✔ 会话 %s（kind=%s，agent=%s，branch=%s，dir=%s）\n", s.ID, s.Kind, s.Agent, s.Branch, s.Dir)
-	fmt.Printf("  attach: agentorctl sessions attach %s\n", s.ID)
+	fmt.Printf("✔ 工作区 %s（kind=%s，agent=%s，branch=%s，dir=%s）\n", s.ID, s.Kind, s.Agent, s.Branch, s.Dir)
+	fmt.Printf("  attach: hivettyctl ws attach %s\n", s.ID)
 }
 
-func ctlSessionsPatch(base, sid string, payload map[string]string) {
+func ctlWorkspacesPatch(base, wid string, payload map[string]string) {
 	body, _ := json.Marshal(payload)
-	req, _ := http.NewRequest(http.MethodPatch, base+"/api/v1/sessions/"+sid, bytes.NewReader(body))
+	req, _ := http.NewRequest(http.MethodPatch, base+"/api/v1/workspaces/"+wid, bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -182,20 +182,24 @@ func ctlSessionsPatch(base, sid string, payload map[string]string) {
 		b, _ := io.ReadAll(resp.Body)
 		fatal(fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b))))
 	}
-	var s sessionView
+	var s workspaceView
 	_ = json.NewDecoder(resp.Body).Decode(&s)
 	fmt.Printf("✔ %s（name=%q, status=%q）\n", s.ID, s.Name, s.StatusText)
 }
 
-func resolveSessionArg(args []string, needText bool) (sid string, rest []string, ok bool) {
-	if len(args) > 0 && strings.HasPrefix(args[0], "s-") {
+func envWorkspaceID() string {
+	return strings.TrimSpace(os.Getenv("HIVETTY_WORKSPACE_ID"))
+}
+
+func resolveWorkspaceArg(args []string, needText bool) (wid string, rest []string, ok bool) {
+	if len(args) > 0 && strings.HasPrefix(args[0], "ws-") {
 		return args[0], args[1:], true
 	}
-	if envSID := strings.TrimSpace(os.Getenv("AGENTOR_SESSION_ID")); envSID != "" {
+	if envWID := envWorkspaceID(); envWID != "" {
 		if needText && len(args) == 0 {
 			return "", nil, false
 		}
-		return envSID, args, true
+		return envWID, args, true
 	}
 	if len(args) > 0 && !needText {
 		return args[0], args[1:], true
@@ -205,42 +209,42 @@ func resolveSessionArg(args []string, needText bool) (sid string, rest []string,
 
 func ctlTopSetStatus(base string, args []string) {
 	fs := flag.NewFlagSet("set-status", flag.ExitOnError)
-	sidFlag := fs.String("sid", "", "工作区 ID（默认 AGENTOR_SESSION_ID）")
+	widFlag := fs.String("wid", "", "工作区 ID（默认 HIVETTY_WORKSPACE_ID）")
 	_ = fs.Parse(args)
 	rest := fs.Args()
-	sid := strings.TrimSpace(*sidFlag)
-	if sid == "" {
-		sid = strings.TrimSpace(os.Getenv("AGENTOR_SESSION_ID"))
+	wid := strings.TrimSpace(*widFlag)
+	if wid == "" {
+		wid = envWorkspaceID()
 	}
-	if sid == "" {
-		fatal(fmt.Errorf("set-status 需要 -sid <sid> 或处于 agentor 终端内"))
+	if wid == "" {
+		fatal(fmt.Errorf("set-status 需要 -wid <wid> 或处于 hivetty 终端内"))
 	}
-	ctlSessionsPatch(base, sid, map[string]string{"status_text": strings.Join(rest, " ")})
+	ctlWorkspacesPatch(base, wid, map[string]string{"status_text": strings.Join(rest, " ")})
 }
 
-func ctlSessionsNotify(base string, args []string) {
-	fs := flag.NewFlagSet("sessions notify", flag.ExitOnError)
+func ctlWorkspacesNotify(base string, args []string) {
+	fs := flag.NewFlagSet("workspaces notify", flag.ExitOnError)
 	title := fs.String("title", "", "通知标题")
-	sidFlag := fs.String("sid", "", "工作区 ID（默认 AGENTOR_SESSION_ID）")
+	widFlag := fs.String("wid", "", "工作区 ID（默认 HIVETTY_WORKSPACE_ID）")
 	_ = fs.Parse(args)
 	rest := fs.Args()
-	sid := strings.TrimSpace(*sidFlag)
+	wid := strings.TrimSpace(*widFlag)
 	var msgArgs []string
-	if sid != "" {
+	if wid != "" {
 		msgArgs = rest
 	} else {
 		var ok bool
-		sid, msgArgs, ok = resolveSessionArg(rest, true)
+		wid, msgArgs, ok = resolveWorkspaceArg(rest, true)
 		if !ok && len(rest) >= 2 {
-			sid, msgArgs, ok = rest[0], rest[1:], true
+			wid, msgArgs, ok = rest[0], rest[1:], true
 		}
 		if !ok {
-			fatal(fmt.Errorf("notify 需要 [<sid>] <message>（或在 agentor 终端内直接传 <message>）"))
+			fatal(fmt.Errorf("notify 需要 [<wid>] <message>（或在 hivetty 终端内直接传 <message>）"))
 		}
 	}
 	msg := strings.Join(msgArgs, " ")
 	body, _ := json.Marshal(map[string]string{"title": *title, "body": msg})
-	resp, err := http.Post(base+"/api/v1/sessions/"+sid+"/notify", "application/json", bytes.NewReader(body))
+	resp, err := http.Post(base+"/api/v1/workspaces/"+wid+"/notify", "application/json", bytes.NewReader(body))
 	if err != nil {
 		fatal(err)
 	}
@@ -249,11 +253,11 @@ func ctlSessionsNotify(base string, args []string) {
 		b, _ := io.ReadAll(resp.Body)
 		fatal(fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b))))
 	}
-	fmt.Printf("✔ 已向 %s 发送通知\n", sid)
+	fmt.Printf("✔ 已向 %s 发送通知\n", wid)
 }
 
-func ctlSessionsRead(base, sid string) {
-	resp, err := http.Post(base+"/api/v1/sessions/"+sid+"/read", "application/json", nil)
+func ctlWorkspacesRead(base, wid string) {
+	resp, err := http.Post(base+"/api/v1/workspaces/"+wid+"/read", "application/json", nil)
 	if err != nil {
 		fatal(err)
 	}
@@ -262,11 +266,11 @@ func ctlSessionsRead(base, sid string) {
 		b, _ := io.ReadAll(resp.Body)
 		fatal(fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b))))
 	}
-	fmt.Printf("✔ 已清除 %s 未读标记\n", sid)
+	fmt.Printf("✔ 已清除 %s 未读标记\n", wid)
 }
 
-func ctlSessionsTerm(base, sid string) {
-	resp, err := http.Post(base+"/api/v1/sessions/"+sid+"/terminals", "application/json", bytes.NewReader([]byte(`{"role":"shell"}`)))
+func ctlWorkspacesTerm(base, wid string) {
+	resp, err := http.Post(base+"/api/v1/workspaces/"+wid+"/terminals", "application/json", bytes.NewReader([]byte(`{"role":"shell"}`)))
 	if err != nil {
 		fatal(err)
 	}
@@ -279,10 +283,10 @@ func ctlSessionsTerm(base, sid string) {
 		ID string `json:"id"`
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&tm)
-	fmt.Printf("✔ 已开终端 %s，attach: agentorctl sessions attach %s %s\n", tm.ID, sid, tm.ID)
+	fmt.Printf("✔ 已开终端 %s，attach: hivettyctl ws attach %s %s\n", tm.ID, wid, tm.ID)
 }
 
-func ctlSessionsDiff(base, sid string) {
+func ctlWorkspacesDiff(base, wid string) {
 	var d struct {
 		TaskID string `json:"taskId"`
 		Branch string `json:"branch"`
@@ -295,7 +299,7 @@ func ctlSessionsDiff(base, sid string) {
 		Del  int    `json:"del"`
 		Text string `json:"text"`
 	}
-	getJSON(base+"/api/v1/sessions/"+sid+"/diff", &d)
+	getJSON(base+"/api/v1/workspaces/"+wid+"/diff", &d)
 	fmt.Printf("%s 改动（%s）:\n", d.TaskID, d.Branch)
 	if len(d.Files) == 0 {
 		fmt.Println("（无改动）")
@@ -307,8 +311,8 @@ func ctlSessionsDiff(base, sid string) {
 	fmt.Printf("  合计 +%d -%d\n\n%s", d.Add, d.Del, d.Text)
 }
 
-func ctlSessionsMerge(base, sid string) {
-	resp, err := http.Post(base+"/api/v1/sessions/"+sid+"/merge", "application/json", nil)
+func ctlWorkspacesMerge(base, wid string) {
+	resp, err := http.Post(base+"/api/v1/workspaces/"+wid+"/merge", "application/json", nil)
 	if err != nil {
 		fatal(err)
 	}
@@ -324,8 +328,8 @@ func ctlSessionsMerge(base, sid string) {
 	fmt.Printf("✔ %s 已合并回 main\n", m.Merged)
 }
 
-func ctlSessionsArchive(base, sid string) {
-	req, _ := http.NewRequest(http.MethodDelete, base+"/api/v1/sessions/"+sid, nil)
+func ctlWorkspacesArchive(base, wid string) {
+	req, _ := http.NewRequest(http.MethodDelete, base+"/api/v1/workspaces/"+wid, nil)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		fatal(err)
@@ -335,17 +339,17 @@ func ctlSessionsArchive(base, sid string) {
 		b, _ := io.ReadAll(resp.Body)
 		fatal(fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b))))
 	}
-	fmt.Printf("✔ 已归档 %s\n", sid)
+	fmt.Printf("✔ 已归档 %s\n", wid)
 }
 
-// ctlSessionsAttach 把本地终端设为 raw 模式，通过 WS 透明转发到会话指定 PTY。
+// ctlWorkspacesAttach 把本地终端设为 raw 模式，通过 WS 透明转发到工作区指定 PTY。
 // 脱离键 Ctrl-\ (0x1c) 断开连接但不杀进程。
-func ctlSessionsAttach(base, sid, tid string) {
+func ctlWorkspacesAttach(base, wid, tid string) {
 	if tid == "" {
 		tid = "agent"
 	}
 	wsURL := strings.Replace(base, "http://", "ws://", 1) +
-		"/api/v1/sessions/" + sid + "/terminals/" + tid + "/ws"
+		"/api/v1/workspaces/" + wid + "/terminals/" + tid + "/ws"
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

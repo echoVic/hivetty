@@ -31,6 +31,28 @@ type DiffResult struct {
 	Err       string     `json:"err,omitempty"`
 }
 
+// Verdict 是评审结论。
+type Verdict string
+
+const (
+	VerdictNone     Verdict = "none"     // 尚未评审
+	VerdictApproved Verdict = "approved" // 通过
+	VerdictRejected Verdict = "rejected" // 打回
+)
+
+// ParseVerdict 把用户输入归一化为 Verdict，非法值返回错误。
+func ParseVerdict(s string) (Verdict, error) {
+	switch Verdict(strings.ToLower(strings.TrimSpace(s))) {
+	case VerdictApproved, "approve", "ok", "pass", "yes":
+		return VerdictApproved, nil
+	case VerdictRejected, "reject", "no", "nok", "fail":
+		return VerdictRejected, nil
+	case VerdictNone, "":
+		return VerdictNone, nil
+	}
+	return "", fmt.Errorf("engine: 未知评审结论 %q（可选 approve / reject）", s)
+}
+
 // CollectDiff 采集任务 worktree 相对 main 的全部改动：
 //  1. 工作区未提交改动（git diff）
 //  2. 暂存区改动（git diff --cached）
@@ -250,7 +272,7 @@ func (o *Orchestrator) MergeBranch(tk Task) (string, error) {
 		if _, err := o.git(tk.Dir, "add", "."); err != nil {
 			return "", err
 		}
-		if _, err := o.git(tk.Dir, "commit", "-m", "agentor: 合并 "+tk.Name+" 的改动"); err != nil {
+		if _, err := o.git(tk.Dir, "commit", "-m", "hivetty: 合并 "+tk.Name+" 的改动"); err != nil {
 			return "", err
 		}
 	}

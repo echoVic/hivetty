@@ -1,4 +1,4 @@
-module agentor
+module github.com/echoVic/hivetty
 
 go 1.27.3
 

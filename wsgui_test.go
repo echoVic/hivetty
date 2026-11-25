@@ -8,13 +8,13 @@ import (
 	"testing"
 	"time"
 
-	"agentor/engine"
-	"agentor/server"
+	"github.com/echoVic/hivetty/engine"
+	"github.com/echoVic/hivetty/server"
 	"github.com/egoist/mygo/plugins/terminal"
 )
 
-// TestWSTerminalSend 走真实的 server.AddSessionRoutes：
-// 用 httptest 起 WS，挂上 demo 交互会话（这里用 sh 代替），
+// TestWSTerminalSend 走真实的 server.AddWorkspaceRoutes：
+// 用 httptest 起 WS，挂上 demo 交互工作区（这里用 sh 代替），
 // 通过 MyGo terminal.Send（与键盘输入同路径）写 input，断言终端渲染回显。
 func TestWSTerminalSend(t *testing.T) {
 	orch, err := engine.New(t.TempDir())
@@ -24,18 +24,18 @@ func TestWSTerminalSend(t *testing.T) {
 	agents := []engine.Agent{
 		{Name: "test-sh", Bin: "sh", Desc: "测试用 sh"},
 	}
-	sm := engine.NewSessionManager(orch, agents)
+	wm := engine.NewWorkspaceManager(orch, agents)
 	mux := http.NewServeMux()
-	server.AddSessionRoutes(mux, sm)
+	server.AddWorkspaceRoutes(mux, wm)
 	ts := httptest.NewServer(mux)
 	defer ts.Close()
 
-	s, err := sm.Create(engine.CreateSessionRequest{Name: "t", Agent: "test-sh"})
+	ws, err := wm.Create(engine.CreateWorkspaceRequest{Name: "t", Agent: "test-sh"})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	conn, err := newWSConn(ts.URL, s.ID)
+	conn, err := newWSConn(ts.URL, ws.ID)
 	if err != nil {
 		t.Fatalf("newWSConn: %v", err)
 	}

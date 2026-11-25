@@ -8,8 +8,8 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
-	"agentor/client"
-	"agentor/engine"
+	"github.com/echoVic/hivetty/client"
+	"github.com/echoVic/hivetty/engine"
 )
 
 type paletteItem struct {
@@ -23,7 +23,7 @@ type paletteItem struct {
 
 type notifyRecord struct {
 	ID        string
-	SID       string
+	WID       string
 	TID       string
 	Workspace string
 	Title     string
@@ -43,8 +43,8 @@ func (a *app) paletteItems(query string) []paletteItem {
 	q := strings.ToLower(strings.TrimSpace(query))
 	var out []paletteItem
 
-	for i := range a.sessions {
-		s := &a.sessions[i]
+	for i := range a.workspaces {
+		s := &a.workspaces[i]
 		title := strings.TrimSpace(s.Name)
 		if title == "" {
 			title = s.Branch
@@ -52,7 +52,7 @@ func (a *app) paletteItems(query string) []paletteItem {
 		if title == "" {
 			title = s.ID
 		}
-		dir := liveSessionDir(s)
+		dir := liveWorkspaceDir(s)
 		subParts := make([]string, 0, 3)
 		if dir != "" {
 			subParts = append(subParts, a.shortHomePath(dir))
@@ -76,14 +76,14 @@ func (a *app) paletteItems(query string) []paletteItem {
 		if i < 9 {
 			shortcut = fmt.Sprintf("⌘%d", i+1)
 		}
-		sid := s.ID
+		wid := s.ID
 		out = append(out, paletteItem{
-			id:       "ws-" + sid,
+			id:       "ws-" + wid,
 			kind:     "workspace",
 			title:    title,
 			subtitle: sub,
 			shortcut: shortcut,
-			run:      func() { a.selectSession(sid) },
+			run:      func() { a.selectWorkspace(wid) },
 		})
 	}
 
@@ -95,7 +95,7 @@ func (a *app) paletteItems(query string) []paletteItem {
 		},
 		{
 			id: "cmd-new-wt", kind: "command",
-			title: "新建 Worktree / Agent 会话…", subtitle: "创建独立分支与 Worktree 会话", shortcut: "⇧⌘N",
+			title: "新建 Worktree / Agent 工作区…", subtitle: "创建独立分支与 Worktree 工作区", shortcut: "⇧⌘N",
 			run: a.openCreate,
 		},
 		{
@@ -266,11 +266,11 @@ func (a *app) commandPaletteModal(c *ui.Context, t *ui.Theme) {
 
 const maxNotifyHistory = 30
 
-func (a *app) recordNotification(sid, tid, title, body string, at time.Time) {
-	a.recordNotificationWithRead(sid, tid, title, body, at, false)
+func (a *app) recordNotification(wid, tid, title, body string, at time.Time) {
+	a.recordNotificationWithRead(wid, tid, title, body, at, false)
 }
 
-func (a *app) recordNotificationWithRead(sid, tid, title, body string, at time.Time, read bool) {
+func (a *app) recordNotificationWithRead(wid, tid, title, body string, at time.Time, read bool) {
 	title = strings.TrimSpace(title)
 	body = strings.TrimSpace(body)
 	if title == "" && body == "" {
@@ -279,11 +279,11 @@ func (a *app) recordNotificationWithRead(sid, tid, title, body string, at time.T
 	if at.IsZero() {
 		at = time.Now()
 	}
-	wsName := sid
-	if s := a.findSession(sid); s != nil && strings.TrimSpace(s.Name) != "" {
+	wsName := wid
+	if s := a.findWorkspace(wid); s != nil && strings.TrimSpace(s.Name) != "" {
 		wsName = s.Name
 	}
-	dedupKey := fmt.Sprintf("%s|%s|%s|%d", sid, title, body, at.Unix())
+	dedupKey := fmt.Sprintf("%s|%s|%s|%d", wid, title, body, at.Unix())
 	for i := range a.notifyHistory {
 		if a.notifyHistory[i].ID == dedupKey {
 			if !read {
@@ -297,7 +297,7 @@ func (a *app) recordNotificationWithRead(sid, tid, title, body string, at time.T
 	}
 	rec := notifyRecord{
 		ID:        dedupKey,
-		SID:       sid,
+		WID:       wid,
 		TID:       tid,
 		Workspace: wsName,
 		Title:     title,
@@ -311,9 +311,9 @@ func (a *app) recordNotificationWithRead(sid, tid, title, body string, at time.T
 	}
 }
 
-func (a *app) syncSessionNotifications(ss []client.Session) {
-	for i := range ss {
-		s := &ss[i]
+func (a *app) syncWorkspaceNotifications(wsList []client.Workspace) {
+	for i := range wsList {
+		s := &wsList[i]
 		if s.LastNotify == nil {
 			continue
 		}
@@ -332,19 +332,19 @@ func (a *app) markAllNotificationsRead() {
 	for i := range a.notifyHistory {
 		a.notifyHistory[i].Read = true
 	}
-	var sids []string
-	for i := range a.sessions {
-		if a.sessions[i].UnreadCount > 0 {
-			a.sessions[i].UnreadCount = 0
-			sids = append(sids, a.sessions[i].ID)
+	var wids []string
+	for i := range a.workspaces {
+		if a.workspaces[i].UnreadCount > 0 {
+			a.workspaces[i].UnreadCount = 0
+			wids = append(wids, a.workspaces[i].ID)
 		}
 	}
 	if !a.skipDial && a.cli != nil {
-		for _, sid := range sids {
-			id := sid
+		for _, wid := range wids {
+			id := wid
 			go func() {
-				if updated, err := a.cli.MarkSessionRead(id); err == nil {
-					a.update(func() { a.upsertSession(updated) })
+				if updated, err := a.cli.MarkWorkspaceRead(id); err == nil {
+					a.update(func() { a.upsertWorkspace(updated) })
 				}
 			}()
 		}
@@ -401,17 +401,17 @@ func (a *app) notifyPopoverContent(c *ui.Context, t *ui.Theme) {
 					})
 					if row.Clicked() {
 						recID := rec.ID
-						sid := rec.SID
+						wid := rec.WID
 						tid := rec.TID
 						for j := range a.notifyHistory {
 							if a.notifyHistory[j].ID == recID {
 								a.notifyHistory[j].Read = true
 							}
 						}
-						a.selectSession(sid)
+						a.selectWorkspace(wid)
 						if tid != "" {
-							if s := a.findSession(sid); s != nil {
-								su := a.sessionViewState(s)
+							if s := a.findWorkspace(wid); s != nil {
+								su := a.workspaceViewState(s)
 								if leaf := su.findLeafByTID(tid); leaf != nil {
 									leaf.activeTID = tid
 									su.focusedPaneID = leaf.id
@@ -428,22 +428,22 @@ func (a *app) notifyPopoverContent(c *ui.Context, t *ui.Theme) {
 	})
 }
 
-func (a *app) sendDesktopNotification(sid, title, body string) {
+func (a *app) sendDesktopNotification(wid, title, body string) {
 	if a.skipDial || a.win == nil || !mygo.NotificationsSupported() || a.win.IsFocused() {
 		return
 	}
 	title = strings.TrimSpace(title)
 	body = strings.TrimSpace(body)
 	if title == "" {
-		title = "agentor"
-		if s := a.findSession(sid); s != nil && strings.TrimSpace(s.Name) != "" {
+		title = "Hivetty"
+		if s := a.findWorkspace(wid); s != nil && strings.TrimSpace(s.Name) != "" {
 			title = s.Name
 		}
 	}
 	go func() {
 		_ = mygo.NewNotification(mygo.NotificationOptions{
-			ID:    "agentor:" + sid,
-			Group: "agentor:" + sid,
+			ID:    "hivetty:" + wid,
+			Group: "hivetty:" + wid,
 			Title: title,
 			Body:  body,
 		}).Show()

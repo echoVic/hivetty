@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"agentor/client"
+	"github.com/echoVic/hivetty/client"
 )
 
 type persistedPane struct {
@@ -20,7 +20,7 @@ type persistedPane struct {
 	ActiveTID string         `json:"active_tid,omitempty"`
 }
 
-type persistedSessionUI struct {
+type persistedWorkspaceUI struct {
 	Root          *persistedPane `json:"root,omitempty"`
 	FocusedPaneID string         `json:"focused_pane_id,omitempty"`
 	ZoomedPaneID  string         `json:"zoomed_pane_id,omitempty"`
@@ -28,13 +28,13 @@ type persistedSessionUI struct {
 }
 
 type persistedLayout struct {
-	Version      int                           `json:"version"`
-	SelectedSID  string                        `json:"selected_sid,omitempty"`
-	SidebarOpen  *bool                         `json:"sidebar_open,omitempty"`
-	LeftSize     float32                       `json:"left_size,omitempty"`
-	CenterPct    float32                       `json:"center_pct,omitempty"`
-	TermFontSize float32                       `json:"term_font_size,omitempty"`
-	Sessions     map[string]persistedSessionUI `json:"sessions,omitempty"`
+	Version      int                             `json:"version"`
+	SelectedWID  string                          `json:"selected_wid,omitempty"`
+	SidebarOpen  *bool                           `json:"sidebar_open,omitempty"`
+	LeftSize     float32                         `json:"left_size,omitempty"`
+	CenterPct    float32                         `json:"center_pct,omitempty"`
+	TermFontSize float32                         `json:"term_font_size,omitempty"`
+	Workspaces   map[string]persistedWorkspaceUI `json:"workspaces,omitempty"`
 }
 
 func defaultLayoutPath(listenAddr string) string {
@@ -47,7 +47,7 @@ func defaultLayoutPath(listenAddr string) string {
 	if name == "" {
 		name = "default"
 	}
-	return filepath.Join(dir, "agentor", "layout-"+name+".json")
+	return filepath.Join(dir, "hivetty", "layout-"+name+".json")
 }
 
 func toPersistedPane(n *paneNode) *persistedPane {
@@ -112,23 +112,23 @@ func (a *app) snapshotLayout() persistedLayout {
 	sb := a.sidebarOpen
 	out := persistedLayout{
 		Version:      1,
-		SelectedSID:  a.selID,
+		SelectedWID:  a.selID,
 		SidebarOpen:  &sb,
 		LeftSize:     a.leftSize,
 		CenterPct:    a.centerPct,
 		TermFontSize: a.currentTermFontSize(),
 	}
-	if len(a.sessionUIs) > 0 {
-		out.Sessions = make(map[string]persistedSessionUI, len(a.sessionUIs))
-		for sid, su := range a.sessionUIs {
-			if su == nil || su.root == nil {
+	if len(a.workspaceUIs) > 0 {
+		out.Workspaces = make(map[string]persistedWorkspaceUI, len(a.workspaceUIs))
+		for wid, wu := range a.workspaceUIs {
+			if wu == nil || wu.root == nil {
 				continue
 			}
-			out.Sessions[sid] = persistedSessionUI{
-				Root:          toPersistedPane(su.root),
-				FocusedPaneID: su.focusedPaneID,
-				ZoomedPaneID:  su.zoomedPaneID,
-				PaneSeq:       su.paneSeq,
+			out.Workspaces[wid] = persistedWorkspaceUI{
+				Root:          toPersistedPane(wu.root),
+				FocusedPaneID: wu.focusedPaneID,
+				ZoomedPaneID:  wu.zoomedPaneID,
+				PaneSeq:       wu.paneSeq,
 			}
 		}
 	}
@@ -159,14 +159,14 @@ func (a *app) loadLayoutState() {
 	if st.TermFontSize >= minTermFontSize && st.TermFontSize <= maxTermFontSize {
 		a.termFontSize = st.TermFontSize
 	}
-	if st.SelectedSID != "" {
-		a.selID = st.SelectedSID
+	if st.SelectedWID != "" {
+		a.selID = st.SelectedWID
 	}
-	if len(st.Sessions) > 0 {
-		if a.sessionUIs == nil {
-			a.sessionUIs = map[string]*sessionUI{}
+	if len(st.Workspaces) > 0 {
+		if a.workspaceUIs == nil {
+			a.workspaceUIs = map[string]*workspaceUI{}
 		}
-		for sid, ps := range st.Sessions {
+		for wid, ps := range st.Workspaces {
 			root, maxSeq := fromPersistedPane(ps.Root)
 			if root == nil {
 				continue
@@ -175,7 +175,7 @@ func (a *app) loadLayoutState() {
 			if seq <= 0 {
 				seq = 1
 			}
-			a.sessionUIs[sid] = &sessionUI{
+			a.workspaceUIs[wid] = &workspaceUI{
 				root:          root,
 				focusedPaneID: ps.FocusedPaneID,
 				zoomedPaneID:  ps.ZoomedPaneID,
@@ -186,24 +186,24 @@ func (a *app) loadLayoutState() {
 	a.lastLayoutJSON = string(raw)
 }
 
-func (a *app) reconcileLoadedLayout(ss []client.Session) {
-	alive := make(map[string]bool, len(ss))
-	for _, s := range ss {
-		alive[s.ID] = true
+func (a *app) reconcileLoadedLayout(wsList []client.Workspace) {
+	alive := make(map[string]bool, len(wsList))
+	for _, ws := range wsList {
+		alive[ws.ID] = true
 	}
-	for sid := range a.sessionUIs {
-		if !alive[sid] {
-			delete(a.sessionUIs, sid)
+	for wid := range a.workspaceUIs {
+		if !alive[wid] {
+			delete(a.workspaceUIs, wid)
 		}
 	}
 	if a.selID != "" && !alive[a.selID] {
 		a.selID = ""
 	}
-	if a.selID == "" && len(ss) > 0 {
-		a.selID = ss[0].ID
+	if a.selID == "" && len(wsList) > 0 {
+		a.selID = wsList[0].ID
 	}
-	for i := range ss {
-		a.sessionViewState(&ss[i])
+	for i := range wsList {
+		a.workspaceViewState(&wsList[i])
 	}
 }
 

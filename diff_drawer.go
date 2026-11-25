@@ -7,7 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
-	"agentor/client"
+	"github.com/echoVic/hivetty/client"
 )
 
 // diffComment 表示挂在某文件某一行上的行内评审批注。
@@ -61,7 +61,7 @@ func (a *app) loadDiff(sid string) {
 	}
 	a.diffLoad[sid] = true
 	go func() {
-		d, err := a.cli.SessionDiff(sid)
+		d, err := a.cli.WorkspaceDiff(sid)
 		a.update(func() {
 			delete(a.diffLoad, sid)
 			if err != nil {
@@ -236,8 +236,8 @@ func (a *app) savedComments(sid string) []*diffComment {
 
 // diffDrawer 渲染右侧轻量 Orca Diff 评审抽屉（⇧⌘G 开合）：
 // 统计工具栏 + 文件列表/DiffView + 行内批注 + 批注回流终端栏 + Worktree 裁决条。
-func (a *app) diffDrawer(c *ui.Context, t *ui.Theme, s *client.Session) {
-	curDir := liveSessionDir(s)
+func (a *app) diffDrawer(c *ui.Context, t *ui.Theme, s *client.Workspace) {
+	curDir := liveWorkspaceDir(s)
 	if a.diffCwd == nil {
 		a.diffCwd = map[string]string{}
 	}
@@ -367,7 +367,7 @@ func (a *app) diffDrawer(c *ui.Context, t *ui.Theme, s *client.Session) {
 			a.sendBackBar(c, t, s, saved)
 		}
 
-		// Worktree 裁决条（仅 worktree 会话显示）
+		// Worktree 裁决条（仅 worktree 工作区显示）
 		if s.Kind == "worktree" {
 			a.reviewFooter(c, t, s)
 		}
@@ -516,7 +516,7 @@ func (a *app) diffFallbackView(c *ui.Context, t *ui.Theme, f client.DiffFile) {
 	})
 }
 
-func (a *app) sendBackBar(c *ui.Context, t *ui.Theme, s *client.Session, saved []*diffComment) {
+func (a *app) sendBackBar(c *ui.Context, t *ui.Theme, s *client.Workspace, saved []*diffComment) {
 	ui.Column(c).FillWidth().Padding(8, 10, 8, 10).Gap(6).
 		Background(ui.Hex(tkSurfaceHov)).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
 		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
@@ -551,7 +551,7 @@ func (a *app) triggerSendBack(sid string, saved []*diffComment, submit bool) {
 	}
 	count := len(comments)
 	go func() {
-		updated, err := a.cli.SendBackSession(sid, client.SendBackRequest{
+		updated, err := a.cli.SendBackWorkspace(sid, client.SendBackRequest{
 			Comments: comments, Submit: submit,
 		})
 		a.update(func() {
@@ -559,7 +559,7 @@ func (a *app) triggerSendBack(sid string, saved []*diffComment, submit bool) {
 				a.notifyErr("回传批注失败", err)
 				return
 			}
-			a.upsertSession(updated)
+			a.upsertWorkspace(updated)
 			a.comments[sid] = nil
 			a.focusMainTerminal(sid)
 			a.notify(fmt.Sprintf("已回传 %d 条批注到终端", count))
@@ -567,16 +567,16 @@ func (a *app) triggerSendBack(sid string, saved []*diffComment, submit bool) {
 	}()
 }
 
-func (a *app) reviewFooter(c *ui.Context, t *ui.Theme, s *client.Session) {
+func (a *app) reviewFooter(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 	ui.Row(c).FillWidth().Height(44).Padding(0, 10, 0, 10).Gap(6).AlignItems(ui.Center).
 		BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
 		ui.Button(c.Key("rv-approve"), "✔ 通过").Height(28).Radius(6).FontSize(12).
 			OnClick(func() {
 				sid := s.ID
 				a.act("已通过评审", "评审 ", func() error {
-					updated, err := a.cli.ReviewSession(sid, "approve", "GUI 评审通过")
+					updated, err := a.cli.ReviewWorkspace(sid, "approve", "GUI 评审通过")
 					if err == nil {
-						a.update(func() { a.upsertSession(updated) })
+						a.update(func() { a.upsertWorkspace(updated) })
 					}
 					return err
 				})
@@ -585,9 +585,9 @@ func (a *app) reviewFooter(c *ui.Context, t *ui.Theme, s *client.Session) {
 			OnClick(func() {
 				sid := s.ID
 				a.act("已打回", "评审 ", func() error {
-					updated, err := a.cli.ReviewSession(sid, "reject", "GUI 评审打回")
+					updated, err := a.cli.ReviewWorkspace(sid, "reject", "GUI 评审打回")
 					if err == nil {
-						a.update(func() { a.upsertSession(updated) })
+						a.update(func() { a.upsertWorkspace(updated) })
 					}
 					return err
 				})
@@ -612,12 +612,12 @@ func (a *app) reviewFooter(c *ui.Context, t *ui.Theme, s *client.Session) {
 					a.clearConfirm()
 					sid, branch := s.ID, s.Branch
 					a.act(branch+" → main 已合并", "合并 ", func() error {
-						if _, err := a.cli.MergeSession(sid); err != nil {
+						if _, err := a.cli.MergeWorkspace(sid); err != nil {
 							return err
 						}
-						if updated, err := a.cli.GetSession(sid); err == nil {
+						if updated, err := a.cli.GetWorkspace(sid); err == nil {
 							a.update(func() {
-								a.upsertSession(updated)
+								a.upsertWorkspace(updated)
 								a.invalidateDiff(sid)
 							})
 						}

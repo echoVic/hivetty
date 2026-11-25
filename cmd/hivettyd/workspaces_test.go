@@ -12,17 +12,17 @@ import (
 	"testing"
 	"time"
 
-	"agentor/engine"
-	"agentor/server"
+	"github.com/echoVic/hivetty/engine"
+	"github.com/echoVic/hivetty/server"
 	"github.com/coder/websocket"
 )
 
 func mustJSON(v any) []byte { return server.MustJSON(v) }
 
-func dialWS(t *testing.T, ts *httptest.Server, sid string) *websocket.Conn {
+func dialWS(t *testing.T, ts *httptest.Server, wid string) *websocket.Conn {
 	t.Helper()
 	wsURL := strings.Replace(ts.URL, "http://", "ws://", 1) +
-		"/api/v1/sessions/" + sid + "/terminals/agent/ws"
+		"/api/v1/workspaces/" + wid + "/terminals/agent/ws"
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	t.Cleanup(cancel)
 	c, _, err := websocket.Dial(ctx, wsURL, nil)
@@ -48,7 +48,7 @@ func readReady(t *testing.T, c *websocket.Conn) {
 	}
 }
 
-func newV3TestServer(t *testing.T) (*httptest.Server, *engine.SessionManager) {
+func newV3TestServer(t *testing.T) (*httptest.Server, *engine.WorkspaceManager) {
 	orch, err := engine.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -56,18 +56,18 @@ func newV3TestServer(t *testing.T) (*httptest.Server, *engine.SessionManager) {
 	agents := []engine.Agent{
 		{Name: "test-sh", Bin: "sh", Desc: "测试用 sh"},
 	}
-	sm := engine.NewSessionManager(orch, agents)
-	t.Cleanup(sm.CloseAll)
-	mux := newMux(orch, nil, agents, sm)
+	wm := engine.NewWorkspaceManager(orch, agents)
+	t.Cleanup(wm.CloseAll)
+	mux := server.NewStandaloneMux(orch, wm)
 	ts := httptest.NewServer(mux)
 	t.Cleanup(ts.Close)
-	return ts, sm
+	return ts, wm
 }
 
-// TestWSAttachSh 起一个 sh 会话，WS attach，发 input 命令，验证收到输出。
+// TestWSAttachSh 起一个 sh 工作区，WS attach，发 input 命令，验证收到输出。
 func TestWSAttachSh(t *testing.T) {
 	ts, sm := newV3TestServer(t)
-	s, err := sm.Create(engine.CreateSessionRequest{Name: "t", Agent: "test-sh"})
+	s, err := sm.Create(engine.CreateWorkspaceRequest{Name: "t", Agent: "test-sh"})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -93,7 +93,7 @@ func TestWSAttachSh(t *testing.T) {
 // TestWSReconnectAlive：attach → 断开 → 再 attach，会话仍存活且输入回显。
 func TestWSReconnectAlive(t *testing.T) {
 	ts, sm := newV3TestServer(t)
-	s, err := sm.Create(engine.CreateSessionRequest{Name: "t", Agent: "test-sh"})
+	s, err := sm.Create(engine.CreateWorkspaceRequest{Name: "t", Agent: "test-sh"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,7 @@ func TestWSReconnectAlive(t *testing.T) {
 // TestWSLargeScrollback：sh 输出 200KB，WS attach 应能完整回放（>64KB）。
 func TestWSLargeScrollback(t *testing.T) {
 	ts, sm := newV3TestServer(t)
-	s, err := sm.Create(engine.CreateSessionRequest{Name: "t", Agent: "test-sh"})
+	s, err := sm.Create(engine.CreateWorkspaceRequest{Name: "t", Agent: "test-sh"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func TestWSLargeScrollback(t *testing.T) {
 // TestWSDualClient：两个客户端同时 attach，A 输入两端都看到，A resize B 收到 echo。
 func TestWSDualClient(t *testing.T) {
 	ts, sm := newV3TestServer(t)
-	s, err := sm.Create(engine.CreateSessionRequest{Name: "t", Agent: "test-sh"})
+	s, err := sm.Create(engine.CreateWorkspaceRequest{Name: "t", Agent: "test-sh"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,17 +226,17 @@ func TestWSDualClient(t *testing.T) {
 	}
 }
 
-func TestSessionMultiTerminalDiffSendBackMergeAndArchive(t *testing.T) {
+func TestWorkspaceMultiTerminalDiffSendBackMergeAndArchive(t *testing.T) {
 	ts, sm := newV3TestServer(t)
 
-	// 1. 新建 worktree 会话
-	s, err := sm.Create(engine.CreateSessionRequest{Name: "wt", Agent: "test-sh"})
+	// 1. 新建 worktree 工作区
+	s, err := sm.Create(engine.CreateWorkspaceRequest{Name: "wt", Agent: "test-sh"})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	// 2. 新开辅助终端，并通过指定 tid 的 WS 独立通信
-	resp, err := http.Post(ts.URL+"/api/v1/sessions/"+s.ID+"/terminals", "application/json",
+	resp, err := http.Post(ts.URL+"/api/v1/workspaces/"+s.ID+"/terminals", "application/json",
 		strings.NewReader(`{"role":"shell","title":"aux"}`))
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("AddTerminal HTTP err=%v resp=%v", err, resp)
@@ -246,7 +246,7 @@ func TestSessionMultiTerminalDiffSendBackMergeAndArchive(t *testing.T) {
 	resp.Body.Close()
 
 	wsURL := strings.Replace(ts.URL, "http://", "ws://", 1) +
-		"/api/v1/sessions/" + s.ID + "/terminals/" + term.ID + "/ws"
+		"/api/v1/workspaces/" + s.ID + "/terminals/" + term.ID + "/ws"
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	c, _, err := websocket.Dial(ctx, wsURL, nil)
@@ -267,7 +267,7 @@ func TestSessionMultiTerminalDiffSendBackMergeAndArchive(t *testing.T) {
 	_ = c.CloseNow()
 
 	// 关闭辅助终端
-	delTermReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/sessions/"+s.ID+"/terminals/"+term.ID, nil)
+	delTermReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/workspaces/"+s.ID+"/terminals/"+term.ID, nil)
 	delTermResp, err := http.DefaultClient.Do(delTermReq)
 	if err != nil || delTermResp.StatusCode != http.StatusOK {
 		t.Fatalf("Delete terminal 失败: err=%v resp=%v", err, delTermResp)
@@ -279,7 +279,7 @@ func TestSessionMultiTerminalDiffSendBackMergeAndArchive(t *testing.T) {
 	if err := os.WriteFile(fpath, []byte("hello\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	archReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/sessions/"+s.ID, nil)
+	archReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/workspaces/"+s.ID, nil)
 	archResp, err := http.DefaultClient.Do(archReq)
 	if err != nil {
 		t.Fatal(err)
@@ -295,44 +295,44 @@ func TestSessionMultiTerminalDiffSendBackMergeAndArchive(t *testing.T) {
 	}
 
 	// 4. Diff + SendBack + Hook + Review + Merge
-	diffResp, err := http.Get(ts.URL + "/api/v1/sessions/" + s.ID + "/diff")
+	diffResp, err := http.Get(ts.URL + "/api/v1/workspaces/" + s.ID + "/diff")
 	if err != nil || diffResp.StatusCode != http.StatusOK {
 		t.Fatalf("diff 失败: %v", err)
 	}
 	diffResp.Body.Close()
 
-	sbResp, err := http.Post(ts.URL+"/api/v1/sessions/"+s.ID+"/send-back", "application/json",
+	sbResp, err := http.Post(ts.URL+"/api/v1/workspaces/"+s.ID+"/send-back", "application/json",
 		strings.NewReader(`{"comments":[{"file":"work.txt","line":1,"body":"补注释"}],"note":"请改","submit":false}`))
 	if err != nil || sbResp.StatusCode != http.StatusOK {
 		t.Fatalf("send-back 失败: err=%v resp=%v", err, sbResp)
 	}
-	var afterSB server.SessionJSON
+	var afterSB server.WorkspaceJSON
 	_ = json.NewDecoder(sbResp.Body).Decode(&afterSB)
 	sbResp.Body.Close()
 	if afterSB.Epoch != 2 || afterSB.ReviewState != engine.ReviewRejected {
 		t.Fatalf("send-back 后状态异常: %+v", afterSB)
 	}
 
-	// hook 上报状态（epoch 2）
+	// hook 上报状态（epoch 2，优先使用 workspace_id）
 	hkResp, err := http.Post(ts.URL+"/api/v1/hook", "application/json",
-		bytes.NewBuffer(mustJSON(map[string]any{"session_id": s.ID, "epoch": 2, "state": "blocked", "detail": "确认"})))
+		bytes.NewBuffer(mustJSON(map[string]any{"workspace_id": s.ID, "epoch": 2, "state": "blocked", "detail": "确认"})))
 	if err != nil || hkResp.StatusCode != http.StatusOK {
 		t.Fatalf("hook 失败: %v", err)
 	}
 	hkResp.Body.Close()
 
 	// 未 approve 不能 merge
-	mFail, _ := http.Post(ts.URL+"/api/v1/sessions/"+s.ID+"/merge", "application/json", nil)
+	mFail, _ := http.Post(ts.URL+"/api/v1/workspaces/"+s.ID+"/merge", "application/json", nil)
 	if mFail.StatusCode != http.StatusConflict {
 		t.Fatalf("未 approve 合并应 409，实际 %d", mFail.StatusCode)
 	}
 	mFail.Body.Close()
 
 	// approve 后合并成功，worktree 干净后可归档
-	rvResp, _ := http.Post(ts.URL+"/api/v1/sessions/"+s.ID+"/review", "application/json",
+	rvResp, _ := http.Post(ts.URL+"/api/v1/workspaces/"+s.ID+"/review", "application/json",
 		strings.NewReader(`{"verdict":"approve","note":"LGTM"}`))
 	rvResp.Body.Close()
-	mOK, _ := http.Post(ts.URL+"/api/v1/sessions/"+s.ID+"/merge", "application/json", nil)
+	mOK, _ := http.Post(ts.URL+"/api/v1/workspaces/"+s.ID+"/merge", "application/json", nil)
 	if mOK.StatusCode != http.StatusOK {
 		b := new(bytes.Buffer)
 		_, _ = b.ReadFrom(mOK.Body)
@@ -340,7 +340,7 @@ func TestSessionMultiTerminalDiffSendBackMergeAndArchive(t *testing.T) {
 	}
 	mOK.Body.Close()
 
-	archReq2, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/sessions/"+s.ID, nil)
+	archReq2, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/workspaces/"+s.ID, nil)
 	archResp2, _ := http.DefaultClient.Do(archReq2)
 	if archResp2.StatusCode != http.StatusOK {
 		t.Fatalf("合并后干净归档期望 200，实际 %d", archResp2.StatusCode)
@@ -348,22 +348,22 @@ func TestSessionMultiTerminalDiffSendBackMergeAndArchive(t *testing.T) {
 	archResp2.Body.Close()
 }
 
-func TestSessionPatchNotifyAndReadRoutes(t *testing.T) {
+func TestWorkspacePatchNotifyAndRead(t *testing.T) {
 	ts, sm := newV3TestServer(t)
-	s, err := sm.Create(engine.CreateSessionRequest{Name: "orig", Agent: "test-sh", Kind: engine.SessionKindLocal})
+	s, err := sm.Create(engine.CreateWorkspaceRequest{Name: "orig", Agent: "test-sh", Kind: engine.WorkspaceKindLocal})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	// PATCH rename + status_text
-	patchReq, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/v1/sessions/"+s.ID,
+	patchReq, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/v1/workspaces/"+s.ID,
 		strings.NewReader(`{"name":"前端服务","status_text":"vite :5173"}`))
 	patchReq.Header.Set("Content-Type", "application/json")
 	patchResp, err := http.DefaultClient.Do(patchReq)
 	if err != nil || patchResp.StatusCode != http.StatusOK {
 		t.Fatalf("PATCH 失败: err=%v resp=%v", err, patchResp)
 	}
-	var sj server.SessionJSON
+	var sj server.WorkspaceJSON
 	_ = json.NewDecoder(patchResp.Body).Decode(&sj)
 	patchResp.Body.Close()
 	if sj.Name != "前端服务" || sj.StatusText != "vite :5173" {
@@ -371,14 +371,14 @@ func TestSessionPatchNotifyAndReadRoutes(t *testing.T) {
 	}
 
 	// 清除 status_text
-	clrReq, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/v1/sessions/"+s.ID,
+	clrReq, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/v1/workspaces/"+s.ID,
 		strings.NewReader(`{"status_text":""}`))
 	clrReq.Header.Set("Content-Type", "application/json")
 	clrResp, err := http.DefaultClient.Do(clrReq)
 	if err != nil || clrResp.StatusCode != http.StatusOK {
 		t.Fatalf("清除 status_text 失败: err=%v resp=%v", err, clrResp)
 	}
-	sj = server.SessionJSON{}
+	sj = server.WorkspaceJSON{}
 	_ = json.NewDecoder(clrResp.Body).Decode(&sj)
 	clrResp.Body.Close()
 	if sj.StatusText != "" || sj.Name != "前端服务" {
@@ -386,23 +386,23 @@ func TestSessionPatchNotifyAndReadRoutes(t *testing.T) {
 	}
 
 	// POST /notify & POST /read
-	nResp, err := http.Post(ts.URL+"/api/v1/sessions/"+s.ID+"/notify", "application/json",
+	nResp, err := http.Post(ts.URL+"/api/v1/workspaces/"+s.ID+"/notify", "application/json",
 		strings.NewReader(`{"title":"Claude","body":"需要审批"}`))
 	if err != nil || nResp.StatusCode != http.StatusOK {
 		t.Fatalf("notify 失败: err=%v resp=%v", err, nResp)
 	}
-	sj = server.SessionJSON{}
+	sj = server.WorkspaceJSON{}
 	_ = json.NewDecoder(nResp.Body).Decode(&sj)
 	nResp.Body.Close()
 	if sj.UnreadCount != 1 || sj.LastNotify == nil || sj.LastNotify.Body != "需要审批" {
 		t.Fatalf("notify 后字段异常: %+v", sj)
 	}
 
-	rResp, err := http.Post(ts.URL+"/api/v1/sessions/"+s.ID+"/read", "application/json", nil)
+	rResp, err := http.Post(ts.URL+"/api/v1/workspaces/"+s.ID+"/read", "application/json", nil)
 	if err != nil || rResp.StatusCode != http.StatusOK {
 		t.Fatalf("read 失败: err=%v resp=%v", err, rResp)
 	}
-	sj = server.SessionJSON{}
+	sj = server.WorkspaceJSON{}
 	_ = json.NewDecoder(rResp.Body).Decode(&sj)
 	rResp.Body.Close()
 	if sj.UnreadCount != 0 {
@@ -416,7 +416,7 @@ func TestSessionPatchNotifyAndReadRoutes(t *testing.T) {
 	}
 	subDir, _ = filepath.EvalSymlinks(subDir)
 	addReq, _ := json.Marshal(map[string]string{"role": "shell", "title": "sub", "dir": subDir})
-	tResp, err := http.Post(ts.URL+"/api/v1/sessions/"+s.ID+"/terminals", "application/json", bytes.NewReader(addReq))
+	tResp, err := http.Post(ts.URL+"/api/v1/workspaces/"+s.ID+"/terminals", "application/json", bytes.NewReader(addReq))
 	if err != nil || tResp.StatusCode != http.StatusOK {
 		t.Fatalf("AddTerminalInDir HTTP 失败: err=%v resp=%v", err, tResp)
 	}
@@ -434,7 +434,7 @@ func TestSessionPatchNotifyAndReadRoutes(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	gotSub := false
 	for time.Now().Before(deadline) {
-		gResp, gErr := http.Get(ts.URL + "/api/v1/sessions/" + s.ID + "/terminals")
+		gResp, gErr := http.Get(ts.URL + "/api/v1/workspaces/" + s.ID + "/terminals")
 		if gErr == nil {
 			var list []server.TerminalJSON
 			_ = json.NewDecoder(gResp.Body).Decode(&list)
@@ -455,15 +455,15 @@ func TestSessionPatchNotifyAndReadRoutes(t *testing.T) {
 		t.Fatalf("期望新终端 cwd 落在 %q，实际超时未观测到", subDir)
 	}
 
-	// POST /api/v1/hook 完整 HookEvent（agent + notify + clear_read + clear_notify）
+	// POST /api/v1/hook 完整 HookEvent（workspace_id + agent + notify + clear_read + clear_notify）
 	hkBody := mustJSON(map[string]any{
-		"session_id": s.ID,
-		"state":      "working",
-		"detail":     "Running Bash",
-		"agent":      "claude",
-		"notify":     true,
-		"title":      "Claude",
-		"body":       "确认执行 Bash",
+		"workspace_id": s.ID,
+		"state":        "working",
+		"detail":       "Running Bash",
+		"agent":        "claude",
+		"notify":       true,
+		"title":        "Claude",
+		"body":         "确认执行 Bash",
 	})
 	hkResp, err := http.Post(ts.URL+"/api/v1/hook", "application/json", bytes.NewReader(hkBody))
 	if err != nil || hkResp.StatusCode != http.StatusOK {
@@ -471,18 +471,18 @@ func TestSessionPatchNotifyAndReadRoutes(t *testing.T) {
 	}
 	hkResp.Body.Close()
 
-	gResp, err := http.Get(ts.URL + "/api/v1/sessions/" + s.ID)
+	gResp, err := http.Get(ts.URL + "/api/v1/workspaces/" + s.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = json.NewDecoder(gResp.Body).Decode(&sj)
 	gResp.Body.Close()
 	if sj.AgentState != "working" || sj.DetectedAgent != "claude" || sj.StateReason.Detail != "Running Bash" || sj.UnreadCount != 1 || sj.LastNotify == nil {
-		t.Fatalf("hook 上报后会话视图异常: %+v", sj)
+		t.Fatalf("hook 上报后工作区视图异常: %+v", sj)
 	}
 
 	clrHook := mustJSON(map[string]any{
-		"session_id":   s.ID,
+		"workspace_id": s.ID,
 		"state":        "idle",
 		"detail":       "Task completed",
 		"clear_read":   true,
@@ -493,8 +493,8 @@ func TestSessionPatchNotifyAndReadRoutes(t *testing.T) {
 		t.Fatalf("清除 hook 失败: err=%v resp=%v", err, clrResp2)
 	}
 	clrResp2.Body.Close()
-	gResp2, _ := http.Get(ts.URL + "/api/v1/sessions/" + s.ID)
-	sj = server.SessionJSON{}
+	gResp2, _ := http.Get(ts.URL + "/api/v1/workspaces/" + s.ID)
+	sj = server.WorkspaceJSON{}
 	_ = json.NewDecoder(gResp2.Body).Decode(&sj)
 	gResp2.Body.Close()
 	if sj.AgentState != "idle" || sj.UnreadCount != 0 || sj.LastNotify != nil {

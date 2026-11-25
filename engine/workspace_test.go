@@ -25,7 +25,7 @@ func newGitRepoForSessions(t *testing.T) string {
 	return repo
 }
 
-func newSessionTestManager(t *testing.T, repo string, extra ...Agent) *SessionManager {
+func newWorkspaceTestManager(t *testing.T, repo string, extra ...Agent) *WorkspaceManager {
 	t.Helper()
 	orch, err := New(repo)
 	if err != nil {
@@ -35,9 +35,9 @@ func newSessionTestManager(t *testing.T, repo string, extra ...Agent) *SessionMa
 		{Name: "sh", Bin: "sh", Desc: "测试用 sh"},
 		{Name: "cat", Bin: "cat", Desc: "回显 stdin"},
 	}, extra...)
-	sm := NewSessionManager(orch, agents)
-	t.Cleanup(sm.CloseAll)
-	return sm
+	wm := NewWorkspaceManager(orch, agents)
+	t.Cleanup(wm.CloseAll)
+	return wm
 }
 
 func waitFor(t *testing.T, d time.Duration, what string, cond func() bool) {
@@ -52,21 +52,21 @@ func waitFor(t *testing.T, d time.Duration, what string, cond func() bool) {
 	t.Fatalf("等待超时: %s", what)
 }
 
-// 本地会话：直接在仓库目录开终端，绝不对非 git 目录 git init，也不建 worktree。
-func TestSessionLocalShellDoesNotTouchDir(t *testing.T) {
+// 本地工作区：直接在目录开终端，绝不对非 git 目录 git init，也不建 worktree。
+func TestWorkspaceLocalShellDoesNotTouchDir(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "plain")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	writeFile(t, filepath.Join(dir, "notes.txt"), "hello\n") // 非空、非 git
-	sm := newSessionTestManager(t, dir)
+	sm := newWorkspaceTestManager(t, dir)
 
-	s, err := sm.Create(CreateSessionRequest{Name: "local", Agent: "sh", Kind: SessionKindLocal})
+	s, err := sm.Create(CreateWorkspaceRequest{Name: "local", Agent: "sh", Kind: WorkspaceKindLocal})
 	if err != nil {
 		t.Fatalf("Create local: %v", err)
 	}
-	if s.Kind != SessionKindLocal || s.Dir != dir || s.Epoch != 1 {
-		t.Fatalf("local 会话字段异常: %+v", s.Info())
+	if s.Kind != WorkspaceKindLocal || s.Dir != dir || s.Epoch != 1 {
+		t.Fatalf("local 工作区字段异常: %+v", s.Info())
 	}
 	if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
 		t.Fatal("不应在用户目录里 git init")
@@ -74,13 +74,13 @@ func TestSessionLocalShellDoesNotTouchDir(t *testing.T) {
 	if !s.Alive() {
 		t.Fatal("主终端应存活")
 	}
-	// worktree 会话在非 git 非空目录应被拒绝
-	if _, err := sm.Create(CreateSessionRequest{Name: "wt", Agent: "sh", Kind: SessionKindWorktree}); err == nil {
-		t.Fatal("非 git 非空目录创建 worktree 会话应报错")
+	// worktree 工作区在非 git 非空目录应被拒绝
+	if _, err := sm.Create(CreateWorkspaceRequest{Name: "wt", Agent: "sh", Kind: WorkspaceKindWorktree}); err == nil {
+		t.Fatal("非 git 非空目录创建 worktree 工作区应报错")
 	}
 	// shell 默认 local
-	s2, err := sm.Create(CreateSessionRequest{Agent: "sh"})
-	if err != nil || s2.Kind != SessionKindWorktree {
+	s2, err := sm.Create(CreateWorkspaceRequest{Agent: "sh"})
+	if err != nil || s2.Kind != WorkspaceKindWorktree {
 		// agent 名不是 "shell"，默认走 worktree，因目录非 git 应报错
 		if err == nil {
 			t.Fatalf("sh 默认应走 worktree: %+v", s2.Info())
@@ -88,16 +88,16 @@ func TestSessionLocalShellDoesNotTouchDir(t *testing.T) {
 	}
 }
 
-func TestSessionWorktreeTerminalsRestartArchive(t *testing.T) {
+func TestWorkspaceWorktreeTerminalsRestartArchive(t *testing.T) {
 	repo := newGitRepoForSessions(t)
-	sm := newSessionTestManager(t, repo)
+	sm := newWorkspaceTestManager(t, repo)
 
-	s, err := sm.Create(CreateSessionRequest{Name: "feat", Agent: "sh", Branch: "feat/x", Kind: SessionKindWorktree})
+	s, err := sm.Create(CreateWorkspaceRequest{Name: "feat", Agent: "sh", Branch: "feat/x", Kind: WorkspaceKindWorktree})
 	if err != nil {
 		t.Fatalf("Create worktree: %v", err)
 	}
-	if s.Kind != SessionKindWorktree || s.Branch != "feat/x" {
-		t.Fatalf("worktree 会话字段异常: %+v", s.Info())
+	if s.Kind != WorkspaceKindWorktree || s.Branch != "feat/x" {
+		t.Fatalf("worktree 工作区字段异常: %+v", s.Info())
 	}
 	if _, err := os.Stat(filepath.Join(s.Dir, ".git")); err != nil {
 		t.Fatalf("worktree 未创建: %v", err)
@@ -169,11 +169,11 @@ func TestSessionWorktreeTerminalsRestartArchive(t *testing.T) {
 	}
 }
 
-func TestSessionSendBackPastesAndBumpsEpoch(t *testing.T) {
+func TestWorkspaceSendBackPastesAndBumpsEpoch(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "plain")
 	_ = os.MkdirAll(dir, 0o755)
-	sm := newSessionTestManager(t, dir)
-	s, err := sm.Create(CreateSessionRequest{Name: "cat", Agent: "cat", Kind: SessionKindLocal})
+	sm := newWorkspaceTestManager(t, dir)
+	s, err := sm.Create(CreateWorkspaceRequest{Name: "cat", Agent: "cat", Kind: WorkspaceKindLocal})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,15 +200,15 @@ func TestSessionSendBackPastesAndBumpsEpoch(t *testing.T) {
 	}
 }
 
-func TestSessionStateDetection(t *testing.T) {
+func TestWorkspaceStateDetection(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "plain")
 	_ = os.MkdirAll(dir, 0o755)
 	blocked := Agent{Name: "blk", Bin: "sh", Interactive: []string{"-c", "echo 'Do you want to proceed? (y/n)'; sleep 30"}}
 	quiet := Agent{Name: "quiet", Bin: "sh", Interactive: []string{"-c", "echo hello; sleep 30"}}
 	gone := Agent{Name: "gone", Bin: "sh", Interactive: []string{"-c", "exit 3"}}
-	sm := newSessionTestManager(t, dir, blocked, quiet, gone)
+	sm := newWorkspaceTestManager(t, dir, blocked, quiet, gone)
 
-	sb, err := sm.Create(CreateSessionRequest{Agent: "blk", Kind: SessionKindLocal})
+	sb, err := sm.Create(CreateWorkspaceRequest{Agent: "blk", Kind: WorkspaceKindLocal})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +220,7 @@ func TestSessionStateDetection(t *testing.T) {
 		t.Fatalf("blocked 应带启发式规则: %+v", r)
 	}
 
-	sq, err := sm.Create(CreateSessionRequest{Agent: "quiet", Kind: SessionKindLocal})
+	sq, err := sm.Create(CreateWorkspaceRequest{Agent: "quiet", Kind: WorkspaceKindLocal})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +247,7 @@ func TestSessionStateDetection(t *testing.T) {
 		t.Fatal("hook 不能上报非状态动作")
 	}
 
-	sg, err := sm.Create(CreateSessionRequest{Agent: "gone", Kind: SessionKindLocal})
+	sg, err := sm.Create(CreateWorkspaceRequest{Agent: "gone", Kind: WorkspaceKindLocal})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,15 +260,15 @@ func TestSessionStateDetection(t *testing.T) {
 	}
 }
 
-func TestSessionListOrderAndMergeGate(t *testing.T) {
+func TestWorkspaceListOrderAndMergeGate(t *testing.T) {
 	repo := newGitRepoForSessions(t)
-	sm := newSessionTestManager(t, repo)
+	sm := newWorkspaceTestManager(t, repo)
 
-	local, err := sm.Create(CreateSessionRequest{Name: "L", Agent: "sh", Kind: SessionKindLocal})
+	local, err := sm.Create(CreateWorkspaceRequest{Name: "L", Agent: "sh", Kind: WorkspaceKindLocal})
 	if err != nil {
 		t.Fatal(err)
 	}
-	wt, err := sm.Create(CreateSessionRequest{Name: "W", Agent: "sh", Kind: SessionKindWorktree})
+	wt, err := sm.Create(CreateWorkspaceRequest{Name: "W", Agent: "sh", Kind: WorkspaceKindWorktree})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -326,7 +326,7 @@ func TestDefaultAgentsIncludeShell(t *testing.T) {
 	}
 }
 
-func TestSessionAgentKeepShellFallback(t *testing.T) {
+func TestWorkspaceAgentKeepShellFallback(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "plain")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -338,8 +338,8 @@ func TestSessionAgentKeepShellFallback(t *testing.T) {
 		Interactive: []string{"-c", "echo agent-done; kill -INT $$"},
 		KeepShell:   true,
 	}
-	sm := newSessionTestManager(t, dir, ks)
-	s, err := sm.Create(CreateSessionRequest{Name: "ks", Agent: "mock-claude", Kind: SessionKindLocal})
+	sm := newWorkspaceTestManager(t, dir, ks)
+	s, err := sm.Create(CreateWorkspaceRequest{Name: "ks", Agent: "mock-claude", Kind: WorkspaceKindLocal})
 	if err != nil {
 		t.Fatalf("Create KeepShell: %v", err)
 	}
@@ -362,7 +362,7 @@ func TestSessionAgentKeepShellFallback(t *testing.T) {
 	})
 }
 
-func TestSessionWorkspaceMetadataNotifyRenameStatus(t *testing.T) {
+func TestWorkspaceMetadataNotifyRenameStatus(t *testing.T) {
 	repoA := newGitRepoForSessions(t)
 	repoB := filepath.Join(t.TempDir(), "other-proj")
 	if err := os.MkdirAll(repoB, 0o755); err != nil {
@@ -375,9 +375,9 @@ func TestSessionWorkspaceMetadataNotifyRenameStatus(t *testing.T) {
 	gitCmd(t, repoB, "add", ".")
 	gitCmd(t, repoB, "commit", "-m", "init")
 
-	sm := newSessionTestManager(t, repoA, Agent{Name: "shell", Bin: "sh", Desc: "sh"})
+	sm := newWorkspaceTestManager(t, repoA, Agent{Name: "shell", Bin: "sh", Desc: "sh"})
 	// 不传 Name 的 shell 默认随初始目录命名为 "repo"，且指定 Dir 可打开任意项目
-	s, err := sm.Create(CreateSessionRequest{Agent: "shell", Kind: SessionKindLocal, Dir: repoA})
+	s, err := sm.Create(CreateWorkspaceRequest{Agent: "shell", Kind: WorkspaceKindLocal, Dir: repoA})
 	if err != nil {
 		t.Fatalf("Create local shell: %v", err)
 	}
@@ -410,7 +410,7 @@ func TestSessionWorkspaceMetadataNotifyRenameStatus(t *testing.T) {
 	})
 
 	// 验证 meaningfulTermTitle 过滤 user@host:path，采纳应用标题
-	if got := meaningfulTermTitle("bytedance@MacBook:~/Documents/GitHub/agentor"); got != "" {
+	if got := meaningfulTermTitle("bytedance@MacBook:~/Documents/GitHub/hivetty"); got != "" {
 		t.Fatalf("user@host:path 应过滤: %q", got)
 	}
 	if got := meaningfulTermTitle("agy --conversation=abc"); got != "agy --conversation=abc" {
@@ -478,12 +478,12 @@ func TestAddTerminalInDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sm := NewSessionManager(orch, []Agent{{
+	sm := NewWorkspaceManager(orch, []Agent{{
 		Name: "shell", Bin: "/bin/sh",
 	}})
 	t.Cleanup(sm.CloseAll)
 
-	s, err := sm.Create(CreateSessionRequest{Name: "ws", Agent: "shell", Kind: SessionKindLocal})
+	s, err := sm.Create(CreateWorkspaceRequest{Name: "ws", Agent: "shell", Kind: WorkspaceKindLocal})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -503,13 +503,13 @@ func TestAddTerminalInDir(t *testing.T) {
 	})
 }
 
-func TestSessionEnvInjectionAndHookEvents(t *testing.T) {
+func TestWorkspaceEnvInjectionAndHookEvents(t *testing.T) {
 	baseDir := t.TempDir()
 	orch, err := New(baseDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sm := NewSessionManager(orch, []Agent{{
+	sm := NewWorkspaceManager(orch, []Agent{{
 		Name: "shell", Bin: "/bin/sh",
 	}})
 	shimDir := filepath.Join(t.TempDir(), "shims")
@@ -517,19 +517,19 @@ func TestSessionEnvInjectionAndHookEvents(t *testing.T) {
 	sm.SetDaemonAddr("127.0.0.1:19999")
 	t.Cleanup(sm.CloseAll)
 
-	s, err := sm.Create(CreateSessionRequest{Name: "env-test", Agent: "shell", Kind: SessionKindLocal})
+	s, err := sm.Create(CreateWorkspaceRequest{Name: "env-test", Agent: "shell", Kind: WorkspaceKindLocal})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	_, _ = s.PTY().Write([]byte("echo ENV=$AGENTOR_ADDR,$AGENTOR_SESSION_ID,$AGENTOR_TERMINAL_ID,$TERM_PROGRAM,$(command -v claude)\n"))
-	wantEnv := "ENV=127.0.0.1:19999," + s.ID + ",agent,agentor," + filepath.Join(shimDir, "claude")
-	waitFor(t, 3*time.Second, "主终端注入 AGENTOR_* 环境变量与前置 shim", func() bool {
+	_, _ = s.PTY().Write([]byte("echo ENV=$HIVETTY_ADDR,$HIVETTY_WORKSPACE_ID,$HIVETTY_TERMINAL_ID,$TERM_PROGRAM,$(command -v claude)\n"))
+	wantEnv := "ENV=127.0.0.1:19999," + s.ID + ",agent,hivetty," + filepath.Join(shimDir, "claude")
+	waitFor(t, 3*time.Second, "主终端注入 HIVETTY_* 环境变量与前置 shim", func() bool {
 		return strings.Contains(string(s.PTY().Scrollback()), wantEnv)
 	})
 
 	// Hook 事件驱动状态与通知控制
 	if ok, err := sm.ApplyHookEvent(HookEvent{
-		SessionID: s.ID, State: AgentStateWorking, Detail: "Running Bash", Agent: "claude",
+		WorkspaceID: s.ID, State: AgentStateWorking, Detail: "Running Bash", Agent: "claude",
 	}); err != nil || !ok {
 		t.Fatalf("ApplyHookEvent working 失败: ok=%v err=%v", ok, err)
 	}
@@ -539,7 +539,7 @@ func TestSessionEnvInjectionAndHookEvents(t *testing.T) {
 	}
 
 	if ok, err := sm.ApplyHookEvent(HookEvent{
-		SessionID: s.ID, State: AgentStateIdle, Detail: "Task completed", Agent: "claude",
+		WorkspaceID: s.ID, State: AgentStateIdle, Detail: "Task completed", Agent: "claude",
 		Notify: true, Title: "Claude", Body: "Done fixing test",
 	}); err != nil || !ok {
 		t.Fatalf("ApplyHookEvent stop 失败: ok=%v err=%v", ok, err)
@@ -551,7 +551,7 @@ func TestSessionEnvInjectionAndHookEvents(t *testing.T) {
 
 	// 新一轮 UserPromptSubmit 应清除未读计数和旧通知并转为 working
 	if ok, err := sm.ApplyHookEvent(HookEvent{
-		SessionID: s.ID, State: AgentStateWorking, Detail: "思考中", Agent: "claude",
+		WorkspaceID: s.ID, State: AgentStateWorking, Detail: "思考中", Agent: "claude",
 		ClearRead: true, ClearNotify: true,
 	}); err != nil || !ok {
 		t.Fatalf("ApplyHookEvent ClearRead/ClearNotify 失败: ok=%v err=%v", ok, err)

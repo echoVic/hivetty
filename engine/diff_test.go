@@ -163,30 +163,6 @@ func TestParseVerdict(t *testing.T) {
 	}
 }
 
-func TestRunnerReview(t *testing.T) {
-	r := NewRunner()
-	if err := r.Add(Task{ID: "t1", Name: "x", Branch: "b", Dir: t.TempDir(), Command: []string{"true"}}); err != nil {
-		t.Fatalf("Add: %v", err)
-	}
-	rv, err := r.Review("t1")
-	if err != nil {
-		t.Fatalf("Review: %v", err)
-	}
-	if rv.Verdict != VerdictNone {
-		t.Fatalf("初始应为 none: %v", rv)
-	}
-	if _, err := r.SetReview("t1", VerdictApproved, "改得干净"); err != nil {
-		t.Fatalf("SetReview: %v", err)
-	}
-	rv, _ = r.Review("t1")
-	if rv.Verdict != VerdictApproved || rv.Note != "改得干净" {
-		t.Fatalf("评审未持久化: %v", rv)
-	}
-	if _, err := r.SetReview("nope", VerdictApproved, ""); err == nil {
-		t.Fatalf("未知任务应报错")
-	}
-}
-
 func TestSplitDiffByFile(t *testing.T) {
 	text := "diff --git a/main.go b/main.go\nindex 123..456 100644\n--- a/main.go\n+++ b/main.go\n@@ -1,3 +1,5 @@\n func add(a, b int) int {\n+// multiply 注释\n+func multiply() {}\n-\n"
 	text += "\ndiff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -2,2 +2,4 @@\n+## 新章节\n"
