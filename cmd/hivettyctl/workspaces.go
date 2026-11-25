@@ -143,16 +143,17 @@ func ctlWorkspacesList(base string) {
 func ctlWorkspacesNew(base string, args []string) {
 	fs := flag.NewFlagSet("workspaces new", flag.ExitOnError)
 	var (
-		name   = fs.String("name", "", "工作区名")
-		agent  = fs.String("agent", "shell", "agent 名（shell / claude / codex / demo …）")
-		kind   = fs.String("kind", "", "工作区类型：local | worktree（空则自动）")
-		dir    = fs.String("dir", "", "工作目录（仅 local 工作区）")
-		branch = fs.String("branch", "", "分支（空则自动）")
-		prompt = fs.String("prompt", "", "初始 prompt（bracketed paste 预填，不自动回车）")
+		name       = fs.String("name", "", "工作区名")
+		agent      = fs.String("agent", "shell", "agent 名（shell / claude / codex / demo …）")
+		kind       = fs.String("kind", "", "工作区类型：local | worktree（空则自动）")
+		dir        = fs.String("dir", "", "工作目录（local 与 worktree 均支持指定项目路径）")
+		branch     = fs.String("branch", "", "分支（空则自动）")
+		baseBranch = fs.String("base", "", "worktree 基础分支（空则自动探测仓库默认主分支）")
+		prompt     = fs.String("prompt", "", "初始 prompt（bracketed paste 预填，不自动回车）")
 	)
 	_ = fs.Parse(args)
 	body, _ := json.Marshal(map[string]string{
-		"name": *name, "agent": *agent, "kind": *kind, "dir": *dir, "branch": *branch, "prompt": *prompt,
+		"name": *name, "agent": *agent, "kind": *kind, "dir": *dir, "branch": *branch, "base_branch": *baseBranch, "prompt": *prompt,
 	})
 	resp, err := http.Post(base+"/api/v1/workspaces", "application/json", strings.NewReader(string(body)))
 	if err != nil {
@@ -322,10 +323,15 @@ func ctlWorkspacesMerge(base, wid string) {
 		fatal(fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b))))
 	}
 	var m struct {
-		Merged string `json:"merged"`
+		Merged     string `json:"merged"`
+		BaseBranch string `json:"base_branch"`
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&m)
-	fmt.Printf("✔ %s 已合并回 main\n", m.Merged)
+	target := m.BaseBranch
+	if target == "" {
+		target = "main"
+	}
+	fmt.Printf("✔ %s 已合并回 %s\n", m.Merged, target)
 }
 
 func ctlWorkspacesArchive(base, wid string) {

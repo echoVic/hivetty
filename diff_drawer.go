@@ -276,6 +276,9 @@ func (a *app) diffDrawer(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 				ui.Progress(c, -1).Width(160)
 				ui.Text(c, "正在采集 diff…").FontSize(12).TextColor(t.TextMuted)
 			})
+			if s.Kind == "worktree" {
+				a.reviewFooter(c, t, s)
+			}
 			return
 		}
 		if d == nil || len(d.Files) == 0 {
@@ -287,6 +290,9 @@ func (a *app) diffDrawer(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 						a.loadDiff(s.ID)
 					})
 			})
+			if s.Kind == "worktree" {
+				a.reviewFooter(c, t, s)
+			}
 			return
 		}
 
@@ -567,9 +573,27 @@ func (a *app) triggerSendBack(sid string, saved []*diffComment, submit bool) {
 	}()
 }
 
+func workspaceBaseBranch(s *client.Workspace) string {
+	if s != nil && strings.TrimSpace(s.BaseBranch) != "" {
+		return strings.TrimSpace(s.BaseBranch)
+	}
+	return "main"
+}
+
 func (a *app) reviewFooter(c *ui.Context, t *ui.Theme, s *client.Workspace) {
+	base := workspaceBaseBranch(s)
 	ui.Row(c).FillWidth().Height(44).Padding(0, 10, 0, 10).Gap(6).AlignItems(ui.Center).
 		BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
+		if s.ReviewState == "merged" {
+			ui.Textf(c, "✔ 已合并回 %s", base).FontSize(12).Bold().TextColor(ui.Hex(tkSuccess))
+			ui.Spacer(c)
+			ui.Button(c.Key("rv-archive"), "归档并清理 Worktree").Height(28).Radius(6).FontSize(12).
+				TextColor(ui.Hex(tkDanger)).
+				Tooltip("关闭工作区终端并删除此 Worktree").
+				OnClick(func() { a.archiveWorkspace(s.ID) })
+			return
+		}
+
 		ui.Button(c.Key("rv-approve"), "✔ 通过").Height(28).Radius(6).FontSize(12).
 			OnClick(func() {
 				sid := s.ID
@@ -595,14 +619,12 @@ func (a *app) reviewFooter(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 		ui.Spacer(c)
 
 		canMerge := s.ReviewState == "approved"
-		label := "⇥ 合并回 main"
+		label := "⇥ 合并回 " + base
 		if a.confirmMerge && c.Now().Before(a.confirmUntil) {
 			label = "确认合并？"
 		}
-		tip := "把分支合并回 main"
-		if s.ReviewState == "merged" {
-			tip = "已合并到 main"
-		} else if !canMerge {
+		tip := "把分支合并回 " + base
+		if !canMerge {
 			tip = "先点「✔ 通过」再合并"
 		}
 		ui.PrimaryButton(c.Key("rv-merge"), label).Height(28).Radius(6).FontSize(12).
@@ -610,8 +632,8 @@ func (a *app) reviewFooter(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 			OnClick(func() {
 				if a.confirmMerge && c.Now().Before(a.confirmUntil) {
 					a.clearConfirm()
-					sid, branch := s.ID, s.Branch
-					a.act(branch+" → main 已合并", "合并 ", func() error {
+					sid, branch, target := s.ID, s.Branch, base
+					a.act(branch+" → "+target+" 已合并", "合并 ", func() error {
 						if _, err := a.cli.MergeWorkspace(sid); err != nil {
 							return err
 						}

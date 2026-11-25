@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -820,5 +822,197 @@ func TestAgentHookAndProcessMetadataDisplay(t *testing.T) {
 		if !tt.HasText(want) {
 			t.Errorf("侧栏缺少阶段 B 精准感知文本 %q，实际: %q", want, tt.Texts())
 		}
+	}
+}
+
+func TestSidebarDiffBadgeOpensDiffDrawer(t *testing.T) {
+	a := newTestWorkbench()
+	a.workspaces[1].DiffAdd = 14
+	a.workspaces[1].DiffDel = 3
+	a.workspaces[1].DiffFiles = 2
+	a.diffMap["s-2"] = &client.Diff{
+		TaskID: "s-2",
+		Branch: "feat/login",
+		Add:    14,
+		Del:    3,
+	}
+	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+	attachFakeTerm(t, a, "s-2", "agent", "ready\n")
+
+	tt := ui.NewTester(a.view, 1200, 760)
+	if !tt.HasText("+14 −3") {
+		t.Fatalf("侧栏缺少 Orca Diff 徽章 '+14 −3'，实际: %q", tt.Texts())
+	}
+	if err := tt.Click("+14 −3"); err != nil {
+		t.Fatalf("点击侧栏 Diff 徽章失败: %v", err)
+	}
+	if a.selID != "s-2" || !a.diffOpen {
+		t.Fatalf("点击 Diff 徽章应选中 s-2 并展开 Diff 抽屉，selID=%q diffOpen=%v", a.selID, a.diffOpen)
+	}
+}
+
+func TestDiffDrawerMergedArchiveClosure(t *testing.T) {
+	a := newTestWorkbench()
+	a.selID = "s-2"
+	a.workspaces[1].BaseBranch = "master"
+	a.workspaces[1].ReviewState = "approved"
+	attachFakeTerm(t, a, "s-2", "agent", "ready\n")
+
+	patch := "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1 +1,2 @@\n package a\n+var x = 1\n"
+	a.diffMap["s-2"] = &client.Diff{
+		TaskID:     "s-2",
+		Branch:     "feat/login",
+		BaseBranch: "master",
+		Add:        1,
+		Del:        0,
+		Text:       patch,
+		Files:      []client.DiffFile{{Path: "a.go", Add: 1, Content: patch}},
+	}
+
+	tt := ui.NewTester(a.view, 1240, 760)
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyG)
+	if !tt.HasText("⇥ 合并回 master") {
+		t.Fatalf("应动态显示目标主分支 master，实际: %q", tt.Texts())
+	}
+
+	// 模拟合并完成后 diff 变为空：仍应显示已合并提示与一键归档清理按钮
+	a.workspaces[1].ReviewState = "merged"
+	a.diffMap["s-2"] = &client.Diff{TaskID: "s-2", Branch: "feat/login", BaseBranch: "master"}
+	tt.Frame()
+	for _, want := range []string{"✔ 已合并回 master", "归档并清理 Worktree"} {
+		if !tt.HasText(want) {
+			t.Fatalf("合并后空 Diff 应保留归档闭环 %q，实际: %q", want, tt.Texts())
+		}
+	}
+	if err := tt.Click("归档并清理 Worktree"); err != nil {
+		t.Fatalf("点击归档并清理 Worktree 失败: %v", err)
+	}
+	if a.findWorkspace("s-2") != nil {
+		t.Fatalf("点击归档后 s-2 应被移除")
+	}
+}
+
+func TestNewWorkspaceModalMultiRepoDir(t *testing.T) {
+	// 启动目录非 Git，但用户在弹窗中填入某个真实 Git 仓库目录 -> 应自动解锁 Worktree 隔离
+	repo := t.TempDir()
+	gitInit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v (%s)", args, err, string(out))
+		}
+	}
+	gitInit("init", "-b", "master")
+	gitInit("config", "user.email", "t@example.com")
+	gitInit("config", "user.name", "t")
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("# multi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitInit("add", ".")
+	gitInit("commit", "-m", "init")
+
+	a := newTestWorkbench()
+	a.repoDir = t.TempDir()
+	a.repoIsGit = false
+	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+
+	tt := ui.NewTester(a.view, 1100, 700)
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyN)
+	if !a.createOpen || a.fKind != 1 {
+		t.Fatalf("非 git 启动目录应打开弹窗并默认本地目录(1)，open=%v kind=%d", a.createOpen, a.fKind)
+	}
+	if !tt.HasText("选择目录…") {
+		t.Fatalf("弹窗应展示目录选择按钮，文本: %q", tt.Texts())
+	}
+
+	// 验证提交按钮在当前非 git 目录下切换到 Worktree 模式时禁用
+	a.fKind = 0
+	tt.Frame()
+	btn, ok := tt.AccessByRole(ui.RoleButton, "创建并进入终端")
+	if !ok || !btn.Disabled {
+		t.Fatalf("非 git 目录选择 Worktree 模式时提交按钮应禁用: found=%v disabled=%v", ok, btn.Disabled)
+	}
+
+	// 切换到一个真实 Git 仓库目录后，应探测到 master 主分支并解锁 Worktree 提交按钮
+	a.fDir = repo
+	a.fDirChecked = ""
+	a.probeModalDir(repo)
+	tt.Frame()
+	if !a.fDirIsGit || a.fDirBaseBranch != "master" {
+		t.Fatalf("期望探测到 Git 仓库 master，实际 isGit=%v base=%q", a.fDirIsGit, a.fDirBaseBranch)
+	}
+	if !tt.HasText("✓ Git 仓库（默认分支 master）") {
+		t.Errorf("弹窗应提示 Git 仓库与默认分支 master，实际: %q", tt.Texts())
+	}
+	btn2, ok2 := tt.AccessByRole(ui.RoleButton, "创建并进入终端")
+	if !ok2 || btn2.Disabled {
+		t.Fatalf("填入真实 Git 仓库目录后 Worktree 提交按钮应启用: found=%v disabled=%v", ok2, btn2.Disabled)
+	}
+}
+
+func TestBootstrapStartDirAndPathMerge(t *testing.T) {
+	home := t.TempDir()
+	last := filepath.Join(t.TempDir(), "proj")
+	if err := os.MkdirAll(last, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	explicit := filepath.Join(t.TempDir(), "explicit")
+	if err := os.MkdirAll(explicit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := resolveStartDir("", "/", home, last); got != last {
+		t.Fatalf("cwd=/ 时应优先回退到 lastDir=%q，实际 %q", last, got)
+	}
+	if got := resolveStartDir("", "/Applications/Hivetty.app/Contents/Resources", home, "/not-exists"); got != home {
+		t.Fatalf("lastDir 不存在且 cwd 在 .app 内时应回退 home=%q，实际 %q", home, got)
+	}
+	if got := resolveStartDir(explicit, "/", home, last); got != explicit {
+		t.Fatalf("显式 -repo 应优先于 cwd/lastDir，实际 %q", got)
+	}
+
+	merged := mergePathEntries("/usr/bin:/bin", "/opt/homebrew/bin", "/usr/bin", "/Users/test/.local/bin")
+	wantMerged := "/usr/bin:/bin:/opt/homebrew/bin:/Users/test/.local/bin"
+	if merged != wantMerged {
+		t.Fatalf("mergePathEntries = %q, want %q", merged, wantMerged)
+	}
+
+	filtered := filterMacOSLaunchArgs([]string{"Hivetty", "-psn_0_12345", "-addr", "127.0.0.1:18080"})
+	if len(filtered) != 3 || filtered[1] != "-addr" {
+		t.Fatalf("filterMacOSLaunchArgs 异常: %v", filtered)
+	}
+
+	// installCLISymlink 创建、幂等、更新旧 symlink、拒绝覆盖普通文件
+	binDir := filepath.Join(t.TempDir(), "bin")
+	exe1 := filepath.Join(t.TempDir(), "Hivetty")
+	exe2 := filepath.Join(t.TempDir(), "Hivetty2")
+	_ = os.WriteFile(exe1, []byte("#!/bin/sh\n"), 0o755)
+	_ = os.WriteFile(exe2, []byte("#!/bin/sh\n"), 0o755)
+
+	target, already, err := installCLISymlink(exe1, []string{binDir})
+	if err != nil || already || target != filepath.Join(binDir, "hivetty") {
+		t.Fatalf("首次安装 symlink 失败: target=%q already=%v err=%v", target, already, err)
+	}
+	_, already2, err := installCLISymlink(exe1, []string{binDir})
+	if err != nil || !already2 {
+		t.Fatalf("重复安装同目标应返回 alreadyCurrent=true: already=%v err=%v", already2, err)
+	}
+	_, already3, err := installCLISymlink(exe2, []string{binDir})
+	if err != nil || already3 {
+		t.Fatalf("更新旧 hivetty symlink 应成功且 already=false: already=%v err=%v", already3, err)
+	}
+	if gotDest, _ := os.Readlink(target); gotDest != exe2 {
+		// EvalSymlinks 可能解析 /var -> /private/var，只比对 basename
+		if filepath.Base(gotDest) != "Hivetty2" {
+			t.Fatalf("更新后 symlink 指向异常: %q", gotDest)
+		}
+	}
+
+	plainDir := filepath.Join(t.TempDir(), "plain-bin")
+	_ = os.MkdirAll(plainDir, 0o755)
+	_ = os.WriteFile(filepath.Join(plainDir, "hivetty"), []byte("not-a-link"), 0o755)
+	if _, _, err := installCLISymlink(exe1, []string{plainDir}); err == nil {
+		t.Fatal("存在普通文件时应拒绝覆盖")
 	}
 }

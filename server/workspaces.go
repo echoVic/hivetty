@@ -36,7 +36,12 @@ type WorkspaceJSON struct {
 	ID            string                        `json:"id"`
 	Name          string                        `json:"name"`
 	Branch        string                        `json:"branch"`
+	BaseBranch    string                        `json:"base_branch,omitempty"`
+	RepoRoot      string                        `json:"repo_root,omitempty"`
 	Dirty         bool                          `json:"dirty,omitempty"`
+	DiffAdd       int                           `json:"diff_add,omitempty"`
+	DiffDel       int                           `json:"diff_del,omitempty"`
+	DiffFiles     int                           `json:"diff_files,omitempty"`
 	Dir           string                        `json:"dir"`
 	Cwd           string                        `json:"cwd,omitempty"`
 	DirEntries    []engine.DirEntry             `json:"dir_entries,omitempty"`
@@ -71,7 +76,8 @@ func toTerminalJSON(t engine.TerminalInfo) TerminalJSON {
 func ToWorkspaceJSON(w *engine.Workspace) WorkspaceJSON {
 	info := w.Info()
 	out := WorkspaceJSON{
-		ID: info.ID, Name: info.Name, Branch: info.Branch, Dirty: info.Dirty,
+		ID: info.ID, Name: info.Name, Branch: info.Branch, BaseBranch: info.BaseBranch, RepoRoot: info.RepoRoot, Dirty: info.Dirty,
+		DiffAdd: info.DiffAdd, DiffDel: info.DiffDel, DiffFiles: info.DiffFiles,
 		Dir: info.Dir, Cwd: info.Cwd, DirEntries: info.DirEntries,
 		Ports: info.Ports, StatusText: info.StatusText,
 		UnreadCount: info.UnreadCount, LastNotify: info.LastNotify,
@@ -126,12 +132,13 @@ func AddWorkspaceRoutes(mux *http.ServeMux, wm *engine.WorkspaceManager) {
 	const prefix = "/api/v1/workspaces"
 	mux.HandleFunc("POST "+prefix, func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			Name   string `json:"name"`
-			Agent  string `json:"agent"`
-			Branch string `json:"branch"`
-			Prompt string `json:"prompt"`
-			Kind   string `json:"kind"`
-			Dir    string `json:"dir"`
+			Name       string `json:"name"`
+			Agent      string `json:"agent"`
+			Branch     string `json:"branch"`
+			BaseBranch string `json:"base_branch"`
+			Prompt     string `json:"prompt"`
+			Kind       string `json:"kind"`
+			Dir        string `json:"dir"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("body 必须为 JSON: %w", err))
@@ -161,7 +168,7 @@ func AddWorkspaceRoutes(mux *http.ServeMux, wm *engine.WorkspaceManager) {
 			return
 		}
 		ws, err := wm.Create(engine.CreateWorkspaceRequest{
-			Name: body.Name, Agent: body.Agent, Branch: body.Branch, Prompt: body.Prompt, Kind: body.Kind, Dir: body.Dir,
+			Name: body.Name, Agent: body.Agent, Branch: body.Branch, BaseBranch: body.BaseBranch, Prompt: body.Prompt, Kind: body.Kind, Dir: body.Dir,
 		})
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
@@ -421,7 +428,11 @@ func AddWorkspaceRoutes(mux *http.ServeMux, wm *engine.WorkspaceManager) {
 			writeJSONStatus(w, http.StatusConflict, map[string]any{"error": code, "message": err.Error()})
 			return
 		}
-		writeJSON(w, map[string]string{"merged": ws.Branch, "output": out})
+		base := ws.BaseBranch
+		if base == "" {
+			base = "main"
+		}
+		writeJSON(w, map[string]string{"merged": ws.Branch, "base_branch": base, "output": out})
 	})
 }
 

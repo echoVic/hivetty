@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -40,15 +41,30 @@ func main() {
 	flag.Var(&agentEnvFlag, "agentenv", "给已注册 CLI agent 注入环境变量：name=KEY=VAL（可重复，多个变量写多条；真实 agent 用它们直连自定义端点，如 claude=ANTHROPIC_BASE_URL=http://127.0.0.1:9101）")
 	flag.Parse()
 
-	orch, err := engine.New(*repo)
+	repoDir := strings.TrimSpace(*repo)
+	if repoDir != "" {
+		repoDir = engine.ExpandHomePath(repoDir)
+	} else if !*demo {
+		if cwd, err := os.Getwd(); err == nil && cwd != "" && cwd != "/" {
+			if root, ok := engine.DetectMainGitRoot(cwd); ok {
+				repoDir = root
+			} else {
+				repoDir = cwd
+			}
+		} else if home, err := os.UserHomeDir(); err == nil && home != "" {
+			repoDir = home
+		}
+	}
+
+	orch, err := engine.New(repoDir)
 	if err != nil {
 		log.Fatalf("hivettyd: %v", err)
 	}
 
 	base := engine.DemoBaseDir()
-	if *repo != "" {
+	if repoDir != "" {
 		// -repo 指定主仓库目录：演示环境根目录取其父目录，保证 worktree 相邻
-		base = filepath.Dir(*repo)
+		base = filepath.Dir(repoDir)
 	}
 	// 启动时把内嵌的 demo-agent.sh 写到磁盘（PTY 会话会直接跑这个脚本，
 	// 不能依赖旧的 demo 模式残留文件）。

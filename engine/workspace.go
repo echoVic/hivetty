@@ -97,8 +97,13 @@ type WorkspaceNotification struct {
 // WorkspaceInfo 是工作区的只读快照（可安全复制，供 API/GUI 使用）。
 type WorkspaceInfo struct {
 	ID, Name, Kind, Branch, Dir, Agent string
+	RepoRoot                           string
+	BaseBranch                         string
 	Cwd                                string
 	Dirty                              bool
+	DiffAdd                            int
+	DiffDel                            int
+	DiffFiles                          int
 	DirEntries                         []DirEntry
 	Ports                              []int
 	StatusText                         string
@@ -125,13 +130,15 @@ type cachedBranchEntry struct {
 // Workspace 是一个终端工作区：目录（项目目录或 worktree）+ 一个主终端 + 若干辅助终端 + 评审状态。
 // ID/Kind/Dir/Agent/CreatedAt 创建后不变；Name/Branch 及动态元数据由 mu 保护，请用 Info() 读取。
 type Workspace struct {
-	ID        string
-	Name      string
-	Kind      string
-	Branch    string
-	Dir       string
-	Agent     string
-	CreatedAt time.Time
+	ID         string
+	Name       string
+	Kind       string
+	Branch     string
+	BaseBranch string
+	RepoRoot   string
+	Dir        string
+	Agent      string
+	CreatedAt  time.Time
 
 	orch *Orchestrator
 
@@ -151,6 +158,10 @@ type Workspace struct {
 	cachedPorts     []int
 	cachedPortsAt   time.Time
 	portsRefreshing bool
+	cachedDiffStat  DiffStat
+	cachedDiffDir   string
+	cachedDiffAt    time.Time
+	diffRefreshing  bool
 	detectedAgent   string
 	activeCmd       string
 
@@ -285,12 +296,13 @@ func (m *WorkspaceManager) Agents() []AgentInfo {
 
 // CreateWorkspaceRequest 是创建工作区的入参。
 type CreateWorkspaceRequest struct {
-	Name   string
-	Agent  string
-	Branch string
-	Prompt string
-	Kind   string // "local" | "worktree"；空则 shell 为 local，其余为 worktree
-	Dir    string // 可选工作目录（local 工作区支持直接指定任意项目路径，空则回退 repoDir）
+	Name       string
+	Agent      string
+	Branch     string
+	BaseBranch string // worktree 基础分支（空则自动探测仓库默认主分支）
+	Prompt     string
+	Kind       string // "local" | "worktree"；空则 shell 为 local，其余为 worktree
+	Dir        string // 可选工作目录（local 与 worktree 均支持直接指定任意项目路径，空则回退 repoDir）
 }
 
 const (
@@ -363,11 +375,16 @@ func (m *WorkspaceManager) Create(req CreateWorkspaceRequest) (*Workspace, error
 	}
 
 	id := NewTaskID("ws")
-	var dir, branch string
+	var dir, branch, repoRoot, baseBranch string
+	wsOrch := m.orch
+	reqDir := ExpandHomePath(req.Dir)
+	if reqDir != "" {
+		reqDir = filepath.Clean(reqDir)
+	}
 	switch kind {
 	case WorkspaceKindLocal:
-		if strings.TrimSpace(req.Dir) != "" {
-			dir = filepath.Clean(strings.TrimSpace(req.Dir))
+		if reqDir != "" {
+			dir = reqDir
 			st, err := os.Stat(dir)
 			if err != nil || !st.IsDir() {
 				return nil, fmt.Errorf("工作目录 %s 不存在或不是目录", dir)
@@ -378,12 +395,51 @@ func (m *WorkspaceManager) Create(req CreateWorkspaceRequest) (*Workspace, error
 				return nil, err
 			}
 		}
-		branch = m.orch.CurrentBranch(dir)
+		if root, ok := DetectMainGitRoot(dir); ok {
+			repoRoot = root
+			baseBranch = DetectDefaultBranch(root)
+			if root != m.orch.RepoDir() {
+				if customOrch, oerr := New(root); oerr == nil {
+					wsOrch = customOrch
+				}
+			}
+		}
+		branch = wsOrch.CurrentBranch(dir)
 	default:
-		if !m.orch.IsGitRepo() {
-			// 只允许在空目录里初始化演示仓库；绝不对用户已有的非 git 目录 git init。
+		targetDir := reqDir
+		if targetDir == "" {
+			targetDir = m.orch.RepoDir()
+		} else {
+			st, err := os.Stat(targetDir)
+			if err != nil || !st.IsDir() {
+				return nil, fmt.Errorf("工作目录 %s 不存在或不是目录", targetDir)
+			}
+		}
+		if root, ok := DetectMainGitRoot(targetDir); ok {
+			repoRoot = root
+			if root != m.orch.RepoDir() {
+				customOrch, oerr := New(root)
+				if oerr != nil {
+					return nil, oerr
+				}
+				wsOrch = customOrch
+			}
+		} else {
+			// 只允许在默认空目录里初始化演示仓库；绝不对用户已有的非 git 目录 git init。
+			if targetDir != m.orch.RepoDir() {
+				return nil, fmt.Errorf("%s 不是 git 仓库，无法创建 worktree 工作区（请改用本地目录工作区）", targetDir)
+			}
 			if entries, err := os.ReadDir(m.orch.RepoDir()); err == nil && len(entries) > 0 {
 				return nil, fmt.Errorf("%s 不是 git 仓库，无法创建 worktree 工作区（请改用本地目录工作区）", m.orch.RepoDir())
+			}
+			repoRoot = m.orch.RepoDir()
+		}
+		baseBranch = strings.TrimSpace(req.BaseBranch)
+		if baseBranch == "" {
+			if wsOrch.IsGitRepo() {
+				baseBranch = wsOrch.DefaultBranch()
+			} else {
+				baseBranch = "main"
 			}
 		}
 		branch = req.Branch
@@ -394,7 +450,7 @@ func (m *WorkspaceManager) Create(req CreateWorkspaceRequest) (*Workspace, error
 		if taskName == "" {
 			taskName = req.Agent + " workspace"
 		}
-		tasks, err := m.orch.CreateWorktrees([]TaskSpec{{ID: id, Name: taskName, Branch: branch}})
+		tasks, err := wsOrch.CreateWorktrees([]TaskSpec{{ID: id, Name: taskName, Branch: branch, BaseBranch: baseBranch}})
 		if err != nil {
 			return nil, err
 		}
@@ -419,16 +475,17 @@ func (m *WorkspaceManager) Create(req CreateWorkspaceRequest) (*Workspace, error
 	ps, err := pty.Spawn(dir, spawnEnv, defaultCols, defaultRows, argv)
 	if err != nil {
 		if kind == WorkspaceKindWorktree {
-			_ = m.orch.RemoveWorktree(dir)
+			_ = wsOrch.RemoveWorktree(dir)
 		}
 		return nil, fmt.Errorf("启动 agent PTY: %w", err)
 	}
 
 	now := time.Now()
-	_, initDirty := m.orch.BranchStatus(dir)
+	_, initDirty := wsOrch.BranchStatus(dir)
 	w := &Workspace{
-		ID: id, Name: name, Kind: kind, Branch: branch, Dir: dir, Agent: req.Agent,
-		CreatedAt: now, orch: m.orch, customName: customName,
+		ID: id, Name: name, Kind: kind, Branch: branch, BaseBranch: baseBranch, RepoRoot: repoRoot,
+		Dir: dir, Agent: req.Agent,
+		CreatedAt: now, orch: wsOrch, customName: customName,
 		Epoch: 1, ReviewState: ReviewNone,
 		argv: argv, env: env,
 		dirBranchCache: map[string]cachedBranchEntry{
@@ -814,6 +871,12 @@ func (s *Workspace) Info() WorkspaceInfo {
 		}
 	}
 
+	statDir := liveCwd
+	if s.Kind == WorkspaceKindWorktree {
+		statDir = s.Dir
+	}
+	statBase := s.BaseBranch
+
 	s.mu.Lock()
 	if s.Kind == WorkspaceKindLocal && !s.customName {
 		smart := ""
@@ -840,6 +903,18 @@ func (s *Workspace) Info() WorkspaceInfo {
 		pidsCopy := append([]int(nil), rootPIDs...)
 		go s.refreshRuntime(pidsCopy)
 	}
+	if branch == "" && s.Kind != WorkspaceKindWorktree {
+		s.cachedDiffStat = DiffStat{}
+		s.cachedDiffDir = statDir
+		s.cachedDiffAt = time.Now()
+	} else if s.Kind == WorkspaceKindLocal && !dirty && branch != "" && statBase != "" && branch == statBase {
+		s.cachedDiffStat = DiffStat{}
+		s.cachedDiffDir = statDir
+		s.cachedDiffAt = time.Now()
+	} else if !s.diffRefreshing && (s.cachedDiffAt.IsZero() || s.cachedDiffDir != statDir || time.Since(s.cachedDiffAt) > 4*time.Second) {
+		s.diffRefreshing = true
+		go s.refreshDiffStat(statDir, statBase)
+	}
 	var lastNotify *WorkspaceNotification
 	if s.lastNotify != nil {
 		cp := *s.lastNotify
@@ -851,6 +926,8 @@ func (s *Workspace) Info() WorkspaceInfo {
 	}
 	info := WorkspaceInfo{
 		ID: s.ID, Name: s.Name, Kind: s.Kind, Branch: branch, Dirty: dirty,
+		RepoRoot: s.RepoRoot, BaseBranch: s.BaseBranch,
+		DiffAdd: s.cachedDiffStat.Add, DiffDel: s.cachedDiffStat.Del, DiffFiles: s.cachedDiffStat.Files,
 		Dir: s.Dir, Cwd: liveCwd, DirEntries: dirEntries, Agent: s.Agent,
 		Ports:         append([]int(nil), s.cachedPorts...),
 		StatusText:    s.statusText,
@@ -869,6 +946,19 @@ func (s *Workspace) Info() WorkspaceInfo {
 	}
 	info.AgentState, info.StateReason = s.DetectState()
 	return info
+}
+
+func (s *Workspace) refreshDiffStat(dir, baseBranch string) {
+	stat, err := CollectDiffStat(dir, baseBranch)
+	now := time.Now()
+	s.mu.Lock()
+	if err == nil {
+		s.cachedDiffStat = stat
+		s.cachedDiffDir = dir
+	}
+	s.cachedDiffAt = now
+	s.diffRefreshing = false
+	s.mu.Unlock()
 }
 
 func (s *Workspace) refreshRuntime(pids []int) {
@@ -1001,6 +1091,7 @@ func (m *WorkspaceManager) Restart(wid string) (*Workspace, error) {
 	s.ReviewState, s.ReviewNote = ReviewNone, ""
 	s.hookState, s.hookInfo, s.hookAgent = "", "", ""
 	s.detectedAgent, s.activeCmd = "", ""
+	s.cachedDiffAt = time.Time{}
 	s.mu.Unlock()
 	return s, nil
 }
@@ -1012,8 +1103,12 @@ func (m *WorkspaceManager) Archive(wid string) error {
 	if err != nil {
 		return err
 	}
+	wsOrch := s.orch
+	if wsOrch == nil {
+		wsOrch = m.orch
+	}
 	if s.Kind == WorkspaceKindWorktree {
-		files, err := m.orch.DirtyFiles(s.Dir)
+		files, err := wsOrch.DirtyFiles(s.Dir)
 		if err != nil {
 			return err
 		}
@@ -1025,7 +1120,7 @@ func (m *WorkspaceManager) Archive(wid string) error {
 		_ = t.PTY.StopGraceful(time.Second)
 	}
 	if s.Kind == WorkspaceKindWorktree {
-		if err := m.orch.RemoveWorktree(s.Dir); err != nil {
+		if err := wsOrch.RemoveWorktree(s.Dir); err != nil {
 			return err
 		}
 	}
@@ -1035,14 +1130,23 @@ func (m *WorkspaceManager) Archive(wid string) error {
 	return nil
 }
 
-// Diff 采集工作区当前生效目录相对 main 的全部改动（local 工作区跟随实时 CWD）。
+// Diff 采集工作区当前生效目录相对默认主分支的全部改动（local 工作区跟随实时 CWD）。
 func (m *WorkspaceManager) Diff(wid string) (DiffResult, error) {
 	s, err := m.Get(wid)
 	if err != nil {
 		return DiffResult{}, err
 	}
 	info := s.Info()
-	res, err := CollectDiff(s.EffectiveDir(), info.Branch)
+	effectiveDir := s.EffectiveDir()
+	base := s.BaseBranch
+	if s.Kind == WorkspaceKindLocal && effectiveDir != s.Dir {
+		if root, ok := DetectMainGitRoot(effectiveDir); ok {
+			base = DetectDefaultBranch(root)
+		} else {
+			base = ""
+		}
+	}
+	res, err := CollectDiffAgainst(effectiveDir, info.Branch, base)
 	res.TaskID = s.ID
 	return res, err
 }
@@ -1184,7 +1288,7 @@ func (m *WorkspaceManager) SendBack(wid string, comments []SendBackComment, note
 	return s, nil
 }
 
-// Merge 把 worktree 工作区的分支合并回 main（冲突自动回滚）。必须先评审通过。
+// Merge 把 worktree 工作区的分支合并回默认主分支（冲突自动回滚）。必须先评审通过。
 func (m *WorkspaceManager) Merge(wid string) (string, error) {
 	s, err := m.Get(wid)
 	if err != nil {
@@ -1194,7 +1298,7 @@ func (m *WorkspaceManager) Merge(wid string) (string, error) {
 		return "", fmt.Errorf("本地目录工作区没有独立分支，无需合并")
 	}
 	s.mu.Lock()
-	state, name := s.ReviewState, s.Name
+	state, name, base := s.ReviewState, s.Name, s.BaseBranch
 	s.mu.Unlock()
 	if state == ReviewMerged {
 		return "", fmt.Errorf("工作区 %s 已合并", wid)
@@ -1202,12 +1306,18 @@ func (m *WorkspaceManager) Merge(wid string) (string, error) {
 	if state != ReviewApproved {
 		return "", ErrNotApproved
 	}
-	out, err := m.orch.MergeDir(s.Dir, s.Branch, name)
+	wsOrch := s.orch
+	if wsOrch == nil {
+		wsOrch = m.orch
+	}
+	out, err := wsOrch.MergeDirTo(s.Dir, s.Branch, base, name)
 	if err != nil {
 		return out, err
 	}
 	s.mu.Lock()
 	s.ReviewState = ReviewMerged
+	s.cachedDiffStat = DiffStat{}
+	s.cachedDiffAt = time.Time{}
 	s.mu.Unlock()
 	return out, nil
 }

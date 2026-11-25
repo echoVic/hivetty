@@ -31,13 +31,14 @@ type DiffFile struct {
 
 // Diff 是工作区 diff 采集结果。
 type Diff struct {
-	TaskID string     `json:"taskId"`
-	Branch string     `json:"branch"`
-	Files  []DiffFile `json:"files"`
-	Add    int        `json:"add"`
-	Del    int        `json:"del"`
-	Text   string     `json:"text"`
-	Err    string     `json:"err"`
+	TaskID     string     `json:"taskId"`
+	Branch     string     `json:"branch"`
+	BaseBranch string     `json:"baseBranch,omitempty"`
+	Files      []DiffFile `json:"files"`
+	Add        int        `json:"add"`
+	Del        int        `json:"del"`
+	Text       string     `json:"text"`
+	Err        string     `json:"err"`
 }
 
 // Client 是 daemon 的 HTTP 客户端，所有方法线程安全。

@@ -55,8 +55,8 @@ func (o *Orchestrator) WorktreeDir(id string) string {
 func (o *Orchestrator) git(dir string, args ...string) (string, error) {
 	cmd := exec.Command(o.gitBin, args...)
 	cmd.Dir = dir
-	// 强制 C locale，避免中文等系统语言导致 MergeBranch / porcelain 解析失效。
-	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	// 强制 C locale 并禁用只读命令索引锁，避免后台轮询与用户 git 操作冲突。
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return string(out), fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
@@ -147,7 +147,11 @@ func (o *Orchestrator) CreateWorktrees(specs []TaskSpec) ([]Task, error) {
 		dir := o.WorktreeDir(spec.ID)
 		// 已存在则跳过创建，避免幂等失败
 		if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
-			if _, err := o.git(o.repoDir, "worktree", "add", "-b", spec.Branch, dir); err != nil {
+			args := []string{"worktree", "add", "-b", spec.Branch, dir}
+			if base := strings.TrimSpace(spec.BaseBranch); base != "" && o.HasBranch(base) {
+				args = append(args, base)
+			}
+			if _, err := o.git(o.repoDir, args...); err != nil {
 				return nil, fmt.Errorf("engine: 创建 worktree %s 失败: %w", spec.ID, err)
 			}
 		}
@@ -164,10 +168,11 @@ func (o *Orchestrator) CreateWorktrees(specs []TaskSpec) ([]Task, error) {
 
 // TaskSpec 是创建任务的输入描述。
 type TaskSpec struct {
-	ID      string
-	Name    string
-	Branch  string
-	Command []string
+	ID         string
+	Name       string
+	Branch     string
+	BaseBranch string
+	Command    []string
 }
 
 // DirtyWorktreeError 表示 worktree 里有未提交改动，拒绝删除（绝不强删）。
@@ -185,6 +190,23 @@ func (e *DirtyWorktreeError) Error() string {
 	return fmt.Sprintf("engine: worktree %s 有 %d 个未提交改动（%s），请先在终端里提交或丢弃", e.Dir, n, strings.Join(preview, ", "))
 }
 
+// ExpandHomePath 展开路径前缀 ~ 为当前用户主目录。
+func ExpandHomePath(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, "~\\") {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if p == "~" {
+				return home
+			}
+			return filepath.Join(home, p[2:])
+		}
+	}
+	return p
+}
+
 // DetectGitRoot 返回 dir 所在 git 仓库的根目录；dir 不在仓库内时返回 (dir, false)。
 func DetectGitRoot(dir string) (string, bool) {
 	gitBin, err := exec.LookPath("git")
@@ -192,6 +214,7 @@ func DetectGitRoot(dir string) (string, bool) {
 		return dir, false
 	}
 	cmd := exec.Command(gitBin, "-C", dir, "rev-parse", "--show-toplevel")
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0")
 	out, err := cmd.Output()
 	if err != nil {
 		return dir, false
@@ -201,6 +224,101 @@ func DetectGitRoot(dir string) (string, bool) {
 		return dir, false
 	}
 	return root, true
+}
+
+// DetectMainGitRoot 返回 dir 所属主 Git 仓库根目录（若 dir 位于某个 worktree 内，
+// 会通过 --git-common-dir 解析回主仓库根目录）；不在仓库内时返回 (dir, false)。
+func DetectMainGitRoot(dir string) (string, bool) {
+	top, ok := DetectGitRoot(dir)
+	if !ok {
+		return dir, false
+	}
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		return top, true
+	}
+	cmd := exec.Command(gitBin, "-C", top, "rev-parse", "--git-common-dir")
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0")
+	out, err := cmd.Output()
+	if err != nil {
+		return top, true
+	}
+	common := strings.TrimSpace(string(out))
+	if common == "" {
+		return top, true
+	}
+	if !filepath.IsAbs(common) {
+		common = filepath.Clean(filepath.Join(top, common))
+	} else {
+		common = filepath.Clean(common)
+	}
+	if filepath.Base(common) == ".git" {
+		parent := filepath.Dir(common)
+		if st, serr := os.Stat(parent); serr == nil && st.IsDir() {
+			return parent, true
+		}
+	}
+	return top, true
+}
+
+func gitRefExists(gitBin, dir, ref string) bool {
+	cmd := exec.Command(gitBin, "-C", dir, "show-ref", "--verify", "--quiet", ref)
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0")
+	return cmd.Run() == nil
+}
+
+// DetectDefaultBranch 探测仓库的默认主分支（origin/HEAD -> main -> master -> 当前分支 -> main）。
+func DetectDefaultBranch(dir string) string {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return "main"
+	}
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		return "main"
+	}
+	// 1. origin/HEAD
+	cmd := exec.Command(gitBin, "-C", dir, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0")
+	if out, err := cmd.Output(); err == nil {
+		ref := strings.TrimSpace(string(out))
+		ref = strings.TrimPrefix(ref, "origin/")
+		if ref != "" && gitRefExists(gitBin, dir, "refs/heads/"+ref) {
+			return ref
+		}
+	}
+	// 2. 本地 main / master
+	for _, cand := range []string{"main", "master"} {
+		if gitRefExists(gitBin, dir, "refs/heads/"+cand) {
+			return cand
+		}
+	}
+	// 3. 当前分支
+	curCmd := exec.Command(gitBin, "-C", dir, "branch", "--show-current")
+	curCmd.Env = append(os.Environ(), "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0")
+	if out, err := curCmd.Output(); err == nil {
+		if cur := strings.TrimSpace(string(out)); cur != "" {
+			return cur
+		}
+	}
+	return "main"
+}
+
+// HasBranch 报告本地是否存在分支 refs/heads/<branch>。
+func (o *Orchestrator) HasBranch(branch string) bool {
+	branch = strings.TrimSpace(branch)
+	if branch == "" || o == nil {
+		return false
+	}
+	return gitRefExists(o.gitBin, o.repoDir, "refs/heads/"+branch)
+}
+
+// DefaultBranch 返回主仓库的默认主分支名（如 main 或 master）。
+func (o *Orchestrator) DefaultBranch() string {
+	if o == nil {
+		return "main"
+	}
+	return DetectDefaultBranch(o.repoDir)
 }
 
 // IsGitRepo 报告主仓库目录是否已是 git 仓库（.git 可以是目录，也可以是 worktree 的文件）。
@@ -289,7 +407,12 @@ func (o *Orchestrator) RemoveWorktree(dir string) error {
 	return err
 }
 
-// MergeDir 把 dir 里 branch 的改动合并回 main（title 用于自动提交说明）。
+// MergeDir 把 dir 里 branch 的改动合并回默认主分支（title 用于自动提交说明）。
 func (o *Orchestrator) MergeDir(dir, branch, title string) (string, error) {
-	return o.MergeBranch(Task{Dir: dir, Branch: branch, Name: title})
+	return o.MergeBranchTo(Task{Dir: dir, Branch: branch, Name: title}, "")
+}
+
+// MergeDirTo 把 dir 里 branch 的改动合并回指定的 baseBranch（空则自动探测默认主分支）。
+func (o *Orchestrator) MergeDirTo(dir, branch, baseBranch, title string) (string, error) {
+	return o.MergeBranchTo(Task{Dir: dir, Branch: branch, Name: title}, baseBranch)
 }

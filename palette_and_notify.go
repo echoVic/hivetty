@@ -146,6 +146,11 @@ func (a *app) paletteItems(query string) []paletteItem {
 			title: "检查 Agent Hook 状态", subtitle: "查看 Claude Code 与 Codex Hook 安装状态", shortcut: "",
 			run: a.checkAgentHooksAction,
 		},
+		{
+			id: "cmd-install-cli", kind: "command",
+			title: "安装 CLI 命令到 PATH (hivetty)", subtitle: "创建符号链接，在终端里直接使用 hivetty / hivetty hook", shortcut: "",
+			run: a.installCLICommandAction,
+		},
 	}
 
 	for _, cmd := range cmds {
@@ -492,5 +497,18 @@ func (a *app) checkAgentHooksAction() {
 		}
 		summary := strings.Join(parts, " · ")
 		a.update(func() { a.notify(summary) })
+	}()
+}
+
+func (a *app) installCLICommandAction() {
+	go func() {
+		msg, err := runInstallCLICommand()
+		a.update(func() {
+			if err != nil {
+				a.notifyErr("安装 CLI 命令失败", err)
+				return
+			}
+			a.notify(msg)
+		})
 	}()
 }

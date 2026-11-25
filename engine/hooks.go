@@ -254,17 +254,17 @@ func DefaultCodexConfigPath() string {
 }
 
 // ResolveHookBinary 返回用于外部 agent hook 回调的可执行文件：
-// 当前进程本身若是 hivetty / hivettyctl（非测试二进制）则优先复用同版本二进制，
+// 当前进程本身若是 hivetty / hivettyctl（大小写不敏感，如 .app 内的 Hivetty）则优先复用同版本二进制，
 // 否则依次查找同目录兄弟文件、PATH 中的 hivettyctl / hivetty，最后回退自身路径。
 func ResolveHookBinary() string {
 	exe, err := os.Executable()
 	if err == nil && exe != "" {
 		base := filepath.Base(exe)
-		if base == "hivetty" || base == "hivettyctl" {
+		if strings.EqualFold(base, "hivetty") || strings.EqualFold(base, "hivettyctl") {
 			return exe
 		}
 		dir := filepath.Dir(exe)
-		for _, name := range []string{"hivettyctl", "hivetty"} {
+		for _, name := range []string{"hivettyctl", "hivetty", "Hivetty"} {
 			cand := filepath.Join(dir, name)
 			if st, serr := os.Stat(cand); serr == nil && !st.IsDir() {
 				return cand
@@ -283,8 +283,9 @@ func ResolveHookBinary() string {
 }
 
 func isHivettyHookCommand(cmd string) bool {
-	return strings.Contains(cmd, "hook claude") || strings.Contains(cmd, "hook codex") ||
-		strings.Contains(cmd, "hivettyctl hook") || strings.Contains(cmd, "hivetty hook")
+	low := strings.ToLower(cmd)
+	return strings.Contains(low, "hook claude") || strings.Contains(low, "hook codex") ||
+		strings.Contains(low, "hivettyctl hook") || strings.Contains(low, "hivetty hook")
 }
 
 func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
@@ -558,7 +559,8 @@ func parseCodexNotifyRange(lines []string) (start, end int, found bool) {
 }
 
 func isHivettyCodexNotifyBlock(block string) bool {
-	return strings.Contains(block, "hivetty") && strings.Contains(block, "codex")
+	low := strings.ToLower(block)
+	return strings.Contains(low, "hivetty") && strings.Contains(low, "codex")
 }
 
 func codexNotifyLine(binPath string) string {

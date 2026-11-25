@@ -11,7 +11,9 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -20,24 +22,208 @@ import (
 	"github.com/echoVic/hivetty/server"
 )
 
-// resolveRepoDir 确定工作目录：显式 -repo 优先，否则沿 cwd 向上探测 git 根目录，
-// 不在 git 仓库中则原样使用 cwd（绝不自动 git init）。
-func resolveRepoDir(flagRepo string) string {
-	dir := strings.TrimSpace(flagRepo)
-	if dir == "" {
-		cwd, err := os.Getwd()
-		if err != nil {
+var bootstrapEnvOnce sync.Once
+
+// bootstrapProcessEnv 在 macOS Finder 双击启动 .app（PATH 只有基础系统目录、cwd 为 /）时，
+// 从用户登录 shell 同步完整 PATH 并补充常见开发者工具目录，确保 git / claude / codex / opencode 可被探测。
+func bootstrapProcessEnv() {
+	bootstrapEnvOnce.Do(func() {
+		if runtime.GOOS != "darwin" || os.Getenv("HIVETTY_SKIP_SHELL_PATH") == "1" {
+			return
+		}
+		if exe, err := os.Executable(); err == nil && strings.HasSuffix(filepath.Base(exe), ".test") {
+			return
+		}
+		curPath := os.Getenv("PATH")
+		shouldProbe := isAppBundleProcess() || !pathContainsDeveloperBins(curPath)
+		shellPath := ""
+		if shouldProbe {
+			shellPath = readLoginShellPath(engine.DefaultShell(), 1500*time.Millisecond)
+		}
+		var extras []string
+		if shellPath != "" {
+			extras = append(extras, strings.Split(shellPath, string(os.PathListSeparator))...)
+		}
+		extras = append(extras, existingDirEntries(commonDeveloperPathDirs())...)
+		merged := mergePathEntries(curPath, extras...)
+		if merged != "" && merged != curPath {
+			_ = os.Setenv("PATH", merged)
+		}
+	})
+}
+
+func isAppBundleProcess() bool {
+	exe, err := os.Executable()
+	if err != nil {
+		return false
+	}
+	return strings.Contains(filepath.ToSlash(exe), ".app/Contents/MacOS/")
+}
+
+func pathContainsDeveloperBins(pathEnv string) bool {
+	for _, entry := range filepath.SplitList(pathEnv) {
+		c := filepath.Clean(strings.TrimSpace(entry))
+		if c == "/opt/homebrew/bin" || c == "/usr/local/bin" {
+			return true
+		}
+	}
+	return false
+}
+
+func commonDeveloperPathDirs() []string {
+	dirs := []string{
+		"/opt/homebrew/bin",
+		"/opt/homebrew/sbin",
+		"/usr/local/bin",
+		"/usr/local/sbin",
+	}
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		dirs = append(dirs,
+			filepath.Join(home, ".local", "bin"),
+			filepath.Join(home, ".claude", "local"),
+			filepath.Join(home, "go", "bin"),
+			filepath.Join(home, ".cargo", "bin"),
+			filepath.Join(home, ".bun", "bin"),
+			filepath.Join(home, ".volta", "bin"),
+			filepath.Join(home, ".npm-global", "bin"),
+		)
+	}
+	dirs = append(dirs, "/usr/bin", "/bin", "/usr/sbin", "/sbin")
+	return dirs
+}
+
+func existingDirEntries(dirs []string) []string {
+	out := make([]string, 0, len(dirs))
+	for _, d := range dirs {
+		if st, err := os.Stat(d); err == nil && st.IsDir() {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+func readLoginShellPath(shellBin string, timeout time.Duration) string {
+	shellBin = strings.TrimSpace(shellBin)
+	if shellBin == "" {
+		return ""
+	}
+	const marker = "__HIVETTY_PATH__"
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	var args []string
+	switch filepath.Base(shellBin) {
+	case "zsh", "bash", "fish":
+		args = []string{"-l", "-c", fmt.Sprintf("printf '%s%%s%s' \"$PATH\"", marker, marker)}
+	default:
+		args = []string{"-c", fmt.Sprintf("printf '%s%%s%s' \"$PATH\"", marker, marker)}
+	}
+	cmd := exec.CommandContext(ctx, shellBin, args...)
+	cmd.Stdin = nil
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	s := string(out)
+	start := strings.Index(s, marker)
+	if start < 0 {
+		return ""
+	}
+	s = s[start+len(marker):]
+	end := strings.Index(s, marker)
+	if end < 0 {
+		return ""
+	}
+	return strings.TrimSpace(s[:end])
+}
+
+func mergePathEntries(curPath string, extras ...string) string {
+	seen := make(map[string]struct{})
+	var out []string
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		if p != "/" {
+			p = strings.TrimRight(p, string(os.PathSeparator))
+		}
+		if _, ok := seen[p]; ok {
+			return
+		}
+		seen[p] = struct{}{}
+		out = append(out, p)
+	}
+	for _, p := range filepath.SplitList(curPath) {
+		add(p)
+	}
+	for _, p := range extras {
+		add(p)
+	}
+	return strings.Join(out, string(os.PathListSeparator))
+}
+
+// filterMacOSLaunchArgs 过滤 macOS LaunchServices 注入的 -psn_* 参数，避免 flag.Parse() 报错。
+func filterMacOSLaunchArgs(args []string) []string {
+	out := make([]string, 0, len(args))
+	for _, a := range args {
+		if strings.HasPrefix(a, "-psn_") {
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+func isUsableDir(p string) bool {
+	p = strings.TrimSpace(p)
+	if p == "" || p == "/" {
+		return false
+	}
+	st, err := os.Stat(p)
+	return err == nil && st.IsDir()
+}
+
+func resolveStartDir(flagRepo, cwd, homeDir, lastDir string) string {
+	dir := engine.ExpandHomePath(strings.TrimSpace(flagRepo))
+	if dir != "" {
+		if abs, err := filepath.Abs(dir); err == nil {
+			dir = abs
+		}
+		if root, ok := engine.DetectMainGitRoot(dir); ok {
+			return root
+		}
+		return dir
+	}
+
+	cwd = strings.TrimSpace(cwd)
+	badCwd := cwd == "" || cwd == "/" || strings.Contains(filepath.ToSlash(cwd), ".app/Contents")
+	if badCwd {
+		lastDir = engine.ExpandHomePath(strings.TrimSpace(lastDir))
+		if isUsableDir(lastDir) {
+			cwd = lastDir
+		} else if isUsableDir(homeDir) {
+			cwd = homeDir
+		} else {
 			return "."
 		}
-		dir = cwd
 	}
-	if abs, err := filepath.Abs(dir); err == nil {
-		dir = abs
+	if abs, err := filepath.Abs(cwd); err == nil {
+		cwd = abs
 	}
-	if root, ok := engine.DetectGitRoot(dir); ok {
+	if root, ok := engine.DetectMainGitRoot(cwd); ok {
 		return root
 	}
-	return dir
+	return cwd
+}
+
+// resolveRepoDir 确定启动工作目录：显式 -repo 优先，若 Finder 双击导致 cwd 为 / 或 .app 内部，
+// 则依次回退到上次活跃目录与 $HOME；在 git 仓库内自动定位主仓库根目录（绝不自动 git init）。
+func resolveRepoDir(flagRepo, layoutPath string) string {
+	cwd, _ := os.Getwd()
+	homeDir, _ := os.UserHomeDir()
+	lastDir := readLastWorkspaceDir(layoutPath)
+	return resolveStartDir(flagRepo, cwd, homeDir, lastDir)
 }
 
 func normalizeListenAddr(addr string) string {
@@ -82,7 +268,7 @@ func buildDaemonComponents(repoDir, listenAddr string) (*engine.Orchestrator, *e
 // runDaemonMode 以无头常驻 daemon 形态运行（供 `hivetty -daemon` 使用）。
 func runDaemonMode(addr, repoFlag string) error {
 	listenAddr := normalizeListenAddr(addr)
-	repoDir := resolveRepoDir(repoFlag)
+	repoDir := resolveRepoDir(repoFlag, defaultLayoutPath(listenAddr))
 	orch, wm, err := buildDaemonComponents(repoDir, listenAddr)
 	if err != nil {
 		return err

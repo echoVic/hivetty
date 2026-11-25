@@ -21,14 +21,22 @@ type DiffFile struct {
 
 // DiffResult 是一次 diff 采集的结果，供评审 UI / API 展示。
 type DiffResult struct {
-	TaskID    string     `json:"taskId"`
-	Branch    string     `json:"branch"`
-	Files     []DiffFile `json:"files"`
-	Add       int        `json:"add"`
-	Del       int        `json:"del"`
-	Text      string     `json:"text"`
-	UpdatedAt time.Time  `json:"updatedAt"`
-	Err       string     `json:"err,omitempty"`
+	TaskID     string     `json:"taskId"`
+	Branch     string     `json:"branch"`
+	BaseBranch string     `json:"baseBranch,omitempty"`
+	Files      []DiffFile `json:"files"`
+	Add        int        `json:"add"`
+	Del        int        `json:"del"`
+	Text       string     `json:"text"`
+	UpdatedAt  time.Time  `json:"updatedAt"`
+	Err        string     `json:"err,omitempty"`
+}
+
+// DiffStat 是工作区相对主分支的轻量改动统计（用于侧栏徽章轮询，不含 patch 文本）。
+type DiffStat struct {
+	Files int `json:"files"`
+	Add   int `json:"add"`
+	Del   int `json:"del"`
 }
 
 // Verdict 是评审结论。
@@ -53,16 +61,26 @@ func ParseVerdict(s string) (Verdict, error) {
 	return "", fmt.Errorf("engine: 未知评审结论 %q（可选 approve / reject）", s)
 }
 
-// CollectDiff 采集任务 worktree 相对 main 的全部改动：
+// CollectDiff 采集任务 worktree 相对默认主分支的全部改动（保留兼容签名）。
+func CollectDiff(dir, branch string) (DiffResult, error) {
+	return CollectDiffAgainst(dir, branch, "")
+}
+
+// CollectDiffAgainst 采集工作区相对 baseBranch（空则自动探测默认主分支）的全部改动：
 //  1. 工作区未提交改动（git diff）
 //  2. 暂存区改动（git diff --cached）
-//  3. 已提交但相对 main 的改动（git diff main...HEAD）
+//  3. 已提交但相对 baseBranch 的改动（git diff <baseBranch>...HEAD）
 //
 // 三种来源合并成一个 DiffResult；worktree 不存在或不是 git 仓库时返回错误。
-func CollectDiff(dir, branch string) (DiffResult, error) {
+func CollectDiffAgainst(dir, branch, baseBranch string) (DiffResult, error) {
+	baseBranch = strings.TrimSpace(baseBranch)
+	if baseBranch == "" {
+		baseBranch = DetectDefaultBranch(dir)
+	}
 	res := DiffResult{
-		Branch:    branch,
-		UpdatedAt: time.Now(),
+		Branch:     branch,
+		BaseBranch: baseBranch,
+		UpdatedAt:  time.Now(),
 	}
 	gitBin, err := exec.LookPath("git")
 	if err != nil {
@@ -71,7 +89,7 @@ func CollectDiff(dir, branch string) (DiffResult, error) {
 	run := func(args ...string) (string, error) {
 		cmd := exec.Command(gitBin, args...)
 		cmd.Dir = dir
-		cmd.Env = append(cmd.Environ(), "GIT_PAGER=cat")
+		cmd.Env = append(cmd.Environ(), "GIT_PAGER=cat", "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0")
 		out, err := cmd.Output()
 		if err != nil {
 			return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
@@ -83,8 +101,8 @@ func CollectDiff(dir, branch string) (DiffResult, error) {
 	collect := func(label string, args ...string) ([]DiffFile, int, int, string, error) {
 		out, err := run(args...)
 		if err != nil {
-			// 分支不存在（如首个任务 main 之外无提交）时 diff main...HEAD 会失败，忽略
-			if strings.Contains(err.Error(), "main") && strings.Contains(err.Error(), "unknown revision") {
+			// 分支不存在（如首个任务 baseBranch 之外无提交）时 diff baseBranch...HEAD 会失败，忽略
+			if strings.Contains(err.Error(), baseBranch) && strings.Contains(err.Error(), "unknown revision") {
 				return nil, 0, 0, "", nil
 			}
 			return nil, 0, 0, "", err
@@ -135,17 +153,18 @@ func CollectDiff(dir, branch string) (DiffResult, error) {
 			}
 		}
 	}
-	if fs, a, d, _, err := collect("已提交", "diff", "main...HEAD", "--numstat"); err == nil {
+	baseRange := baseBranch + "...HEAD"
+	if fs, a, d, _, err := collect("已提交", "diff", baseRange, "--numstat"); err == nil {
 		if len(fs) > 0 {
 			files = append(files, fs...)
 			addAll += a
 			delAll += d
-			if out, err := run("diff", "main...HEAD"); err == nil {
+			if out, err := run("diff", baseRange); err == nil {
 				textParts = append(textParts, out)
 			}
 		}
 	} else {
-		// 宽容：worktree 尚无相对 main 的提交（HEAD==main）时 diff 失败是常态，
+		// 宽容：worktree 尚无相对 baseBranch 的提交时 diff 失败是常态，
 		// 工作区/暂存已覆盖改动；其余 git 错误留到调用方检查 Text 为空时兜底。
 		_ = err
 	}
@@ -175,6 +194,97 @@ func CollectDiff(dir, branch string) (DiffResult, error) {
 	res.Del = delAll
 	res.Text = strings.Join(textParts, "\n")
 	return res, nil
+}
+
+// CollectDiffStat 仅采集工作区相对 baseBranch 的改动文件数与 +add/-del 行数，不构造完整 patch。
+func CollectDiffStat(dir, baseBranch string) (DiffStat, error) {
+	var stat DiffStat
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return stat, nil
+	}
+	baseBranch = strings.TrimSpace(baseBranch)
+	if baseBranch == "" {
+		baseBranch = DetectDefaultBranch(dir)
+	}
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		return stat, fmt.Errorf("engine: 找不到 git: %w", err)
+	}
+	run := func(args ...string) (string, error) {
+		cmd := exec.Command(gitBin, args...)
+		cmd.Dir = dir
+		cmd.Env = append(cmd.Environ(), "GIT_PAGER=cat", "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0")
+		out, err := cmd.Output()
+		if err != nil {
+			return "", err
+		}
+		return string(out), nil
+	}
+	seen := make(map[string]struct{})
+	addNumstat := func(out string) {
+		for _, line := range strings.Split(out, "\n") {
+			line = strings.TrimRight(line, "\r")
+			if line == "" {
+				continue
+			}
+			parts := strings.Split(line, "\t")
+			if len(parts) < 3 {
+				continue
+			}
+			p := strings.Trim(parts[2], `"`)
+			seen[p] = struct{}{}
+			stat.Add += parseNum(parts[0])
+			stat.Del += parseNum(parts[1])
+		}
+	}
+	if out, err := run("diff", "--numstat"); err == nil {
+		addNumstat(out)
+	}
+	if out, err := run("diff", "--cached", "--numstat"); err == nil {
+		addNumstat(out)
+	}
+	if out, err := run("diff", baseBranch+"...HEAD", "--numstat"); err == nil {
+		addNumstat(out)
+	}
+	if out, err := run("ls-files", "--others", "--exclude-standard"); err == nil {
+		count := 0
+		for _, p := range strings.Split(strings.TrimSpace(out), "\n") {
+			if p == "" {
+				continue
+			}
+			p = strings.Trim(p, `"`)
+			seen[p] = struct{}{}
+			if count >= 200 {
+				continue
+			}
+			count++
+			abs := p
+			if !filepath.IsAbs(abs) {
+				abs = filepath.Join(dir, p)
+			}
+			fi, serr := os.Stat(abs)
+			if serr != nil || fi.IsDir() || fi.Size() > 1<<20 {
+				continue
+			}
+			if b, rerr := os.ReadFile(abs); rerr == nil && len(b) > 0 && bytes.IndexByte(b, 0) < 0 {
+				stat.Add += countTextLines(b)
+			}
+		}
+	}
+	stat.Files = len(seen)
+	return stat, nil
+}
+
+func countTextLines(content []byte) int {
+	if len(content) == 0 {
+		return 0
+	}
+	n := bytes.Count(content, []byte{'\n'})
+	if content[len(content)-1] != '\n' {
+		n++
+	}
+	return n
 }
 
 // formatUntrackedPatch 为未跟踪文件构造标准 unified diff 片段及新增行数。
@@ -260,13 +370,22 @@ func parseNum(s string) int {
 	return n
 }
 
-// MergeBranch 把任务的 worktree 改动合并回主仓库的 main：
+// MergeBranch 把任务的 worktree 改动合并回默认主分支（兼容签名）。
+func (o *Orchestrator) MergeBranch(tk Task) (string, error) {
+	return o.MergeBranchTo(tk, "")
+}
+
+// MergeBranchTo 把任务的 worktree 改动合并回主仓库的 baseBranch（空则自动探测默认主分支）：
 //  1. worktree 若有未提交改动（agent 的典型产出形态），先在工作树内提交
 //  2. 主仓库必须干净（有未提交改动则拒绝，不自动清理）
-//  3. checkout main 后 --no-ff 合并
+//  3. checkout baseBranch 后 --no-ff 合并
 //
 // 合并冲突或主仓库 dirty 时返回错误，不修改任何既有状态。
-func (o *Orchestrator) MergeBranch(tk Task) (string, error) {
+func (o *Orchestrator) MergeBranchTo(tk Task, baseBranch string) (string, error) {
+	baseBranch = strings.TrimSpace(baseBranch)
+	if baseBranch == "" {
+		baseBranch = o.DefaultBranch()
+	}
 	// 1) worktree 改动先提交（demo-agent 只改文件不 commit，真实 agent 同理）
 	if out, err := o.git(tk.Dir, "status", "--porcelain"); err == nil && strings.TrimSpace(out) != "" {
 		if _, err := o.git(tk.Dir, "add", "."); err != nil {
@@ -276,7 +395,7 @@ func (o *Orchestrator) MergeBranch(tk Task) (string, error) {
 			return "", err
 		}
 	}
-	// 2) 主仓库必须干净：worktree add 后主仓库停在 main，但用户可能改过
+	// 2) 主仓库必须干净：worktree add 后主仓库停在 baseBranch，但用户可能改过
 	out, err := o.git(o.repoDir, "status", "--porcelain")
 	if err != nil {
 		return "", err
@@ -284,18 +403,18 @@ func (o *Orchestrator) MergeBranch(tk Task) (string, error) {
 	if strings.TrimSpace(out) != "" {
 		return "", fmt.Errorf("engine: 主仓库有未提交改动，无法合并（先提交或 stash）:\n%s", out)
 	}
-	// 3) 切到 main 并合并
-	if _, err := o.git(o.repoDir, "checkout", "main"); err != nil {
+	// 3) 切到 baseBranch 并合并
+	if _, err := o.git(o.repoDir, "checkout", baseBranch); err != nil {
 		return "", err
 	}
 	out, err = o.git(o.repoDir, "merge", "--no-ff", "--no-edit", tk.Branch)
 	if err != nil {
 		// 合并冲突：回滚到干净状态，避免主仓库留在 UU（unmerged）冲突态导致后续合并全部失败。
 		o.git(o.repoDir, "merge", "--abort")
-		return out, fmt.Errorf("engine: 合并 %s 到 main 失败（冲突已回滚，可手动解决后重试）: %w", tk.Branch, err)
+		return out, fmt.Errorf("engine: 合并 %s 到 %s 失败（冲突已回滚，可手动解决后重试）: %w", tk.Branch, baseBranch, err)
 	}
 	if strings.Contains(out, "Already up to date") {
-		return out, fmt.Errorf("engine: 分支 %s 已合并到 main，无需重复合并", tk.Branch)
+		return out, fmt.Errorf("engine: 分支 %s 已合并到 %s，无需重复合并", tk.Branch, baseBranch)
 	}
 	return out, nil
 }

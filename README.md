@@ -8,10 +8,10 @@
 
 ## 核心特性
 
-- **Workspace 工作区模型**：每个工作区绑定一个本地目录或独立 Git Worktree，内置主终端与可分屏/多 Tab 的辅助终端（`⌘D` / `⇧⌘D` / `⌘T`），左侧侧栏实时展示工作区目录、Git 分支与脏状态、运行中进程及 Agent 状态。
+- **Workspace 工作区模型**：每个工作区绑定任意本地目录或独立 Git Worktree（支持跨多个 Git 仓库与 `main`/`master` 等任意默认主分支），内置主终端与可分屏/多 Tab 的辅助终端（`⌘D` / `⇧⌘D` / `⌘T`），左侧侧栏实时展示工作区目录、Git 分支与脏状态、Orca Diff `+add −del` 变更徽章、监听端口及 Agent 状态。
 - **开箱零配置 Hooks 感知**：`hivettyd` 启动时自动在用户缓存目录生成无侵入的 PATH Shims 与 Hooks 包装（支持 Claude Code / Codex），无需手工改全局配置文件，即可感知 `working` / `blocked` / `done` / `exited` 状态并触发系统通知。
-- **持久化 Daemon 架构**：终端 PTY 由 `hivettyd` 托管，GUI 退出或重启后可无损重连恢复所有运行中的工作区与终端历史；单命令 `hivetty` 会自动连接或拉起本地 daemon。
-- **按需 Git Worktree + Diff 评审流**：按 `⇧⌘N` 新建 Worktree / Agent 隔离工作区；按 `⇧⌘G` 打开右侧 Diff 抽屉查看工作区与主分支改动，支持逐文件浏览、行内批注回传（Send Back）以及一键合并回主分支。
+- **持久化 Daemon 架构**：终端 PTY 由 `hivettyd` 托管，GUI 退出或重启后可无损重连恢复所有运行中的工作区与终端历史；单命令 `hivetty` 或双击 `Hivetty.app` 均会自动补全环境变量并连接/拉起本地 daemon。
+- **按需 Git Worktree + Diff 评审流**：按 `⇧⌘N` 可选择任意 Git 仓库创建 Worktree / Agent 隔离工作区；点击侧栏 `+add −del` 徽章或按 `⇧⌘G` 打开右侧 Diff 抽屉查看改动，支持逐文件浏览、行内批注回传（Send Back）、合并回主分支与合并后一键归档清理。
 - **多端协同（API-first）**：`hivetty`（MyGo 原生 GUI）、`hivettyd`（REST + WebSocket daemon）、`hivettyctl`（CLI 客户端）共用同一套纯 Go `engine` 引擎。
 
 ## 快速开始
@@ -26,11 +26,18 @@ go install github.com/echoVic/hivetty/cmd/hivettyd@latest
 go install github.com/echoVic/hivetty/cmd/hivettyctl@latest
 ```
 
-### 方式一：直接启动 Hivetty GUI（推荐）
+### 方式一：直接启动 Hivetty GUI / 打包 macOS `.app`（推荐）
 
 ```sh
 go run .                         # 单命令启动：自动连接/拉起 daemon 并打开默认本地工作区
-go run . -repo /path/to/repo     # 指定仓库目录启动
+go run . /path/to/project        # 指定仓库或任意目录启动
+go tool mygo build               # 构建 build/Hivetty.app 与安装包
+```
+
+从 `Hivetty.app` 启动后，可通过菜单栏或命令面板（`⌘P`）一键执行 **安装 CLI 命令到 PATH (`hivetty`)**，也可在终端运行：
+
+```sh
+/Applications/Hivetty.app/Contents/MacOS/Hivetty install-cli
 ```
 
 ### 方式二：分离运行 Headless Daemon + GUI / CLI

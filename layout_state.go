@@ -30,11 +30,31 @@ type persistedWorkspaceUI struct {
 type persistedLayout struct {
 	Version      int                             `json:"version"`
 	SelectedWID  string                          `json:"selected_wid,omitempty"`
+	LastDir      string                          `json:"last_dir,omitempty"`
 	SidebarOpen  *bool                           `json:"sidebar_open,omitempty"`
 	LeftSize     float32                         `json:"left_size,omitempty"`
 	CenterPct    float32                         `json:"center_pct,omitempty"`
 	TermFontSize float32                         `json:"term_font_size,omitempty"`
 	Workspaces   map[string]persistedWorkspaceUI `json:"workspaces,omitempty"`
+}
+
+func readLastWorkspaceDir(layoutPath string) string {
+	if strings.TrimSpace(layoutPath) == "" {
+		return ""
+	}
+	raw, err := os.ReadFile(layoutPath)
+	if err != nil {
+		return ""
+	}
+	var st persistedLayout
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return ""
+	}
+	dir := strings.TrimSpace(st.LastDir)
+	if dir == "" || dir == "/" {
+		return ""
+	}
+	return dir
 }
 
 func defaultLayoutPath(listenAddr string) string {
@@ -110,9 +130,19 @@ func parsePaneSeq(id string) int {
 
 func (a *app) snapshotLayout() persistedLayout {
 	sb := a.sidebarOpen
+	lastDir := ""
+	if s := a.selWorkspace(); s != nil {
+		if d := liveWorkspaceDir(s); d != "" && d != "/" {
+			lastDir = d
+		}
+	}
+	if lastDir == "" && a.repoDir != "" && a.repoDir != "/" {
+		lastDir = a.repoDir
+	}
 	out := persistedLayout{
 		Version:      1,
 		SelectedWID:  a.selID,
+		LastDir:      lastDir,
 		SidebarOpen:  &sb,
 		LeftSize:     a.leftSize,
 		CenterPct:    a.centerPct,

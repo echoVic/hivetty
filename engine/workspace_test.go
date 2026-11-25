@@ -561,3 +561,82 @@ func TestWorkspaceEnvInjectionAndHookEvents(t *testing.T) {
 		t.Fatalf("ClearRead/ClearNotify 后状态异常: %+v", inf)
 	}
 }
+
+func TestMultiRepoWorktreeDiffStatMergeAndArchive(t *testing.T) {
+	// 启动目录是非 Git 普通目录，验证不依赖全局单 -repo 也能操作多个独立 Git 仓库
+	startDir := filepath.Join(t.TempDir(), "plain-home")
+	if err := os.MkdirAll(startDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(startDir, "hello.txt"), "non-git\n")
+
+	repoMain := newGitRepoForSessions(t)
+	repoMaster := filepath.Join(t.TempDir(), "repo-master")
+	if err := os.MkdirAll(repoMaster, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, repoMaster, "init", "-b", "master")
+	gitCmd(t, repoMaster, "config", "user.email", "t@example.com")
+	gitCmd(t, repoMaster, "config", "user.name", "t")
+	writeFile(t, filepath.Join(repoMaster, "README.md"), "# master\n")
+	gitCmd(t, repoMaster, "add", ".")
+	gitCmd(t, repoMaster, "commit", "-m", "init master")
+
+	sm := newWorkspaceTestManager(t, startDir)
+
+	w1, err := sm.Create(CreateWorkspaceRequest{
+		Name: "proj-main", Agent: "sh", Kind: WorkspaceKindWorktree, Dir: repoMain, Branch: "feat/m1",
+	})
+	if err != nil {
+		t.Fatalf("Create worktree in repoMain: %v", err)
+	}
+	w2, err := sm.Create(CreateWorkspaceRequest{
+		Name: "proj-master", Agent: "sh", Kind: WorkspaceKindWorktree, Dir: repoMaster, Branch: "feat/m2",
+	})
+	if err != nil {
+		t.Fatalf("Create worktree in repoMaster: %v", err)
+	}
+
+	resolvedMain, _ := filepath.EvalSymlinks(repoMain)
+	if (w1.RepoRoot != repoMain && w1.RepoRoot != resolvedMain) || w1.BaseBranch != "main" {
+		t.Fatalf("w1 仓库元数据异常: root=%q base=%q", w1.RepoRoot, w1.BaseBranch)
+	}
+	resolvedMaster, _ := filepath.EvalSymlinks(repoMaster)
+	if (w2.RepoRoot != repoMaster && w2.RepoRoot != resolvedMaster) || w2.BaseBranch != "master" {
+		t.Fatalf("w2 仓库元数据异常: root=%q base=%q", w2.RepoRoot, w2.BaseBranch)
+	}
+
+	// 各自工作区产生改动后，异步 Info() 应统计 DiffAdd/DiffFiles
+	writeFile(t, filepath.Join(w1.Dir, "a.txt"), "alpha\nbeta\n")
+	writeFile(t, filepath.Join(w2.Dir, "b.txt"), "gamma\n")
+	waitFor(t, 5*time.Second, "异步 DiffStat 刷新", func() bool {
+		i1, i2 := w1.Info(), w2.Info()
+		return i1.DiffFiles == 1 && i1.DiffAdd == 2 && i2.DiffFiles == 1 && i2.DiffAdd == 1
+	})
+
+	// w2 评审通过并合并回 master
+	if _, err := sm.SetReview(w2.ID, "approve", "lgtm"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sm.Merge(w2.ID); err != nil {
+		t.Fatalf("Merge w2 to master: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(repoMaster, "b.txt")); err != nil {
+		t.Fatalf("repoMaster master 分支应包含 b.txt: %v", err)
+	}
+	if got := w2.Info().ReviewState; got != ReviewMerged {
+		t.Fatalf("合并后 ReviewState 应为 merged，实际 %q", got)
+	}
+	if err := sm.Archive(w2.ID); err != nil {
+		t.Fatalf("Archive w2: %v", err)
+	}
+	if _, err := os.Stat(w2.Dir); err == nil {
+		t.Fatalf("Archive 后应清理 w2 worktree 目录: %s", w2.Dir)
+	}
+
+	// 清理 w1 改动并归档
+	_ = os.Remove(filepath.Join(w1.Dir, "a.txt"))
+	if err := sm.Archive(w1.ID); err != nil {
+		t.Fatalf("Archive w1: %v", err)
+	}
+}

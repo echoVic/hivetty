@@ -60,7 +60,12 @@ type Workspace struct {
 	ID            string                 `json:"id"`
 	Name          string                 `json:"name"`
 	Branch        string                 `json:"branch"`
+	BaseBranch    string                 `json:"base_branch,omitempty"`
+	RepoRoot      string                 `json:"repo_root,omitempty"`
 	Dirty         bool                   `json:"dirty,omitempty"`
+	DiffAdd       int                    `json:"diff_add,omitempty"`
+	DiffDel       int                    `json:"diff_del,omitempty"`
+	DiffFiles     int                    `json:"diff_files,omitempty"`
 	Dir           string                 `json:"dir"`
 	Cwd           string                 `json:"cwd,omitempty"`
 	DirEntries    []DirEntry             `json:"dir_entries,omitempty"`
@@ -85,12 +90,13 @@ type Workspace struct {
 
 // CreateWorkspaceRequest 是创建工作区的请求体。
 type CreateWorkspaceRequest struct {
-	Name   string `json:"name,omitempty"`
-	Agent  string `json:"agent"`
-	Branch string `json:"branch,omitempty"`
-	Prompt string `json:"prompt,omitempty"`
-	Kind   string `json:"kind,omitempty"`
-	Dir    string `json:"dir,omitempty"`
+	Name       string `json:"name,omitempty"`
+	Agent      string `json:"agent"`
+	Branch     string `json:"branch,omitempty"`
+	BaseBranch string `json:"base_branch,omitempty"`
+	Prompt     string `json:"prompt,omitempty"`
+	Kind       string `json:"kind,omitempty"`
+	Dir        string `json:"dir,omitempty"`
 }
 
 // SendBackComment 是评审时挂在 diff 某行上的批注。

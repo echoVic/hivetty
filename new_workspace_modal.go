@@ -2,30 +2,155 @@ package main
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/echoVic/hivetty/client"
+	"github.com/echoVic/hivetty/engine"
 )
 
-// openCreate 打开新建 Worktree / Agent 工作区弹窗（⇧⌘N），并按当前仓库与选中工作区预填默认项。
+// openCreate 打开新建 Worktree / Agent 工作区弹窗（⇧⌘N），并按当前选中工作区目录预填默认项。
 func (a *app) openCreate() {
 	a.createOpen = true
 	a.fErr = ""
-	if a.repoIsGit {
-		a.fKind = 0 // Worktree 隔离
-	} else {
-		a.fKind = 1 // 本地目录
-	}
 	if w := a.selWorkspace(); w != nil && liveWorkspaceDir(w) != "" {
 		a.fDir = liveWorkspaceDir(w)
 	} else {
 		a.fDir = a.repoDir
 	}
+	a.fDirChecked = ""
+	a.fDirProbing = ""
+	a.fDirIsGit = false
+	a.fDirRepoRoot = ""
+	a.fDirBaseBranch = ""
+	a.probeModalDir(a.fDir)
+	if a.fDirChecked == a.fDir && !a.fDirIsGit {
+		a.fKind = 1
+	} else if a.repoIsGit || a.fDirIsGit {
+		a.fKind = 0 // Worktree 隔离
+	} else {
+		a.fKind = 1 // 本地目录
+	}
 	if a.fAgent == "" {
 		a.fAgent = a.defaultModalAgent()
 	}
+}
+
+func (a *app) probeModalDir(rawDir string) {
+	dir := engine.ExpandHomePath(strings.TrimSpace(rawDir))
+	if dir == "" {
+		dir = a.repoDir
+	}
+	if dir != "" {
+		dir = filepath.Clean(dir)
+	}
+	if dir == "" {
+		a.fDirChecked = ""
+		a.fDirIsGit = false
+		a.fDirRepoRoot = ""
+		a.fDirBaseBranch = ""
+		return
+	}
+	if dir == a.fDirChecked || dir == a.fDirProbing {
+		return
+	}
+
+	if a.skipDial {
+		a.fDirChecked = dir
+		if st, err := os.Stat(dir); err == nil && st.IsDir() {
+			if root, ok := engine.DetectMainGitRoot(dir); ok {
+				a.fDirIsGit = true
+				a.fDirRepoRoot = root
+				a.fDirBaseBranch = engine.DetectDefaultBranch(root)
+				return
+			}
+			a.fDirIsGit = false
+			a.fDirRepoRoot = ""
+			a.fDirBaseBranch = ""
+			return
+		}
+		if dir == a.repoDir {
+			a.fDirIsGit = a.repoIsGit
+			a.fDirRepoRoot = a.repoDir
+			if a.repoIsGit {
+				a.fDirBaseBranch = "main"
+			} else {
+				a.fDirBaseBranch = ""
+			}
+			return
+		}
+		a.fDirIsGit = false
+		a.fDirRepoRoot = ""
+		a.fDirBaseBranch = ""
+		return
+	}
+
+	a.fDirProbing = dir
+	target := dir
+	go func() {
+		var isGit bool
+		var root, base string
+		if st, err := os.Stat(target); err == nil && st.IsDir() {
+			if r, ok := engine.DetectMainGitRoot(target); ok {
+				isGit = true
+				root = r
+				base = engine.DetectDefaultBranch(r)
+			}
+		}
+		a.update(func() {
+			if a.fDirProbing == target {
+				a.fDirProbing = ""
+			}
+			cur := engine.ExpandHomePath(strings.TrimSpace(a.fDir))
+			if cur == "" {
+				cur = a.repoDir
+			}
+			if cur != "" {
+				cur = filepath.Clean(cur)
+			}
+			if cur == target {
+				a.fDirChecked = target
+				a.fDirIsGit = isGit
+				a.fDirRepoRoot = root
+				a.fDirBaseBranch = base
+			}
+		})
+	}()
+}
+
+func (a *app) pickModalDirectory() {
+	if a.skipDial {
+		return
+	}
+	win := a.win
+	cur := engine.ExpandHomePath(strings.TrimSpace(a.fDir))
+	if cur == "" {
+		cur = a.repoDir
+	}
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent:            win,
+			Title:             "选择项目目录",
+			DefaultPath:       cur,
+			Directory:         true,
+			CreateDirectories: true,
+		})
+		if err != nil || len(paths) == 0 {
+			return
+		}
+		chosen := paths[0]
+		a.update(func() {
+			a.fDir = chosen
+			a.fErr = ""
+			a.fDirChecked = ""
+			a.fDirProbing = ""
+			a.probeModalDir(chosen)
+		})
+	}()
 }
 
 func (a *app) defaultModalAgent() string {
@@ -61,21 +186,62 @@ func parseAgentOption(opt string) string {
 
 // newWorkspaceModal 渲染新建 Worktree / Agent 工作区弹窗（ui.Modal + ui.Field）。
 func (a *app) newWorkspaceModal(c *ui.Context, t *ui.Theme) {
+	a.probeModalDir(a.fDir)
+
+	dirReady := a.fDirChecked != ""
+	dirIsGit := a.fDirIsGit
+	baseName := a.fDirBaseBranch
+	if baseName == "" {
+		baseName = "main"
+	}
+
 	ui.Column(c).Width(540).Background(ui.Hex(tkSurface)).Radius(10).Padding(24).Gap(14).Children(func() {
 		ui.Text(c, "新建 Worktree / Agent 工作区").FontSize(18).Bold()
-		ui.Text(c, "日常打开本地终端直接按 ⌘N；这里用于创建 Worktree 并行分支或指定 Agent 工作区").
+		ui.Text(c, "日常打开本地终端直接按 ⌘N；这里可为任意 Git 仓库创建 Worktree 隔离分支或指定 Agent 工作区").
 			FontSize(12).TextColor(t.TextMuted)
 
 		ui.Field(c, "模式", func() {
 			ui.Segmented(c.Key("ns-kind"), &a.fKind, "Worktree 隔离", "本地目录").FillEqually().Label("工作区模式")
 		}).Description(func() string {
-			if a.fKind == 0 && !a.repoIsGit {
-				return "当前目录不是 git 仓库，无法创建 worktree，建议选「本地目录」"
+			if a.fKind == 0 && dirReady && !dirIsGit {
+				return "所选目录不是 Git 仓库，请选择 Git 项目目录或切换为「本地目录」"
 			}
 			if a.fKind == 0 {
-				return "自动创建独立 git worktree 与分支，可随时 ⇧⌘G Diff 评审、回传批注、合并回 main"
+				return fmt.Sprintf("基于 %s 创建独立 git worktree 与分支，可随时 ⇧⌘G Diff 评审、回传批注、合并回 %s", baseName, baseName)
 			}
-			return "在指定项目目录直接开启一个工作区（可手动切换任意项目路径）"
+			return "在指定项目目录直接开启一个工作区（可随时选择任意本地路径）"
+		}())
+
+		ui.Field(c, "项目目录", func() {
+			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				dirInput := ui.TextInput(c.Key("ns-dir"), &a.fDir).Placeholder(a.repoDir).Grow(1)
+				if dirInput.Changed() {
+					a.fDirChecked = ""
+					a.fDirProbing = ""
+					a.probeModalDir(a.fDir)
+				}
+				ui.Button(c.Key("ns-browse"), "选择目录…").Height(30).Radius(6).FontSize(12).
+					OnClick(a.pickModalDirectory)
+			})
+		}).Description(func() string {
+			if a.fDirProbing != "" {
+				return "正在检测目录是否为 Git 仓库…"
+			}
+			if !dirReady {
+				return ""
+			}
+			if dirIsGit {
+				cleanDir := filepath.Clean(engine.ExpandHomePath(a.fDir))
+				resolvedDir := cleanDir
+				if r, err := filepath.EvalSymlinks(cleanDir); err == nil {
+					resolvedDir = r
+				}
+				if a.fDirRepoRoot != "" && a.fDirRepoRoot != cleanDir && a.fDirRepoRoot != resolvedDir {
+					return fmt.Sprintf("✓ Git 仓库（主仓库 %s · 默认分支 %s）", a.shortHomePath(a.fDirRepoRoot), baseName)
+				}
+				return fmt.Sprintf("✓ Git 仓库（默认分支 %s）", baseName)
+			}
+			return "当前路径不是 Git 仓库（仅支持「本地目录」模式）"
 		}())
 
 		opts := make([]string, 0, len(a.agents))
@@ -94,10 +260,6 @@ func (a *app) newWorkspaceModal(c *ui.Context, t *ui.Theme) {
 			ui.Field(c, "分支（可选）", func() {
 				ui.TextInput(c.Key("ns-branch"), &a.fBranch).Placeholder("留空自动 feat/<id>")
 			})
-		} else {
-			ui.Field(c, "工作目录（可选）", func() {
-				ui.TextInput(c.Key("ns-dir"), &a.fDir).Placeholder(a.repoDir)
-			})
 		}
 
 		ui.Field(c, "初始 Prompt（可选）", func() {
@@ -115,7 +277,7 @@ func (a *app) newWorkspaceModal(c *ui.Context, t *ui.Theme) {
 				a.createOpen = false
 			})
 			ui.PrimaryButton(c.Key("ns-submit"), "创建并进入终端").
-				Disabled(a.fKind == 0 && !a.repoIsGit).
+				Disabled(a.fKind == 0 && dirReady && !dirIsGit).
 				OnClick(a.submitNewWorkspace)
 		})
 	})
@@ -131,21 +293,22 @@ func (a *app) submitNewWorkspace() {
 	if a.fKind == 1 {
 		kind = "local"
 	}
-	if kind == "worktree" && !a.repoIsGit {
-		a.fErr = "当前目录不是 git 仓库，请切换为「本地目录」"
+	dir := strings.TrimSpace(a.fDir)
+	a.probeModalDir(dir)
+	if kind == "worktree" && a.fDirChecked != "" && !a.fDirIsGit {
+		a.fErr = "所选目录不是 Git 仓库，请更换 Git 目录或切换为「本地目录」"
 		return
 	}
 	a.fErr = ""
 
 	req := client.CreateWorkspaceRequest{
-		Name:   strings.TrimSpace(a.fName),
-		Agent:  agName,
-		Branch: strings.TrimSpace(a.fBranch),
-		Prompt: a.fPrompt,
-		Kind:   kind,
-	}
-	if kind == "local" {
-		req.Dir = strings.TrimSpace(a.fDir)
+		Name:       strings.TrimSpace(a.fName),
+		Agent:      agName,
+		Branch:     strings.TrimSpace(a.fBranch),
+		BaseBranch: a.fDirBaseBranch,
+		Prompt:     a.fPrompt,
+		Kind:       kind,
+		Dir:        dir,
 	}
 
 	go func() {

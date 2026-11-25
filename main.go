@@ -167,14 +167,19 @@ type app struct {
 	commentSeq   int
 
 	// 新建 Worktree / Agent 工作区弹窗（⇧⌘N）
-	createOpen bool
-	fKind      int
-	fName      string
-	fAgent     string
-	fBranch    string
-	fDir       string
-	fPrompt    string
-	fErr       string
+	createOpen     bool
+	fKind          int
+	fName          string
+	fAgent         string
+	fBranch        string
+	fDir           string
+	fPrompt        string
+	fErr           string
+	fDirChecked    string
+	fDirProbing    string
+	fDirIsGit      bool
+	fDirRepoRoot   string
+	fDirBaseBranch string
 
 	// 工作区重命名弹窗（⇧⌘R）
 	renameOpen bool
@@ -403,12 +408,16 @@ func (a *app) connect() {
 
 		// 终端优先：若 daemon 里还没有任何工作区，自动在当前目录开一个默认 shell 终端！
 		if len(ss) == 0 && herr == nil {
-			name := filepath.Base(h.Repo)
+			dir := a.repoDir
+			if dir == "" {
+				dir = h.Repo
+			}
+			name := filepath.Base(dir)
 			if name == "" || name == "." || name == string(filepath.Separator) {
 				name = "shell"
 			}
 			if created, cerr := a.cli.CreateWorkspace(client.CreateWorkspaceRequest{
-				Name: name, Agent: "shell", Kind: "local",
+				Name: name, Agent: "shell", Kind: "local", Dir: dir,
 			}); cerr == nil {
 				ss = []client.Workspace{created}
 			}
@@ -517,7 +526,9 @@ func workspacesEqual(a, b []client.Workspace) bool {
 		x, y := a[i], b[i]
 		if x.ID != y.ID || x.Name != y.Name || x.Alive != y.Alive || x.ExitCode != y.ExitCode ||
 			x.Epoch != y.Epoch || x.AgentState != y.AgentState || x.ReviewState != y.ReviewState ||
-			x.Cwd != y.Cwd || x.Branch != y.Branch || x.Dirty != y.Dirty || x.StatusText != y.StatusText ||
+			x.Cwd != y.Cwd || x.Branch != y.Branch || x.BaseBranch != y.BaseBranch || x.RepoRoot != y.RepoRoot ||
+			x.Dirty != y.Dirty || x.DiffAdd != y.DiffAdd || x.DiffDel != y.DiffDel || x.DiffFiles != y.DiffFiles ||
+			x.StatusText != y.StatusText ||
 			x.ActiveCmd != y.ActiveCmd || x.DetectedAgent != y.DetectedAgent ||
 			x.StateReason.Source != y.StateReason.Source || x.StateReason.Detail != y.StateReason.Detail ||
 			x.UnreadCount != y.UnreadCount || !notifyEqual(x.LastNotify, y.LastNotify) ||
@@ -1379,8 +1390,8 @@ func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, s *client.Workspace) {
 				}
 			})
 
-			// 第 4..N 行：每个活跃窗格的分支（含 dirty *）与完整路径，各自独占一行
-			for _, ent := range dirs {
+			// 第 4..N 行：每个活跃窗格的分支（含 dirty * + 首行 Orca Diff 徽章）与完整路径
+			for idx, ent := range dirs {
 				if ent.Branch != "" {
 					br := ent.Branch
 					if ent.Dirty {
@@ -1390,7 +1401,15 @@ func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, s *client.Workspace) {
 					if s.Kind == "worktree" && !sel {
 						bc = ui.Hex(tkAccent)
 					}
-					ui.Text(c, br).FontSize(11).Font("monospace").TextColor(bc).SingleLine()
+					if idx == 0 && (s.DiffAdd > 0 || s.DiffDel > 0 || s.DiffFiles > 0) {
+						ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, br).FontSize(11).Font("monospace").TextColor(bc).SingleLine()
+							ui.Spacer(c)
+							a.sidebarDiffBadge(c, s, sel)
+						})
+					} else {
+						ui.Text(c, br).FontSize(11).Font("monospace").TextColor(bc).SingleLine()
+					}
 				}
 				if ent.Cwd != "" {
 					ui.Text(c, a.shortHomePath(ent.Cwd)).FontSize(11).Font("monospace").
@@ -1407,6 +1426,43 @@ func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, s *client.Workspace) {
 
 	if card.RowClicked() {
 		a.selectWorkspace(s.ID)
+	}
+}
+
+func (a *app) sidebarDiffBadge(c *ui.Context, s *client.Workspace, sel bool) {
+	wid := s.ID
+	bg := ui.Hex(tkSurface)
+	addCol := ui.Hex(tkSuccess)
+	delCol := ui.Hex(tkDanger)
+	if sel {
+		bg = ui.Hex("#1E3A8A")
+		addCol = ui.Hex("#86EFAC")
+		delCol = ui.Hex("#FCA5A5")
+	}
+	label := fmt.Sprintf("%d 文件", s.DiffFiles)
+	if s.DiffAdd > 0 || s.DiffDel > 0 {
+		label = fmt.Sprintf("+%d −%d", s.DiffAdd, s.DiffDel)
+	}
+	tip := fmt.Sprintf("%d 个文件改动 (+%d −%d) · 点击打开 Diff 评审", s.DiffFiles, s.DiffAdd, s.DiffDel)
+	btn := ui.ButtonBase(c.Key("sb-diff-"+wid)).Height(16).Padding(0, 5, 0, 5).Gap(3).Radius(4).
+		Background(bg).AlignItems(ui.Center).Label(label).Tooltip(tip)
+	btn.Children(func() {
+		if s.DiffAdd > 0 || s.DiffDel > 0 {
+			if s.DiffAdd > 0 {
+				ui.Textf(c, "+%d", s.DiffAdd).FontSize(10).Font("monospace").TextColor(addCol)
+			}
+			if s.DiffDel > 0 {
+				ui.Textf(c, "−%d", s.DiffDel).FontSize(10).Font("monospace").TextColor(delCol)
+			}
+		} else {
+			ui.Text(c, label).FontSize(10).Font("monospace").TextColor(addCol)
+		}
+	})
+	if btn.Clicked() {
+		a.selectWorkspace(wid)
+		a.diffOpen = true
+		a.invalidateDiff(wid)
+		a.loadDiff(wid)
 	}
 }
 
@@ -1474,6 +1530,21 @@ func (c *daemonConn) Close() error {
 	return nil
 }
 
+func looksLikeDirArg(arg string) bool {
+	arg = strings.TrimSpace(arg)
+	if arg == "" {
+		return false
+	}
+	if arg == "." || arg == ".." || arg == "~" ||
+		strings.HasPrefix(arg, "/") || strings.HasPrefix(arg, "~/") ||
+		strings.HasPrefix(arg, "./") || strings.HasPrefix(arg, "../") {
+		return true
+	}
+	exp := engine.ExpandHomePath(arg)
+	st, err := os.Stat(exp)
+	return err == nil && st.IsDir()
+}
+
 func main() {
 	if len(os.Args) > 1 && (os.Args[1] == "hook" || os.Args[1] == "hooks") {
 		if err := engine.RunHookCLI(os.Args[1:]); err != nil {
@@ -1482,6 +1553,18 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "install-cli" {
+		msg, err := runInstallCLICommand()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "hivetty:", err)
+			os.Exit(1)
+		}
+		fmt.Println(msg)
+		return
+	}
+
+	bootstrapProcessEnv()
+	os.Args = filterMacOSLaunchArgs(os.Args)
 
 	var (
 		addrFlag    = flag.String("addr", "127.0.0.1:18080", "daemon 地址")
@@ -1492,26 +1575,33 @@ func main() {
 	flag.Parse()
 
 	addr := *addrFlag
+	repoArg := *repoFlag
 	if flag.NArg() > 0 && strings.TrimSpace(flag.Arg(0)) != "" {
-		addr = flag.Arg(0)
+		pos := strings.TrimSpace(flag.Arg(0))
+		if repoArg == "" && looksLikeDirArg(pos) {
+			repoArg = pos
+		} else {
+			addr = pos
+		}
 	}
 	addr = normalizeListenAddr(addr)
 
 	if *daemonMode {
-		if err := runDaemonMode(addr, *repoFlag); err != nil {
+		if err := runDaemonMode(addr, repoArg); err != nil {
 			log.Fatal(err)
 		}
 		return
 	}
 
-	repoDir := resolveRepoDir(*repoFlag)
+	layoutPath := defaultLayoutPath(addr)
+	repoDir := resolveRepoDir(repoArg, layoutPath)
 	homeDir, _ := os.UserHomeDir()
 	a := &app{
 		cli:           client.New(addr),
 		listenAddr:    addr,
 		repoDir:       repoDir,
 		homeDir:       homeDir,
-		layoutPath:    defaultLayoutPath(addr),
+		layoutPath:    layoutPath,
 		autostart:     !*noAutostart,
 		sidebarOpen:   true,
 		leftSize:      240,
@@ -1616,6 +1706,9 @@ func main() {
 				}},
 				{Label: "检查 Agent Hook 状态", Click: func(*mygo.MenuItem, *mygo.Window) {
 					a.update(a.checkAgentHooksAction)
+				}},
+				{Label: "安装 CLI 命令到 PATH (hivetty)", Click: func(*mygo.MenuItem, *mygo.Window) {
+					a.update(a.installCLICommandAction)
 				}},
 				mygo.Separator(),
 				{Label: "关闭窗口", Accelerator: "CmdOrCtrl+Shift+W", Click: func(_ *mygo.MenuItem, w *mygo.Window) {

@@ -215,3 +215,66 @@ func TestDiffPath(t *testing.T) {
 		t.Fatalf("非头部行应返回空")
 	}
 }
+
+func TestCollectDiffStatAndMasterDefaultBranch(t *testing.T) {
+	repo := filepath.Join(t.TempDir(), "master-repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, repo, "init", "-b", "master")
+	gitCmd(t, repo, "config", "user.email", "t@example.com")
+	gitCmd(t, repo, "config", "user.name", "t")
+	writeFile(t, filepath.Join(repo, "app.go"), "package main\nfunc main() {}\n")
+	gitCmd(t, repo, "add", ".")
+	gitCmd(t, repo, "commit", "-m", "init master")
+
+	if got := DetectDefaultBranch(repo); got != "master" {
+		t.Fatalf("DetectDefaultBranch = %q, want master", got)
+	}
+
+	orch, err := New(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks, err := orch.CreateWorktrees([]TaskSpec{
+		{ID: "wtm", Name: "master 测试", Branch: "feat/master-test", BaseBranch: "master", Command: []string{"true"}},
+	})
+	if err != nil {
+		t.Fatalf("CreateWorktrees: %v", err)
+	}
+	tk := tasks[0]
+
+	// 1) 已提交改动（相对 master）
+	writeFile(t, filepath.Join(tk.Dir, "app.go"), "package main\nfunc main() { println(1) }\n")
+	gitCmd(t, tk.Dir, "add", "app.go")
+	gitCmd(t, tk.Dir, "commit", "-m", "feat: update app")
+
+	// 2) 未提交改动（同一文件）+ 3) 未跟踪文件
+	writeFile(t, filepath.Join(tk.Dir, "app.go"), "package main\nfunc main() { println(1) }\n// extra\n")
+	writeFile(t, filepath.Join(tk.Dir, "new.txt"), "line1\nline2\n")
+
+	res, err := CollectDiffAgainst(tk.Dir, tk.Branch, "master")
+	if err != nil {
+		t.Fatalf("CollectDiffAgainst: %v", err)
+	}
+	if res.BaseBranch != "master" || res.Add == 0 || !strings.Contains(res.Text, "new.txt") {
+		t.Fatalf("CollectDiffAgainst 结果异常: %+v", res)
+	}
+
+	stat, err := CollectDiffStat(tk.Dir, "master")
+	if err != nil {
+		t.Fatalf("CollectDiffStat: %v", err)
+	}
+	// app.go 在已提交和工作区都出现，去重后 Files 应为 2（app.go + new.txt）
+	if stat.Files != 2 || stat.Add < 3 {
+		t.Fatalf("CollectDiffStat 结果异常: %+v", stat)
+	}
+
+	out, err := orch.MergeBranchTo(tk, "master")
+	if err != nil {
+		t.Fatalf("MergeBranchTo(master): %v (%s)", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(repo, "new.txt")); err != nil {
+		t.Fatalf("master 上应存在合并文件 new.txt: %v", err)
+	}
+}

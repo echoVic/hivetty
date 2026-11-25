@@ -182,3 +182,34 @@ func TestInstallAndUninstallCodexHooksRespectCustom(t *testing.T) {
 		t.Fatalf("卸载 Codex hook 后内容异常:\n%s", string(rawAfter))
 	}
 }
+
+func TestAppBundleCaseInsensitiveHookInstallAndUninstall(t *testing.T) {
+	dir := t.TempDir()
+	claudePath := filepath.Join(dir, "settings.json")
+	codexPath := filepath.Join(dir, "config.toml")
+	appBin := "/Applications/Hivetty.app/Contents/MacOS/Hivetty"
+
+	ch, err := InstallClaudeHooks(claudePath, appBin)
+	if err != nil || !ch {
+		t.Fatalf("App bundle 安装 Claude hook 失败: ch=%v err=%v", ch, err)
+	}
+	inst, _, err := ClaudeHooksStatus(claudePath)
+	if err != nil || !inst {
+		t.Fatalf("App bundle 应被识别为已安装 Claude hook: inst=%v err=%v", inst, err)
+	}
+	if uch, err := UninstallClaudeHooks(claudePath); err != nil || !uch {
+		t.Fatalf("App bundle 卸载 Claude hook 失败: ch=%v err=%v", uch, err)
+	}
+
+	chX, err := InstallCodexHooks(codexPath, appBin, false)
+	if err != nil || !chX {
+		t.Fatalf("App bundle 安装 Codex hook 失败: ch=%v err=%v", chX, err)
+	}
+	instX, customOther, err := CodexHooksStatus(codexPath)
+	if err != nil || !instX || customOther {
+		t.Fatalf("App bundle 应被识别为已安装 Codex hook: inst=%v other=%v err=%v", instX, customOther, err)
+	}
+	if uchX, err := UninstallCodexHooks(codexPath); err != nil || !uchX {
+		t.Fatalf("App bundle 卸载 Codex hook 失败: ch=%v err=%v", uchX, err)
+	}
+}
