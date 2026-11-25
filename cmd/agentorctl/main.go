@@ -21,9 +21,24 @@ import (
 	"net/http"
 	"os"
 	"strings"
+
+	"agentor/engine"
 )
 
-var addr = flag.String("addr", "127.0.0.1:18080", "agentord 地址")
+func defaultCTLAddr() string {
+	a := strings.TrimSpace(os.Getenv("AGENTOR_ADDR"))
+	a = strings.TrimPrefix(a, "http://")
+	a = strings.TrimPrefix(a, "https://")
+	a = strings.TrimSuffix(a, "/")
+	if a == "" {
+		return "127.0.0.1:18080"
+	}
+	return a
+}
+
+var addr = flag.String("addr", defaultDaemonAddrEnv(), "agentord 地址（默认 AGENTOR_ADDR 或 127.0.0.1:18080）")
+
+func defaultDaemonAddrEnv() string { return defaultCTLAddr() }
 
 func main() {
 	flag.Parse()
@@ -35,6 +50,14 @@ func main() {
 
 	base := "http://" + *addr
 	switch args[0] {
+	case "hook", "hooks":
+		if err := engine.RunHookCLI(args); err != nil {
+			fatal(err)
+		}
+	case "notify":
+		ctlSessionsNotify(base, args[1:])
+	case "set-status":
+		ctlTopSetStatus(base, args[1:])
 	case "list":
 		cmdList(base)
 	case "agents":
@@ -96,8 +119,14 @@ func usage() {
   agentorctl review <id> approve|reject [-n 备注]   提交评审
   agentorctl merge <id>          把任务分支合并回 main
 
+  agentorctl sessions ...          管理交互式终端工作区
+  agentorctl notify [-title T] <msg>   向当前/指定工作区发通知
+  agentorctl set-status [text]         更新工作区侧栏状态标签
+  agentorctl hooks <status|install|uninstall>  配置 Claude Code / Codex Hook
+  agentorctl hook <claude|codex|report>        Agent Hook 回调入口
+
 全局参数:
-  -addr 127.0.0.1:18080   agentord 地址
+  -addr 127.0.0.1:18080   agentord 地址（默认读取 AGENTOR_ADDR）
 `)
 }
 

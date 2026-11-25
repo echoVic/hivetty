@@ -1,0 +1,184 @@
+package engine
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestParseClaudeAndCodexHookPayloads(t *testing.T) {
+	ev := ParseClaudeHookPayload("UserPromptSubmit", []byte(`{"hook_event_name":"UserPromptSubmit"}`))
+	if ev.State != AgentStateWorking || ev.Detail != "思考中" || ev.Agent != "claude" || !ev.ClearRead || !ev.ClearNotify {
+		t.Fatalf("UserPromptSubmit 解析异常: %+v", ev)
+	}
+
+	ev = ParseClaudeHookPayload("", []byte(`{"hook_event_name":"PreToolUse","tool_name":"Bash"}`))
+	if ev.State != AgentStateWorking || ev.Detail != "Running Bash" || !ev.ClearRead {
+		t.Fatalf("PreToolUse 解析异常: %+v", ev)
+	}
+
+	ev = ParseClaudeHookPayload("", []byte(`{"hook_event_name":"PermissionRequest","tool_name":"Write"}`))
+	if ev.State != AgentStateBlocked || !ev.Notify || !strings.Contains(ev.Body, "Write") {
+		t.Fatalf("PermissionRequest 解析异常: %+v", ev)
+	}
+
+	ev = ParseClaudeHookPayload("", []byte(`{"hook_event_name":"Notification","notification_type":"permission_prompt","title":"Claude Code","message":"Approve Bash command?"}`))
+	if ev.State != AgentStateBlocked || !ev.Notify || ev.Title != "Claude Code" || ev.Body != "Approve Bash command?" {
+		t.Fatalf("Notification permission_prompt 解析异常: %+v", ev)
+	}
+
+	ev = ParseClaudeHookPayload("", []byte(`{"hook_event_name":"Stop","last_assistant_message":"已修复测试并验证通过。\n补充说明"}`))
+	if ev.State != AgentStateIdle || ev.Detail != "Task completed" || !ev.Notify || ev.Body != "已修复测试并验证通过。" {
+		t.Fatalf("Stop 解析异常: %+v", ev)
+	}
+
+	ev = ParseCodexHookPayload(`{"type":"agent-turn-complete","last-assistant-message":"Done building feature\nsecond line"}`, nil)
+	if ev.State != AgentStateIdle || ev.Agent != "codex" || !ev.Notify || ev.Body != "Done building feature" {
+		t.Fatalf("Codex agent-turn-complete 解析异常: %+v", ev)
+	}
+
+	ev = ParseCodexHookPayload(`{"type":"approval-requested","message":"Need approval to run rm"}`, nil)
+	if ev.State != AgentStateBlocked || ev.Agent != "codex" || !ev.Notify || ev.Body != "Need approval to run rm" {
+		t.Fatalf("Codex approval-requested 解析异常: %+v", ev)
+	}
+}
+
+func TestParseProcessSnapshotAndDetectActiveProcess(t *testing.T) {
+	raw := strings.Join([]string{
+		"  100     1 Ss   -zsh",
+		"  101   100 S    node /usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js --resume",
+		"  102   101 S+   /usr/local/bin/python3 -m pytest tests/test_app.py",
+		"  200     1 Ss   -zsh",
+		"  201   200 S+   go test -v ./...",
+		"  202   200 S    ps -eo pid=,ppid=,stat=,args=",
+	}, "\n")
+
+	snap := parseProcessSnapshot(raw)
+	ag, cmd := detectActiveProcess([]int{100}, snap)
+	if ag != "claude" || cmd != "python3 pytest" {
+		t.Fatalf("期望 detectedAgent=claude activeCmd='python3 pytest'，实际 ag=%q cmd=%q", ag, cmd)
+	}
+
+	ag2, cmd2 := detectActiveProcess([]int{200}, snap)
+	if ag2 != "" || cmd2 != "go test" {
+		t.Fatalf("期望普通命令 ag='' cmd='go test'，实际 ag=%q cmd=%q", ag2, cmd2)
+	}
+
+	// 纯空闲 shell（仅有 Ss+ zsh 与后台 ps/gitstatusd）不应误判 activeCmd
+	idleRaw := strings.Join([]string{
+		"  300     1 Ss+  -zsh",
+		"  301   300 S    /Users/test/.cache/gitstatusd-darwin-arm64",
+		"  302   300 R+   ps -eo pid=,ppid=,stat=,args=",
+	}, "\n")
+	snapIdle := parseProcessSnapshot(idleRaw)
+	ag3, cmd3 := detectActiveProcess([]int{300}, snapIdle)
+	if ag3 != "" || cmd3 != "" {
+		t.Fatalf("空闲 shell 不应误判进程状态，实际 ag=%q cmd=%q", ag3, cmd3)
+	}
+}
+
+func TestInstallAndUninstallClaudeHooksIdempotent(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.json")
+	initial := `{
+  "theme": "dark",
+  "permissions": {"allow": ["Read"]},
+  "hooks": {
+    "PreToolUse": [
+      {"matcher": "Bash", "hooks": [{"type": "command", "command": "/usr/local/bin/my-audit"}]}
+    ]
+  }
+}`
+	if err := os.WriteFile(path, []byte(initial), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	bin := "/tmp/My Tools/agentorctl"
+	changed, err := InstallClaudeHooks(path, bin)
+	if err != nil || !changed {
+		t.Fatalf("首次安装失败: changed=%v err=%v", changed, err)
+	}
+
+	// 第二次安装应幂等且不重复追加
+	changed2, err := InstallClaudeHooks(path, bin)
+	if err != nil || changed2 {
+		t.Fatalf("重复安装应为 no-op: changed=%v err=%v", changed2, err)
+	}
+
+	installed, events, err := ClaudeHooksStatus(path)
+	if err != nil || !installed || len(events) != len(claudeHookEvents) {
+		t.Fatalf("Hook 状态异常: installed=%v events=%v err=%v", installed, events, err)
+	}
+
+	// 原有用户配置与自定义 hook 必须无损保留
+	raw, _ := os.ReadFile(path)
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc["theme"] != "dark" || !strings.Contains(string(raw), "/usr/local/bin/my-audit") {
+		t.Fatalf("用户原有配置或自定义 hook 丢失: %s", string(raw))
+	}
+
+	// 卸载只删 agentor hook，保留用户设置与自定义 PreToolUse
+	unch, err := UninstallClaudeHooks(path)
+	if err != nil || !unch {
+		t.Fatalf("卸载失败: changed=%v err=%v", unch, err)
+	}
+	installedAfter, _, err := ClaudeHooksStatus(path)
+	if err != nil || installedAfter {
+		t.Fatalf("卸载后仍检测到 agentor hook: installed=%v err=%v", installedAfter, err)
+	}
+	rawAfter, _ := os.ReadFile(path)
+	if !strings.Contains(string(rawAfter), "/usr/local/bin/my-audit") || !strings.Contains(string(rawAfter), `"dark"`) {
+		t.Fatalf("卸载破坏了用户原有配置: %s", string(rawAfter))
+	}
+}
+
+func TestInstallAndUninstallCodexHooksRespectCustom(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	custom := "model = \"gpt-5\"\nnotify = [\"/usr/local/bin/custom-notify\"]\n\n[projects.\"/tmp/a\"]\ntrust_level = \"trusted\"\n"
+	if err := os.WriteFile(path, []byte(custom), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 不传 force 时拒绝覆盖用户自定义 notify
+	if _, err := InstallCodexHooks(path, "/tmp/agentorctl", false); err == nil {
+		t.Fatal("已有用户自定义 notify 时不应无 force 覆盖")
+	}
+
+	// 空白配置或干净文件应自动插入到第一个 [table] 之前，并支持幂等与安全卸载
+	cleanPath := filepath.Join(dir, "clean.toml")
+	if err := os.WriteFile(cleanPath, []byte("model = \"gpt-5\"\n\n[tui]\nnotifications = true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ch, err := InstallCodexHooks(cleanPath, "/tmp/agentorctl", false)
+	if err != nil || !ch {
+		t.Fatalf("安装 Codex hook 失败: ch=%v err=%v", ch, err)
+	}
+	ch2, err := InstallCodexHooks(cleanPath, "/tmp/agentorctl", false)
+	if err != nil || ch2 {
+		t.Fatalf("重复安装 Codex hook 应幂等: ch=%v err=%v", ch2, err)
+	}
+	inst, customOther, err := CodexHooksStatus(cleanPath)
+	if err != nil || !inst || customOther {
+		t.Fatalf("Codex status 异常: inst=%v customOther=%v err=%v", inst, customOther, err)
+	}
+	raw, _ := os.ReadFile(cleanPath)
+	idxNotify := strings.Index(string(raw), "notify =")
+	idxTui := strings.Index(string(raw), "[tui]")
+	if idxNotify < 0 || idxTui < 0 || idxNotify > idxTui {
+		t.Fatalf("Codex notify 必须位于第一个 [table] 之前:\n%s", string(raw))
+	}
+
+	if uch, err := UninstallCodexHooks(cleanPath); err != nil || !uch {
+		t.Fatalf("卸载 Codex hook 失败: ch=%v err=%v", uch, err)
+	}
+	rawAfter, _ := os.ReadFile(cleanPath)
+	if strings.Contains(string(rawAfter), "notify =") || !strings.Contains(string(rawAfter), "[tui]") {
+		t.Fatalf("卸载 Codex hook 后内容异常:\n%s", string(rawAfter))
+	}
+}

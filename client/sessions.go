@@ -71,10 +71,12 @@ type Session struct {
 	Agent       string               `json:"agent"`
 	Alive       bool                 `json:"alive"`
 	ExitCode    int                  `json:"exit_code"`
-	Kind        string               `json:"kind"`
-	Epoch       int                  `json:"epoch"`
-	AgentState  string               `json:"agent_state"`
-	StateReason StateReason          `json:"state_reason"`
+	Kind          string               `json:"kind"`
+	Epoch         int                  `json:"epoch"`
+	AgentState    string               `json:"agent_state"`
+	ActiveCmd     string               `json:"active_cmd,omitempty"`
+	DetectedAgent string               `json:"detected_agent,omitempty"`
+	StateReason   StateReason          `json:"state_reason"`
 	ReviewState string               `json:"review_state"`
 	ReviewNote  string               `json:"review_note"`
 	Terminals   []SessionTerminal    `json:"terminals"`

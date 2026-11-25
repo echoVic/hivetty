@@ -58,26 +58,25 @@ func cmdSessions(base string, args []string) {
 		}
 		ctlSessionsArchive(base, args[1])
 	case "rename":
-		if len(args) < 3 {
-			fatal(fmt.Errorf("rename 需要 <sid> <name>"))
+		sid, rest, ok := resolveSessionArg(args[1:], true)
+		if !ok || len(rest) == 0 {
+			fatal(fmt.Errorf("rename 需要 [<sid>] <name>（在 agentor 终端内可省略 <sid>）"))
 		}
-		ctlSessionsPatch(base, args[1], map[string]string{"name": strings.Join(args[2:], " ")})
+		ctlSessionsPatch(base, sid, map[string]string{"name": strings.Join(rest, " ")})
 	case "status":
-		if len(args) < 2 {
-			fatal(fmt.Errorf("status 需要 <sid> [text]"))
+		sid, rest, ok := resolveSessionArg(args[1:], false)
+		if !ok {
+			fatal(fmt.Errorf("status 需要 [<sid>] [text]（在 agentor 终端内可省略 <sid>）"))
 		}
-		txt := ""
-		if len(args) >= 3 {
-			txt = strings.Join(args[2:], " ")
-		}
-		ctlSessionsPatch(base, args[1], map[string]string{"status_text": txt})
+		ctlSessionsPatch(base, sid, map[string]string{"status_text": strings.Join(rest, " ")})
 	case "notify":
 		ctlSessionsNotify(base, args[1:])
 	case "read":
-		if len(args) < 2 {
-			fatal(fmt.Errorf("read 需要 <sid>"))
+		sid, _, ok := resolveSessionArg(args[1:], false)
+		if !ok {
+			fatal(fmt.Errorf("read 需要 [<sid>]（在 agentor 终端内可省略 <sid>）"))
 		}
-		ctlSessionsRead(base, args[1])
+		ctlSessionsRead(base, sid)
 	default:
 		fmt.Fprintf(os.Stderr, "未知 sessions 子命令 %q\n", args[0])
 		os.Exit(2)
@@ -188,16 +187,58 @@ func ctlSessionsPatch(base, sid string, payload map[string]string) {
 	fmt.Printf("✔ %s（name=%q, status=%q）\n", s.ID, s.Name, s.StatusText)
 }
 
+func resolveSessionArg(args []string, needText bool) (sid string, rest []string, ok bool) {
+	if len(args) > 0 && strings.HasPrefix(args[0], "s-") {
+		return args[0], args[1:], true
+	}
+	if envSID := strings.TrimSpace(os.Getenv("AGENTOR_SESSION_ID")); envSID != "" {
+		if needText && len(args) == 0 {
+			return "", nil, false
+		}
+		return envSID, args, true
+	}
+	if len(args) > 0 && !needText {
+		return args[0], args[1:], true
+	}
+	return "", nil, false
+}
+
+func ctlTopSetStatus(base string, args []string) {
+	fs := flag.NewFlagSet("set-status", flag.ExitOnError)
+	sidFlag := fs.String("sid", "", "工作区 ID（默认 AGENTOR_SESSION_ID）")
+	_ = fs.Parse(args)
+	rest := fs.Args()
+	sid := strings.TrimSpace(*sidFlag)
+	if sid == "" {
+		sid = strings.TrimSpace(os.Getenv("AGENTOR_SESSION_ID"))
+	}
+	if sid == "" {
+		fatal(fmt.Errorf("set-status 需要 -sid <sid> 或处于 agentor 终端内"))
+	}
+	ctlSessionsPatch(base, sid, map[string]string{"status_text": strings.Join(rest, " ")})
+}
+
 func ctlSessionsNotify(base string, args []string) {
 	fs := flag.NewFlagSet("sessions notify", flag.ExitOnError)
 	title := fs.String("title", "", "通知标题")
+	sidFlag := fs.String("sid", "", "工作区 ID（默认 AGENTOR_SESSION_ID）")
 	_ = fs.Parse(args)
 	rest := fs.Args()
-	if len(rest) < 2 {
-		fatal(fmt.Errorf("notify 需要 <sid> <message>"))
+	sid := strings.TrimSpace(*sidFlag)
+	var msgArgs []string
+	if sid != "" {
+		msgArgs = rest
+	} else {
+		var ok bool
+		sid, msgArgs, ok = resolveSessionArg(rest, true)
+		if !ok && len(rest) >= 2 {
+			sid, msgArgs, ok = rest[0], rest[1:], true
+		}
+		if !ok {
+			fatal(fmt.Errorf("notify 需要 [<sid>] <message>（或在 agentor 终端内直接传 <message>）"))
+		}
 	}
-	sid := rest[0]
-	msg := strings.Join(rest[1:], " ")
+	msg := strings.Join(msgArgs, " ")
 	body, _ := json.Marshal(map[string]string{"title": *title, "body": msg})
 	resp, err := http.Post(base+"/api/v1/sessions/"+sid+"/notify", "application/json", bytes.NewReader(body))
 	if err != nil {

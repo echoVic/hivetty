@@ -86,6 +86,7 @@ func main() {
 	addr := fmt.Sprintf("127.0.0.1:%d", *port)
 	log.Printf("agentord: 监听 %s", addr)
 	sm := engine.NewSessionManager(orch, agents)
+	sm.SetDaemonAddr(addr)
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           newMux(orch, runner, agents, sm),

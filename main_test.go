@@ -794,3 +794,31 @@ func TestCommandPaletteAndNotifyPopover(t *testing.T) {
 		t.Fatalf("点击通知条目应跳转工作区 s-2 并关闭弹窗，open=%v selID=%q", a.notifyOpen, a.selID)
 	}
 }
+
+func TestAgentHookAndProcessMetadataDisplay(t *testing.T) {
+	a := newTestWorkbench()
+	a.sessions[0].AgentState = "working"
+	a.sessions[0].DetectedAgent = "claude"
+	a.sessions[0].StateReason = client.StateReason{Source: "hook", Detail: "Running Bash"}
+	a.sessions[0].LastNotify = &client.SessionNotification{
+		Title: "Claude",
+		Body:  "Task completed",
+		At:    time.Now(),
+	}
+	a.sessions[1].Agent = "shell"
+	a.sessions[1].AgentState = "working"
+	a.sessions[1].ActiveCmd = "go test"
+	a.sessions[1].StateReason = client.StateReason{Source: "process", Detail: "运行中: go test"}
+
+	attachFakeTerm(t, a, "s-1", "agent", "working\n")
+	attachFakeTerm(t, a, "s-2", "agent", "testing\n")
+
+	tt := ui.NewTester(a.view, 1200, 760)
+	// s-1 即便处于选中态也应展示 DetectedAgent 徽标 [claude]、hook 详情与 Task completed 摘要；
+	// s-2 应展示非 agent 前台命令 go test。
+	for _, want := range []string{"[claude]", "· Running Bash", "Claude: Task completed", "· go test"} {
+		if !tt.HasText(want) {
+			t.Errorf("侧栏缺少阶段 B 精准感知文本 %q，实际: %q", want, tt.Texts())
+		}
+	}
+}

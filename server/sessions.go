@@ -32,28 +32,30 @@ type TerminalJSON struct {
 
 // SessionJSON 是会话对外视图（id/name/branch/dir/agent/alive/exit_code 与 M0 兼容）。
 type SessionJSON struct {
-	ID          string                      `json:"id"`
-	Name        string                      `json:"name"`
-	Branch      string                      `json:"branch"`
-	Dirty       bool                        `json:"dirty,omitempty"`
-	Dir         string                      `json:"dir"`
-	Cwd         string                      `json:"cwd,omitempty"`
-	DirEntries  []engine.DirEntry           `json:"dir_entries,omitempty"`
-	Ports       []int                       `json:"ports,omitempty"`
-	StatusText  string                      `json:"status_text,omitempty"`
-	UnreadCount int                         `json:"unread_count,omitempty"`
-	LastNotify  *engine.SessionNotification `json:"last_notify,omitempty"`
-	Agent       string                      `json:"agent"`
-	Alive       bool                        `json:"alive"`
-	ExitCode    int                         `json:"exit_code"`
-	Kind        string                      `json:"kind"`
-	Epoch       int                         `json:"epoch"`
-	AgentState  string                      `json:"agent_state"`
-	StateReason engine.StateReason          `json:"state_reason"`
-	ReviewState string                      `json:"review_state"`
-	ReviewNote  string                      `json:"review_note"`
-	Terminals   []TerminalJSON              `json:"terminals"`
-	CreatedAt   time.Time                   `json:"created_at"`
+	ID            string                      `json:"id"`
+	Name          string                      `json:"name"`
+	Branch        string                      `json:"branch"`
+	Dirty         bool                        `json:"dirty,omitempty"`
+	Dir           string                      `json:"dir"`
+	Cwd           string                      `json:"cwd,omitempty"`
+	DirEntries    []engine.DirEntry           `json:"dir_entries,omitempty"`
+	Ports         []int                       `json:"ports,omitempty"`
+	StatusText    string                      `json:"status_text,omitempty"`
+	UnreadCount   int                         `json:"unread_count,omitempty"`
+	LastNotify    *engine.SessionNotification `json:"last_notify,omitempty"`
+	Agent         string                      `json:"agent"`
+	Alive         bool                        `json:"alive"`
+	ExitCode      int                         `json:"exit_code"`
+	Kind          string                      `json:"kind"`
+	Epoch         int                         `json:"epoch"`
+	AgentState    string                      `json:"agent_state"`
+	ActiveCmd     string                      `json:"active_cmd,omitempty"`
+	DetectedAgent string                      `json:"detected_agent,omitempty"`
+	StateReason   engine.StateReason          `json:"state_reason"`
+	ReviewState   string                      `json:"review_state"`
+	ReviewNote    string                      `json:"review_note"`
+	Terminals     []TerminalJSON              `json:"terminals"`
+	CreatedAt     time.Time                   `json:"created_at"`
 }
 
 func toTerminalJSON(t engine.TerminalInfo) TerminalJSON {
@@ -73,7 +75,7 @@ func ToSessionJSON(s *engine.Session) SessionJSON {
 		Ports: info.Ports, StatusText: info.StatusText,
 		UnreadCount: info.UnreadCount, LastNotify: info.LastNotify,
 		Agent: info.Agent, Alive: info.Alive, ExitCode: info.ExitCode, Kind: info.Kind, Epoch: info.Epoch,
-		AgentState: info.AgentState, StateReason: info.StateReason,
+		AgentState: info.AgentState, ActiveCmd: info.ActiveCmd, DetectedAgent: info.DetectedAgent, StateReason: info.StateReason,
 		ReviewState: info.ReviewState, ReviewNote: info.ReviewNote, CreatedAt: info.CreatedAt,
 		Terminals: make([]TerminalJSON, 0, len(info.Terminals)),
 	}
@@ -401,23 +403,18 @@ func AddSessionRoutes(mux *http.ServeMux, sm *engine.SessionManager) {
 		writeJSON(w, map[string]string{"merged": s.Branch, "output": out})
 	})
 
-	// hook：agent 只能上报状态（working/blocked/idle），不能触发交接/合并/评审。
+	// hook：agent/脚本上报状态（working/blocked/idle）、通知与摘要控制，不触发合并/评审。
 	mux.HandleFunc("POST /api/v1/hook", func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			SessionID string `json:"session_id"`
-			Epoch     int    `json:"epoch"`
-			State     string `json:"state"`
-			Detail    string `json:"detail"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		var ev engine.HookEvent
+		if err := json.NewDecoder(r.Body).Decode(&ev); err != nil {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("body 必须为 JSON: %w", err))
 			return
 		}
-		if _, err := sm.Get(body.SessionID); err != nil {
+		if _, err := sm.Get(ev.SessionID); err != nil {
 			writeErr(w, http.StatusNotFound, err)
 			return
 		}
-		accepted, err := sm.Hook(body.SessionID, body.Epoch, body.State, body.Detail)
+		accepted, err := sm.ApplyHookEvent(ev)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return

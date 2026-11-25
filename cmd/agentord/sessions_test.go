@@ -454,4 +454,50 @@ func TestSessionPatchNotifyAndReadRoutes(t *testing.T) {
 	if !gotSub {
 		t.Fatalf("期望新终端 cwd 落在 %q，实际超时未观测到", subDir)
 	}
+
+	// POST /api/v1/hook 完整 HookEvent（agent + notify + clear_read + clear_notify）
+	hkBody := mustJSON(map[string]any{
+		"session_id": s.ID,
+		"state":      "working",
+		"detail":     "Running Bash",
+		"agent":      "claude",
+		"notify":     true,
+		"title":      "Claude",
+		"body":       "确认执行 Bash",
+	})
+	hkResp, err := http.Post(ts.URL+"/api/v1/hook", "application/json", bytes.NewReader(hkBody))
+	if err != nil || hkResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /hook 失败: err=%v resp=%v", err, hkResp)
+	}
+	hkResp.Body.Close()
+
+	gResp, err := http.Get(ts.URL + "/api/v1/sessions/" + s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = json.NewDecoder(gResp.Body).Decode(&sj)
+	gResp.Body.Close()
+	if sj.AgentState != "working" || sj.DetectedAgent != "claude" || sj.StateReason.Detail != "Running Bash" || sj.UnreadCount != 1 || sj.LastNotify == nil {
+		t.Fatalf("hook 上报后会话视图异常: %+v", sj)
+	}
+
+	clrHook := mustJSON(map[string]any{
+		"session_id":   s.ID,
+		"state":        "idle",
+		"detail":       "Task completed",
+		"clear_read":   true,
+		"clear_notify": true,
+	})
+	clrResp2, err := http.Post(ts.URL+"/api/v1/hook", "application/json", bytes.NewReader(clrHook))
+	if err != nil || clrResp2.StatusCode != http.StatusOK {
+		t.Fatalf("清除 hook 失败: err=%v resp=%v", err, clrResp2)
+	}
+	clrResp2.Body.Close()
+	gResp2, _ := http.Get(ts.URL + "/api/v1/sessions/" + s.ID)
+	sj = server.SessionJSON{}
+	_ = json.NewDecoder(gResp2.Body).Decode(&sj)
+	gResp2.Body.Close()
+	if sj.AgentState != "idle" || sj.UnreadCount != 0 || sj.LastNotify != nil {
+		t.Fatalf("clear_read/clear_notify 后异常: %+v", sj)
+	}
 }

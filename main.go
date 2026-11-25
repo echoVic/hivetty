@@ -30,6 +30,7 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 
 	"agentor/client"
+	"agentor/engine"
 )
 
 // ── Design Tokens（cmux 深色风格）──
@@ -475,6 +476,18 @@ func (a *app) startPolling(ctx context.Context) {
 						changed = true
 					}
 					a.syncSessionNotifications(ss)
+					if !a.skipDial && a.cli != nil && a.win.IsFocused() {
+						if s := a.selSession(); s != nil && s.UnreadCount > 0 {
+							sid := s.ID
+							s.UnreadCount = 0
+							changed = true
+							go func() {
+								if updated, mErr := a.cli.MarkSessionRead(sid); mErr == nil {
+									a.update(func() { a.upsertSession(updated) })
+								}
+							}()
+						}
+					}
 					a.recordStates(ss, true)
 					a.saveLayoutIfChanged()
 					if changed {
@@ -505,6 +518,8 @@ func sessionsEqual(a, b []client.Session) bool {
 		if x.ID != y.ID || x.Name != y.Name || x.Alive != y.Alive || x.ExitCode != y.ExitCode ||
 			x.Epoch != y.Epoch || x.AgentState != y.AgentState || x.ReviewState != y.ReviewState ||
 			x.Cwd != y.Cwd || x.Branch != y.Branch || x.Dirty != y.Dirty || x.StatusText != y.StatusText ||
+			x.ActiveCmd != y.ActiveCmd || x.DetectedAgent != y.DetectedAgent ||
+			x.StateReason.Source != y.StateReason.Source || x.StateReason.Detail != y.StateReason.Detail ||
 			x.UnreadCount != y.UnreadCount || !notifyEqual(x.LastNotify, y.LastNotify) ||
 			!slices.Equal(x.DirEntries, y.DirEntries) || !slices.Equal(x.Ports, y.Ports) || !slices.Equal(x.Terminals, y.Terminals) {
 			return false
@@ -1328,28 +1343,39 @@ func (a *app) sessionRow(row ui.ListRow, t *ui.Theme, s *client.Session) {
 				}
 			})
 
-			// 第 2 行（按需）：最新通知摘要（如 Claude 等待确认 / Task completed）
-			if notifySummary != "" && (s.UnreadCount > 0 || s.AgentState == "blocked" || !sel) {
+			// 第 2 行（按需）：最新通知摘要（如 Claude 等待确认 / Task completed，选中态同样保留展示）
+			if notifySummary != "" {
 				ui.Text(c, notifySummary).FontSize(11).TextColor(notifyCol).SingleLine()
 			}
 
-			// 第 3 行：语义状态（⏳ Waiting / ● Idle / ✳ Working）+ 自定义状态 / Agent 徽标
+			// 第 3 行：语义状态（⏳ Waiting / ● Idle / ✳ Working）+ Agent 徽标 + 自定义/Hook/前台进程摘要
 			sym, stLabel, stCol := cmuxStateMeta(s.AgentState, sel)
+			badgeAgent := s.Agent
+			if badgeAgent == "" || badgeAgent == "shell" {
+				badgeAgent = s.DetectedAgent
+			}
+			extra := strings.TrimSpace(s.StatusText)
+			if extra == "" && s.StateReason.Source == "hook" {
+				extra = strings.TrimSpace(s.StateReason.Detail)
+			}
+			if extra == "" && s.ActiveCmd != "" && !strings.EqualFold(s.ActiveCmd, badgeAgent) {
+				extra = s.ActiveCmd
+			}
 			ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, sym+" "+stLabel).FontSize(11).TextColor(stCol)
-				if s.Agent != "" && s.Agent != "shell" {
-					agCol := agentBadgeColor(s.Agent)
+				if badgeAgent != "" && badgeAgent != "shell" {
+					agCol := agentBadgeColor(badgeAgent)
 					if sel {
 						agCol = ui.Hex(tkSelSub)
 					}
-					ui.Text(c, "["+s.Agent+"]").FontSize(10).Font("monospace").TextColor(agCol)
+					ui.Text(c, "["+badgeAgent+"]").FontSize(10).Font("monospace").TextColor(agCol)
 				}
-				if s.StatusText != "" {
+				if extra != "" {
 					stTxtCol := ui.Hex(tkAccent)
 					if sel {
 						stTxtCol = ui.Hex("#FFFFFF")
 					}
-					ui.Text(c, "· "+s.StatusText).FontSize(11).TextColor(stTxtCol).SingleLine()
+					ui.Text(c, "· "+shortenTabTitle(extra, 28)).FontSize(11).TextColor(stTxtCol).SingleLine()
 				}
 			})
 
@@ -1449,6 +1475,14 @@ func (c *daemonConn) Close() error {
 }
 
 func main() {
+	if len(os.Args) > 1 && (os.Args[1] == "hook" || os.Args[1] == "hooks") {
+		if err := engine.RunHookCLI(os.Args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	var (
 		addrFlag    = flag.String("addr", "127.0.0.1:18080", "daemon 地址")
 		repoFlag    = flag.String("repo", "", "工作目录或 git 仓库路径（默认当前目录）")
@@ -1575,6 +1609,13 @@ func main() {
 				}},
 				{Label: "刷新", Accelerator: "CmdOrCtrl+R", Click: func(*mygo.MenuItem, *mygo.Window) {
 					a.update(a.refreshAll)
+				}},
+				mygo.Separator(),
+				{Label: "安装 / 更新 Claude Code Hook", Click: func(*mygo.MenuItem, *mygo.Window) {
+					a.update(a.installClaudeHooksAction)
+				}},
+				{Label: "检查 Agent Hook 状态", Click: func(*mygo.MenuItem, *mygo.Window) {
+					a.update(a.checkAgentHooksAction)
 				}},
 				mygo.Separator(),
 				{Label: "关闭窗口", Accelerator: "CmdOrCtrl+Shift+W", Click: func(_ *mygo.MenuItem, w *mygo.Window) {

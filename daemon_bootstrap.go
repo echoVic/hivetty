@@ -64,7 +64,7 @@ func isLoopbackAddr(addr string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-func buildDaemonComponents(repoDir string) (*engine.Orchestrator, *engine.SessionManager, error) {
+func buildDaemonComponents(repoDir, listenAddr string) (*engine.Orchestrator, *engine.SessionManager, error) {
 	orch, err := engine.New(repoDir)
 	if err != nil {
 		return nil, nil, err
@@ -75,6 +75,7 @@ func buildDaemonComponents(repoDir string) (*engine.Orchestrator, *engine.Sessio
 	}
 	agents := engine.DefaultAgents(base)
 	sm := engine.NewSessionManager(orch, agents)
+	sm.SetDaemonAddr(listenAddr)
 	return orch, sm, nil
 }
 
@@ -82,7 +83,7 @@ func buildDaemonComponents(repoDir string) (*engine.Orchestrator, *engine.Sessio
 func runDaemonMode(addr, repoFlag string) error {
 	listenAddr := normalizeListenAddr(addr)
 	repoDir := resolveRepoDir(repoFlag)
-	orch, sm, err := buildDaemonComponents(repoDir)
+	orch, sm, err := buildDaemonComponents(repoDir, listenAddr)
 	if err != nil {
 		return err
 	}
@@ -174,7 +175,7 @@ func spawnDetachedDaemon(addr, repoDir string) error {
 }
 
 func startEmbeddedDaemon(addr, repoDir string) (func(), error) {
-	orch, sm, err := buildDaemonComponents(repoDir)
+	orch, sm, err := buildDaemonComponents(repoDir, addr)
 	if err != nil {
 		return nil, err
 	}

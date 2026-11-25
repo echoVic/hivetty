@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"agentor/client"
+	"agentor/engine"
 )
 
 type paletteItem struct {
@@ -134,6 +135,16 @@ func (a *app) paletteItems(query string) []paletteItem {
 				a.sidebarOpen = !a.sidebarOpen
 				a.saveLayoutIfChanged()
 			},
+		},
+		{
+			id: "cmd-hook-install", kind: "command",
+			title: "安装 / 更新 Claude Code Hook", subtitle: "无损写入 ~/.claude/settings.json 启用精准状态感知", shortcut: "",
+			run: a.installClaudeHooksAction,
+		},
+		{
+			id: "cmd-hook-status", kind: "command",
+			title: "检查 Agent Hook 状态", subtitle: "查看 Claude Code 与 Codex Hook 安装状态", shortcut: "",
+			run: a.checkAgentHooksAction,
 		},
 	}
 
@@ -436,5 +447,50 @@ func (a *app) sendDesktopNotification(sid, title, body string) {
 			Title: title,
 			Body:  body,
 		}).Show()
+	}()
+}
+
+func (a *app) installClaudeHooksAction() {
+	go func() {
+		changed, err := engine.InstallClaudeHooks("", "")
+		a.update(func() {
+			if err != nil {
+				a.notifyErr("安装 Claude Code Hook 失败", err)
+				return
+			}
+			if changed {
+				a.notify("已安装 / 更新 Claude Code Hook (~/.claude/settings.json)")
+			} else {
+				a.notify("Claude Code Hook 已是最新")
+			}
+		})
+	}()
+}
+
+func (a *app) checkAgentHooksAction() {
+	go func() {
+		cInst, cEvents, cErr := engine.ClaudeHooksStatus("")
+		xInst, xOther, xErr := engine.CodexHooksStatus("")
+		parts := []string{"运行时 Shim: 已内置开箱启用 (claude/codex)"}
+		switch {
+		case cErr != nil:
+			parts = append(parts, "全局 Claude: 读取失败")
+		case cInst:
+			parts = append(parts, fmt.Sprintf("全局 Claude: 已安装(%d 事件)", len(cEvents)))
+		default:
+			parts = append(parts, "全局 Claude: 未写配置")
+		}
+		switch {
+		case xErr != nil:
+			parts = append(parts, "全局 Codex: 读取失败")
+		case xInst:
+			parts = append(parts, "全局 Codex: 已安装")
+		case xOther:
+			parts = append(parts, "全局 Codex: 已有自定义 notify")
+		default:
+			parts = append(parts, "全局 Codex: 未写配置")
+		}
+		summary := strings.Join(parts, " · ")
+		a.update(func() { a.notify(summary) })
 	}()
 }

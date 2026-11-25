@@ -129,7 +129,28 @@ func mergeEnv(base, extra []string) []string {
 			}
 		}
 	}
+	if binDir, ok := getEnvKey(out, "AGENTOR_BIN_DIR"); ok && strings.TrimSpace(binDir) != "" {
+		curPath, _ := getEnvKey(out, "PATH")
+		set("PATH=" + prependPathList(curPath, binDir))
+	}
 	return out
+}
+
+func prependPathList(pathEnv, dir string) string {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return pathEnv
+	}
+	parts := strings.Split(pathEnv, string(os.PathListSeparator))
+	out := make([]string, 0, len(parts)+1)
+	out = append(out, dir)
+	for _, p := range parts {
+		if p == "" || p == dir {
+			continue
+		}
+		out = append(out, p)
+	}
+	return strings.Join(out, string(os.PathListSeparator))
 }
 
 func setEnvKey(env []string, kv string) []string {
@@ -206,6 +227,10 @@ _agentor_command_start() {
 
 _agentor_install_marks() {
   emulate -L zsh
+  if [[ -n ${AGENTOR_BIN_DIR:-} && -d $AGENTOR_BIN_DIR ]]; then
+    path=("$AGENTOR_BIN_DIR" ${path:#$AGENTOR_BIN_DIR})
+    export PATH
+  fi
   autoload -Uz add-zsh-hook
   add-zsh-hook -d precmd _agentor_install_marks
   add-zsh-hook precmd _agentor_mark_prompt

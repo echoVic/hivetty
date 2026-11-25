@@ -502,3 +502,62 @@ func TestAddTerminalInDir(t *testing.T) {
 		return false
 	})
 }
+
+func TestSessionEnvInjectionAndHookEvents(t *testing.T) {
+	baseDir := t.TempDir()
+	orch, err := New(baseDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sm := NewSessionManager(orch, []Agent{{
+		Name: "shell", Bin: "/bin/sh",
+	}})
+	shimDir := filepath.Join(t.TempDir(), "shims")
+	sm.SetShimDir(shimDir)
+	sm.SetDaemonAddr("127.0.0.1:19999")
+	t.Cleanup(sm.CloseAll)
+
+	s, err := sm.Create(CreateSessionRequest{Name: "env-test", Agent: "shell", Kind: SessionKindLocal})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	_, _ = s.PTY().Write([]byte("echo ENV=$AGENTOR_ADDR,$AGENTOR_SESSION_ID,$AGENTOR_TERMINAL_ID,$TERM_PROGRAM,$(command -v claude)\n"))
+	wantEnv := "ENV=127.0.0.1:19999," + s.ID + ",agent,agentor," + filepath.Join(shimDir, "claude")
+	waitFor(t, 3*time.Second, "主终端注入 AGENTOR_* 环境变量与前置 shim", func() bool {
+		return strings.Contains(string(s.PTY().Scrollback()), wantEnv)
+	})
+
+	// Hook 事件驱动状态与通知控制
+	if ok, err := sm.ApplyHookEvent(HookEvent{
+		SessionID: s.ID, State: AgentStateWorking, Detail: "Running Bash", Agent: "claude",
+	}); err != nil || !ok {
+		t.Fatalf("ApplyHookEvent working 失败: ok=%v err=%v", ok, err)
+	}
+	inf := s.Info()
+	if inf.AgentState != AgentStateWorking || inf.DetectedAgent != "claude" || inf.StateReason.Source != "hook" || inf.StateReason.Detail != "Running Bash" {
+		t.Fatalf("working hook 状态异常: %+v", inf)
+	}
+
+	if ok, err := sm.ApplyHookEvent(HookEvent{
+		SessionID: s.ID, State: AgentStateIdle, Detail: "Task completed", Agent: "claude",
+		Notify: true, Title: "Claude", Body: "Done fixing test",
+	}); err != nil || !ok {
+		t.Fatalf("ApplyHookEvent stop 失败: ok=%v err=%v", ok, err)
+	}
+	inf = s.Info()
+	if inf.AgentState != AgentStateIdle || inf.UnreadCount != 1 || inf.LastNotify == nil || inf.LastNotify.Body != "Done fixing test" {
+		t.Fatalf("stop hook 状态/通知异常: %+v", inf)
+	}
+
+	// 新一轮 UserPromptSubmit 应清除未读计数和旧通知并转为 working
+	if ok, err := sm.ApplyHookEvent(HookEvent{
+		SessionID: s.ID, State: AgentStateWorking, Detail: "思考中", Agent: "claude",
+		ClearRead: true, ClearNotify: true,
+	}); err != nil || !ok {
+		t.Fatalf("ApplyHookEvent ClearRead/ClearNotify 失败: ok=%v err=%v", ok, err)
+	}
+	inf = s.Info()
+	if inf.UnreadCount != 0 || inf.LastNotify != nil || inf.AgentState != AgentStateWorking {
+		t.Fatalf("ClearRead/ClearNotify 后状态异常: %+v", inf)
+	}
+}

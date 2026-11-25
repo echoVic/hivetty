@@ -204,9 +204,12 @@ func TestRingBufOverflow(t *testing.T) {
 
 func TestMergeEnvAndZshIntegration(t *testing.T) {
 	merged := mergeEnv(
-		[]string{"PATH=/usr/bin", "TERM=vt100", "FOO=bar"},
-		[]string{"TERM=screen-256color", "AGENTOR_PREPARE_ZSH=1", "BAZ=qux"},
+		[]string{"PATH=/usr/local/bin:/usr/bin:/opt/shims", "TERM=vt100", "FOO=bar"},
+		[]string{"TERM=screen-256color", "AGENTOR_PREPARE_ZSH=1", "AGENTOR_BIN_DIR=/opt/shims", "BAZ=qux"},
 	)
+	if got, ok := getEnvKey(merged, "PATH"); !ok || got != "/opt/shims:/usr/local/bin:/usr/bin" {
+		t.Fatalf("AGENTOR_BIN_DIR 应去重置于 PATH 最前面，实际 ok=%v val=%q", ok, got)
+	}
 	if got, ok := getEnvKey(merged, "TERM"); !ok || got != "screen-256color" {
 		t.Fatalf("TERM 应被 extra 覆盖，实际 ok=%v val=%q", ok, got)
 	}

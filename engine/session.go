@@ -107,6 +107,8 @@ type SessionInfo struct {
 	Epoch                              int
 	ReviewState, ReviewNote            string
 	AgentState                         string
+	ActiveCmd                          string
+	DetectedAgent                      string
 	StateReason                        StateReason
 	Terminals                          []TerminalInfo
 	Alive                              bool
@@ -149,20 +151,107 @@ type Session struct {
 	cachedPorts     []int
 	cachedPortsAt   time.Time
 	portsRefreshing bool
+	detectedAgent   string
+	activeCmd       string
 
 	hookState string
 	hookEpoch int
 	hookAt    time.Time
 	hookInfo  string
+	hookAgent string
 }
 
 // SessionManager 管理会话的生命周期。
 type SessionManager struct {
-	mu       sync.Mutex
-	sessions map[string]*Session
-	orch     *Orchestrator
-	agents   map[string]Agent
-	order    []string
+	mu          sync.Mutex
+	sessions    map[string]*Session
+	orch        *Orchestrator
+	agents      map[string]Agent
+	order       []string
+	daemonAddr  string
+	shimDir     string
+	shimsSynced bool
+}
+
+// SetDaemonAddr 记录 daemon 对外 HTTP 地址，用于向新建 PTY 注入 AGENTOR_ADDR 环境变量。
+func (m *SessionManager) SetDaemonAddr(addr string) {
+	addr = strings.TrimSpace(addr)
+	addr = strings.TrimPrefix(addr, "http://")
+	addr = strings.TrimPrefix(addr, "https://")
+	addr = strings.TrimSuffix(addr, "/")
+	m.mu.Lock()
+	m.daemonAddr = addr
+	m.mu.Unlock()
+}
+
+// DaemonAddr 返回当前记录的 daemon HTTP 地址。
+func (m *SessionManager) DaemonAddr() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.daemonAddr
+}
+
+// SetShimDir 指定运行时 PATH shim 目录（主要用于测试隔离；空则使用 DefaultShimDir）。
+func (m *SessionManager) SetShimDir(dir string) {
+	m.mu.Lock()
+	m.shimDir = strings.TrimSpace(dir)
+	m.shimsSynced = false
+	m.mu.Unlock()
+}
+
+func isGoTestProcess() bool {
+	if len(os.Args) > 0 && strings.HasSuffix(filepath.Base(os.Args[0]), ".test") {
+		return true
+	}
+	if exe, err := os.Executable(); err == nil && strings.HasSuffix(filepath.Base(exe), ".test") {
+		return true
+	}
+	return false
+}
+
+func (m *SessionManager) ensureShimDir() string {
+	m.mu.Lock()
+	dir := m.shimDir
+	synced := m.shimsSynced
+	m.mu.Unlock()
+
+	if synced && dir != "" {
+		return dir
+	}
+	if dir == "" && isGoTestProcess() {
+		dir = filepath.Join(os.TempDir(), fmt.Sprintf("agentor-test-shims-%d", os.Getpid()))
+	}
+	prepared, err := PrepareRuntimeShims(dir, "")
+	if err != nil {
+		return ""
+	}
+	m.mu.Lock()
+	m.shimDir = prepared
+	m.shimsSynced = true
+	m.mu.Unlock()
+	return prepared
+}
+
+func (m *SessionManager) sessionEnv(base []string, sid, tid string, epoch int) []string {
+	env := make([]string, 0, len(base)+6)
+	env = append(env, base...)
+	if addr := m.DaemonAddr(); addr != "" {
+		env = append(env, "AGENTOR_ADDR="+addr)
+	}
+	if shimDir := m.ensureShimDir(); shimDir != "" {
+		env = append(env, "AGENTOR_BIN_DIR="+shimDir)
+	}
+	if sid != "" {
+		env = append(env, "AGENTOR_SESSION_ID="+sid)
+	}
+	if tid != "" {
+		env = append(env, "AGENTOR_TERMINAL_ID="+tid)
+	}
+	if epoch > 0 {
+		env = append(env, fmt.Sprintf("AGENTOR_EPOCH=%d", epoch))
+	}
+	env = append(env, "TERM_PROGRAM=agentor")
+	return env
 }
 
 // NewSessionManager 创建会话管理器。
@@ -326,7 +415,8 @@ func (m *SessionManager) Create(req CreateSessionRequest) (*Session, error) {
 
 	// 交互模式：用 Agent.Interactive（claude/codex/opencode 默认空，直接跑 bin；KeepShell 时退出后回落交互式 Shell）。
 	argv, env := buildInteractiveCommand(ag, name, DefaultShell())
-	ps, err := pty.Spawn(dir, env, defaultCols, defaultRows, argv)
+	spawnEnv := m.sessionEnv(env, id, MainTerminalID, 1)
+	ps, err := pty.Spawn(dir, spawnEnv, defaultCols, defaultRows, argv)
 	if err != nil {
 		if kind == SessionKindWorktree {
 			_ = m.orch.RemoveWorktree(dir)
@@ -455,7 +545,7 @@ func (s *Session) Terminal(tid string) (*SessionTerminal, error) {
 	return nil, fmt.Errorf("未知终端 %s", tid)
 }
 
-// ApplyHook 记录 agent 经 hook 上报的状态；epoch 与当前派活编号不符时整条丢弃。
+// ApplyHook 记录 agent 经 hook 上报的状态；epoch > 0 且与当前派活编号不符时整条丢弃。
 func (s *Session) ApplyHook(epoch int, state, detail string) bool {
 	switch state {
 	case AgentStateWorking, AgentStateBlocked, AgentStateIdle:
@@ -464,11 +554,64 @@ func (s *Session) ApplyHook(epoch int, state, detail string) bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if epoch != s.Epoch {
+	if epoch > 0 && epoch != s.Epoch {
 		return false
+	}
+	if epoch <= 0 {
+		epoch = s.Epoch
 	}
 	s.hookState, s.hookEpoch, s.hookAt, s.hookInfo = state, epoch, time.Now(), detail
 	return true
+}
+
+// ApplyHookEvent 处理完整的 HookEvent（兼容旧 state 上报并支持 agent、通知、状态文案与已读控制）。
+func (m *SessionManager) ApplyHookEvent(ev HookEvent) (bool, error) {
+	if ev.State != "" {
+		switch ev.State {
+		case AgentStateWorking, AgentStateBlocked, AgentStateIdle:
+		default:
+			return false, fmt.Errorf("hook 只能上报 working / blocked / idle，收到 %q", ev.State)
+		}
+	}
+	s, err := m.Get(ev.SessionID)
+	if err != nil {
+		return false, err
+	}
+	now := time.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ev.Epoch > 0 && ev.Epoch != s.Epoch {
+		return false, nil
+	}
+	if ev.State != "" {
+		s.hookState = ev.State
+		s.hookEpoch = s.Epoch
+		s.hookAt = now
+		s.hookInfo = strings.TrimSpace(ev.Detail)
+		if ag := strings.TrimSpace(ev.Agent); ag != "" {
+			s.hookAgent = ag
+		} else if ev.State == AgentStateIdle && s.hookInfo == "" {
+			s.hookAgent = ""
+		}
+	}
+	if ev.ClearRead {
+		s.unread = 0
+	}
+	if ev.ClearNotify {
+		s.lastNotify = nil
+	}
+	if ev.StatusText != nil {
+		s.statusText = strings.TrimSpace(*ev.StatusText)
+	}
+	if ev.Notify {
+		title := strings.TrimSpace(ev.Title)
+		body := strings.TrimSpace(ev.Body)
+		if title != "" || body != "" {
+			s.unread++
+			s.lastNotify = &SessionNotification{Title: title, Body: body, At: now}
+		}
+	}
+	return true, nil
 }
 
 var (
@@ -492,8 +635,8 @@ func stripANSI(b []byte) string {
 	return strings.ReplaceAll(s, "\r", "\n")
 }
 
-// DetectState 判定主终端里 agent 当前在做什么，并给出依据：
-// 进程状态（权威）> hook 上报 > 屏幕启发式（blocked）> 输出活跃度（working/idle）。
+// DetectState 判定终端里 agent/命令当前在做什么，并给出依据：
+// 进程退出 > hook 上报 > 屏幕启发式（blocked）> 输出活跃度（working）> 前台子进程 > idle。
 func (s *Session) DetectState() (string, StateReason) {
 	now := time.Now()
 	main := s.main()
@@ -504,12 +647,24 @@ func (s *Session) DetectState() (string, StateReason) {
 
 	s.mu.Lock()
 	hs, he, hat, hinfo, epoch := s.hookState, s.hookEpoch, s.hookAt, s.hookInfo, s.Epoch
+	activeCmd, detectedAgent := s.activeCmd, s.detectedAgent
 	s.mu.Unlock()
-	if hs != "" && he == epoch && (hs == AgentStateBlocked || lastOut.IsZero() || !lastOut.After(hat.Add(2*time.Second))) {
-		if hinfo == "" {
-			hinfo = "agent 经 hook 上报"
+	if hs != "" && he == epoch {
+		valid := false
+		switch hs {
+		case AgentStateBlocked:
+			valid = true
+		case AgentStateWorking:
+			valid = now.Sub(hat) < 5*time.Minute && (detectedAgent != "" || activeCmd != "" || s.Agent != "shell" || now.Sub(hat) < 10*time.Second)
+		case AgentStateIdle:
+			valid = lastOut.IsZero() || !lastOut.After(hat.Add(2*time.Second))
 		}
-		return hs, StateReason{Source: "hook", Detail: hinfo, At: hat}
+		if valid {
+			if hinfo == "" {
+				hinfo = "agent 经 hook 上报"
+			}
+			return hs, StateReason{Source: "hook", Detail: hinfo, At: hat}
+		}
 	}
 
 	var lines []string
@@ -529,6 +684,9 @@ func (s *Session) DetectState() (string, StateReason) {
 	}
 	if !lastOut.IsZero() && now.Sub(lastOut) < 3*time.Second {
 		return AgentStateWorking, StateReason{Source: "heuristic", Rule: "recent_output", Detail: "终端持续输出中", At: now}
+	}
+	if activeCmd != "" && activeCmd != detectedAgent && matchKnownAgentToken(activeCmd) == "" {
+		return AgentStateWorking, StateReason{Source: "process", Detail: "运行中: " + activeCmd, At: now}
 	}
 	return AgentStateIdle, StateReason{Source: "heuristic", Rule: "no_output", Detail: "等待输入", At: now}
 }
@@ -675,24 +833,32 @@ func (s *Session) Info() SessionInfo {
 	}
 	if len(rootPIDs) == 0 {
 		s.cachedPorts = nil
-	} else if !s.portsRefreshing && (s.cachedPortsAt.IsZero() || time.Since(s.cachedPortsAt) > 4*time.Second) {
+		s.detectedAgent = ""
+		s.activeCmd = ""
+	} else if !s.portsRefreshing && (s.cachedPortsAt.IsZero() || time.Since(s.cachedPortsAt) > 2500*time.Millisecond) {
 		s.portsRefreshing = true
 		pidsCopy := append([]int(nil), rootPIDs...)
-		go s.refreshPorts(pidsCopy)
+		go s.refreshRuntime(pidsCopy)
 	}
 	var lastNotify *SessionNotification
 	if s.lastNotify != nil {
 		cp := *s.lastNotify
 		lastNotify = &cp
 	}
+	detAgent := s.detectedAgent
+	if detAgent == "" {
+		detAgent = s.hookAgent
+	}
 	info := SessionInfo{
 		ID: s.ID, Name: s.Name, Kind: s.Kind, Branch: branch, Dirty: dirty,
 		Dir: s.Dir, Cwd: liveCwd, DirEntries: dirEntries, Agent: s.Agent,
-		Ports:       append([]int(nil), s.cachedPorts...),
-		StatusText:  s.statusText,
-		UnreadCount: s.unread,
-		LastNotify:  lastNotify,
-		Epoch:       s.Epoch, ReviewState: s.ReviewState, ReviewNote: s.ReviewNote, CreatedAt: s.CreatedAt,
+		Ports:         append([]int(nil), s.cachedPorts...),
+		StatusText:    s.statusText,
+		UnreadCount:   s.unread,
+		LastNotify:    lastNotify,
+		ActiveCmd:     s.activeCmd,
+		DetectedAgent: detAgent,
+		Epoch:         s.Epoch, ReviewState: s.ReviewState, ReviewNote: s.ReviewNote, CreatedAt: s.CreatedAt,
 		Terminals: termInfos,
 	}
 	s.mu.Unlock()
@@ -705,13 +871,20 @@ func (s *Session) Info() SessionInfo {
 	return info
 }
 
-func (s *Session) refreshPorts(pids []int) {
-	ports := collectListeningPorts(pids)
+func (s *Session) refreshRuntime(pids []int) {
+	ports, detectedAgent, activeCmd := collectRuntimeMetrics(pids)
 	now := time.Now()
 	s.mu.Lock()
 	s.cachedPorts = ports
 	s.cachedPortsAt = now
 	s.portsRefreshing = false
+	s.detectedAgent = detectedAgent
+	s.activeCmd = activeCmd
+	if s.hookState != "" && s.Agent == "shell" && detectedAgent == "" && activeCmd == "" && now.Sub(s.hookAt) > 10*time.Second {
+		s.hookState = ""
+		s.hookInfo = ""
+		s.hookAgent = ""
+	}
 	s.mu.Unlock()
 }
 
@@ -757,11 +930,16 @@ func (m *SessionManager) AddTerminalInDir(sid, role, title, dir string, cmd []st
 	if title == "" {
 		title = role
 	}
-	ps, err := pty.Spawn(spawnDir, env, defaultCols, defaultRows, cmd)
+	tid := NewTaskID("t")
+	s.mu.Lock()
+	epoch := s.Epoch
+	s.mu.Unlock()
+	spawnEnv := m.sessionEnv(env, s.ID, tid, epoch)
+	ps, err := pty.Spawn(spawnDir, spawnEnv, defaultCols, defaultRows, cmd)
 	if err != nil {
 		return nil, fmt.Errorf("启动终端: %w", err)
 	}
-	t := &SessionTerminal{ID: NewTaskID("t"), Role: role, Title: title, PTY: ps, CreatedAt: time.Now()}
+	t := &SessionTerminal{ID: tid, Role: role, Title: title, PTY: ps, CreatedAt: time.Now()}
 	s.mu.Lock()
 	s.terminals = append(s.terminals, t)
 	s.mu.Unlock()
@@ -807,7 +985,11 @@ func (m *SessionManager) Restart(sid string) (*Session, error) {
 	}
 	old := s.main()
 	_ = old.PTY.StopGraceful(time.Second)
-	ps, err := pty.Spawn(s.Dir, s.env, defaultCols, defaultRows, s.argv)
+	s.mu.Lock()
+	newEpoch := s.Epoch + 1
+	s.mu.Unlock()
+	spawnEnv := m.sessionEnv(s.env, s.ID, MainTerminalID, newEpoch)
+	ps, err := pty.Spawn(s.Dir, spawnEnv, defaultCols, defaultRows, s.argv)
 	if err != nil {
 		return nil, fmt.Errorf("重启主终端: %w", err)
 	}
@@ -815,9 +997,10 @@ func (m *SessionManager) Restart(sid string) (*Session, error) {
 	s.terminals[0] = &SessionTerminal{
 		ID: MainTerminalID, Role: "agent", Title: old.Title, PTY: ps, Gen: old.Gen + 1, CreatedAt: time.Now(),
 	}
-	s.Epoch++
+	s.Epoch = newEpoch
 	s.ReviewState, s.ReviewNote = ReviewNone, ""
-	s.hookState, s.hookInfo = "", ""
+	s.hookState, s.hookInfo, s.hookAgent = "", "", ""
+	s.detectedAgent, s.activeCmd = "", ""
 	s.mu.Unlock()
 	return s, nil
 }
