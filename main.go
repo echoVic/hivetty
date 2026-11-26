@@ -200,6 +200,7 @@ type app struct {
 	fName          string
 	fAgent         string
 	fBranch        string
+	fBaseBranch    string
 	fDir           string
 	fPrompt        string
 	fErr           string
@@ -208,6 +209,7 @@ type app struct {
 	fDirIsGit      bool
 	fDirRepoRoot   string
 	fDirBaseBranch string
+	fDirBranches   []string
 
 	// 工作区重命名弹窗（⇧⌘R）
 	renameOpen bool

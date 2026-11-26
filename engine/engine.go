@@ -148,7 +148,10 @@ func (o *Orchestrator) CreateWorktrees(specs []TaskSpec) ([]Task, error) {
 		// 已存在则跳过创建，避免幂等失败
 		if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
 			args := []string{"worktree", "add", "-b", spec.Branch, dir}
-			if base := strings.TrimSpace(spec.BaseBranch); base != "" && o.HasBranch(base) {
+			if base := strings.TrimSpace(spec.BaseBranch); base != "" {
+				if !o.HasStartPoint(base) && !o.HasBranch(base) {
+					return nil, fmt.Errorf("engine: 基础分支 %q 不存在", base)
+				}
 				args = append(args, base)
 			}
 			if _, err := o.git(o.repoDir, args...); err != nil {
@@ -311,6 +314,108 @@ func (o *Orchestrator) HasBranch(branch string) bool {
 		return false
 	}
 	return gitRefExists(o.gitBin, o.repoDir, "refs/heads/"+branch)
+}
+
+// HasStartPoint 报告 ref（本地分支、origin/* 远端分支、tag 或 commit）是否可作为 git worktree add 的有效起点。
+func (o *Orchestrator) HasStartPoint(ref string) bool {
+	ref = strings.TrimSpace(ref)
+	if ref == "" || o == nil || o.gitBin == "" {
+		return false
+	}
+	cmd := exec.Command(o.gitBin, "-C", o.repoDir, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0")
+	return cmd.Run() == nil
+}
+
+// ListBaseBranches 列出仓库可选的 worktree 基础分支列表（本地 + 远端分支），
+// 并返回探测到的默认主分支（origin/HEAD -> main -> master -> 当前分支）与当前检出分支。
+// 排序优先级：默认主分支 -> 当前分支 -> 其余本地分支 -> 远端分支（按最近提交时间排序）。
+func ListBaseBranches(dir string) (branches []string, defaultBranch string, currentBranch string) {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return nil, "main", ""
+	}
+	defaultBranch = DetectDefaultBranch(dir)
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		return []string{defaultBranch}, defaultBranch, ""
+	}
+
+	curCmd := exec.Command(gitBin, "-C", dir, "branch", "--show-current")
+	curCmd.Env = append(os.Environ(), "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0")
+	if out, cerr := curCmd.Output(); cerr == nil {
+		currentBranch = strings.TrimSpace(string(out))
+	}
+
+	refCmd := exec.Command(gitBin, "-C", dir, "for-each-ref", "--sort=-committerdate", "--format=%(refname)", "refs/heads", "refs/remotes")
+	refCmd.Env = append(os.Environ(), "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0")
+	out, rerr := refCmd.Output()
+
+	var locals, remotes []string
+	if rerr == nil {
+		for _, line := range strings.Split(string(out), "\n") {
+			full := strings.TrimSpace(strings.TrimRight(line, "\r"))
+			if full == "" {
+				continue
+			}
+			switch {
+			case strings.HasPrefix(full, "refs/heads/"):
+				name := strings.TrimPrefix(full, "refs/heads/")
+				if name != "" {
+					locals = append(locals, name)
+				}
+			case strings.HasPrefix(full, "refs/remotes/"):
+				name := strings.TrimPrefix(full, "refs/remotes/")
+				if name != "" && name != "HEAD" && !strings.HasSuffix(name, "/HEAD") {
+					remotes = append(remotes, name)
+				}
+			}
+		}
+	}
+
+	const maxBranches = 80
+	seen := make(map[string]bool)
+	add := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" || seen[name] || len(branches) >= maxBranches {
+			return
+		}
+		seen[name] = true
+		branches = append(branches, name)
+	}
+
+	// 若默认主分支存在于本地或远端，或整个仓库尚未提交任何分支，都保证默认项位于首位。
+	if len(locals) > 0 || len(remotes) > 0 {
+		for _, n := range locals {
+			if n == defaultBranch {
+				add(defaultBranch)
+				break
+			}
+		}
+		if !seen[defaultBranch] {
+			for _, n := range remotes {
+				if n == defaultBranch || n == "origin/"+defaultBranch {
+					add(defaultBranch)
+					break
+				}
+			}
+		}
+	} else {
+		add(defaultBranch)
+	}
+	if currentBranch != "" {
+		add(currentBranch)
+	}
+	for _, n := range locals {
+		add(n)
+	}
+	for _, n := range remotes {
+		add(n)
+	}
+	if len(branches) == 0 {
+		add(defaultBranch)
+	}
+	return branches, defaultBranch, currentBranch
 }
 
 // DefaultBranch 返回主仓库的默认主分支名（如 main 或 master）。

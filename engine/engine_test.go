@@ -105,3 +105,64 @@ func TestDemoAgentRuns(t *testing.T) {
 		t.Error("worktree 中的 main.go 应包含 agent 新增的 multiply 函数")
 	}
 }
+
+func TestListBaseBranchesAndCreateWorktreeFromCustomBranch(t *testing.T) {
+	base := t.TempDir()
+	repo := filepath.Join(base, "repo")
+	orch, err := New(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := orch.InitDemoRepo(); err != nil {
+		t.Fatal(err)
+	}
+
+	// 新建一个分支 release/v2 并写入独立提交，然后切回 feat/cur
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=tester", "GIT_AUTHOR_EMAIL=tester@example.com",
+			"GIT_COMMITTER_NAME=tester", "GIT_COMMITTER_EMAIL=tester@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v 失败: %v\n%s", args, err, out)
+		}
+	}
+	runGit("checkout", "-b", "release/v2")
+	if err := os.WriteFile(filepath.Join(repo, "release-v2.txt"), []byte("v2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "release-v2.txt")
+	runGit("commit", "-m", "release v2")
+	runGit("checkout", "-b", "feat/cur", "main")
+
+	branches, defBranch, curBranch := ListBaseBranches(repo)
+	if defBranch != "main" {
+		t.Fatalf("defBranch 期望 main，实际 %q", defBranch)
+	}
+	if curBranch != "feat/cur" {
+		t.Fatalf("curBranch 期望 feat/cur，实际 %q", curBranch)
+	}
+	if len(branches) < 3 || branches[0] != "main" || branches[1] != "feat/cur" {
+		t.Fatalf("分支排序异常（应为 default -> current -> rest），实际: %v", branches)
+	}
+
+	// 基于 release/v2 创建 worktree，应包含 release-v2.txt
+	tasks, err := orch.CreateWorktrees([]TaskSpec{
+		{ID: "wt-rel", Name: "基于 release/v2", Branch: "fix/v2-hotfix", BaseBranch: "release/v2"},
+	})
+	if err != nil {
+		t.Fatalf("基于 release/v2 创建 worktree 失败: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(tasks[0].Dir, "release-v2.txt")); err != nil {
+		t.Fatalf("新 worktree 应基于 release/v2 分支创建，缺少 release-v2.txt: %v", err)
+	}
+
+	// 不存在的基础分支应返回明确错误
+	if _, err := orch.CreateWorktrees([]TaskSpec{
+		{ID: "wt-bad", Name: "bad", Branch: "fix/bad", BaseBranch: "no-such-branch"},
+	}); err == nil || !strings.Contains(err.Error(), "no-such-branch") {
+		t.Fatalf("不存在的基础分支应返回错误，实际 err=%v", err)
+	}
+}

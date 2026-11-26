@@ -1353,3 +1353,54 @@ func TestSidebarAndSplitMinWidthClamp(t *testing.T) {
 		t.Fatalf("持久化 center_pct=12 应钳制到 %v，实际 %v", diffMinPct, b.centerPct)
 	}
 }
+
+func TestNewWorkspaceModalBaseBranchSelection(t *testing.T) {
+	repo := filepath.Join(t.TempDir(), "repo")
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=tester", "GIT_AUTHOR_EMAIL=tester@example.com",
+			"GIT_COMMITTER_NAME=tester", "GIT_COMMITTER_EMAIL=tester@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v 失败: %v\n%s", args, err, out)
+		}
+	}
+	runGit("init", "-b", "main", repo)
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("-C", repo, "add", "README.md")
+	runGit("-C", repo, "commit", "-m", "init")
+	runGit("-C", repo, "checkout", "-b", "release/v2")
+	runGit("-C", repo, "checkout", "main")
+
+	a := newTestWorkbench()
+	a.repoDir = repo
+	a.workspaces[0].Dir = repo
+	a.workspaces[0].Cwd = repo
+	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+
+	tt := ui.NewTester(a.view, 1200, 760)
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyN)
+	if !a.createOpen {
+		t.Fatalf("⇧⌘N 应打开新建工作区弹窗")
+	}
+	if a.fBaseBranch != "main" {
+		t.Fatalf("默认基础分支应为 main，实际 %q", a.fBaseBranch)
+	}
+	if len(a.fDirBranches) < 2 || a.fDirBranches[0] != "main" {
+		t.Fatalf("应探测到 main 与 release/v2 分支列表，实际 %v", a.fDirBranches)
+	}
+	if !tt.HasText("基于分支") || !tt.HasText("基于 main 创建独立 git worktree 与分支") {
+		t.Fatalf("新建弹窗应展示基于分支选择器与说明，实际 texts=%q", tt.Texts())
+	}
+
+	// 切换基础分支为 release/v2 后说明应联动更新
+	a.fBaseBranch = "release/v2"
+	tt.Frame()
+	if !tt.HasText("基于 release/v2 创建独立 git worktree 与分支") {
+		t.Fatalf("切换基础分支后说明未更新为 release/v2，实际 texts=%q", tt.Texts())
+	}
+}

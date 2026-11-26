@@ -386,6 +386,13 @@ func (o *Orchestrator) MergeBranchTo(tk Task, baseBranch string) (string, error)
 	if baseBranch == "" {
 		baseBranch = o.DefaultBranch()
 	}
+	if !o.HasBranch(baseBranch) {
+		if trimmed, ok := strings.CutPrefix(baseBranch, "origin/"); ok && o.HasBranch(trimmed) {
+			baseBranch = trimmed
+		} else {
+			return "", fmt.Errorf("engine: 目标分支 %q 不是本地分支，请先在主仓库检出后再合并", baseBranch)
+		}
+	}
 	// 1) worktree 改动先提交（demo-agent 只改文件不 commit，真实 agent 同理）
 	if out, err := o.git(tk.Dir, "status", "--porcelain"); err == nil && strings.TrimSpace(out) != "" {
 		if _, err := o.git(tk.Dir, "add", "."); err != nil {

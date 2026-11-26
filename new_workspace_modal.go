@@ -27,6 +27,8 @@ func (a *app) openCreate() {
 	a.fDirIsGit = false
 	a.fDirRepoRoot = ""
 	a.fDirBaseBranch = ""
+	a.fBaseBranch = ""
+	a.fDirBranches = nil
 	a.probeModalDir(a.fDir)
 	if a.fDirChecked == a.fDir && !a.fDirIsGit {
 		a.fKind = 1
@@ -53,6 +55,8 @@ func (a *app) probeModalDir(rawDir string) {
 		a.fDirIsGit = false
 		a.fDirRepoRoot = ""
 		a.fDirBaseBranch = ""
+		a.fBaseBranch = ""
+		a.fDirBranches = nil
 		return
 	}
 	if dir == a.fDirChecked || dir == a.fDirProbing {
@@ -65,12 +69,17 @@ func (a *app) probeModalDir(rawDir string) {
 			if root, ok := engine.DetectMainGitRoot(dir); ok {
 				a.fDirIsGit = true
 				a.fDirRepoRoot = root
-				a.fDirBaseBranch = engine.DetectDefaultBranch(root)
+				branches, defBranch, _ := engine.ListBaseBranches(dir)
+				a.fDirBaseBranch = defBranch
+				a.fDirBranches = branches
+				a.fBaseBranch = defBranch
 				return
 			}
 			a.fDirIsGit = false
 			a.fDirRepoRoot = ""
 			a.fDirBaseBranch = ""
+			a.fBaseBranch = ""
+			a.fDirBranches = nil
 			return
 		}
 		if dir == a.repoDir {
@@ -78,14 +87,20 @@ func (a *app) probeModalDir(rawDir string) {
 			a.fDirRepoRoot = a.repoDir
 			if a.repoIsGit {
 				a.fDirBaseBranch = "main"
+				a.fBaseBranch = "main"
+				a.fDirBranches = []string{"main"}
 			} else {
 				a.fDirBaseBranch = ""
+				a.fBaseBranch = ""
+				a.fDirBranches = nil
 			}
 			return
 		}
 		a.fDirIsGit = false
 		a.fDirRepoRoot = ""
 		a.fDirBaseBranch = ""
+		a.fBaseBranch = ""
+		a.fDirBranches = nil
 		return
 	}
 
@@ -94,11 +109,12 @@ func (a *app) probeModalDir(rawDir string) {
 	go func() {
 		var isGit bool
 		var root, base string
+		var branches []string
 		if st, err := os.Stat(target); err == nil && st.IsDir() {
 			if r, ok := engine.DetectMainGitRoot(target); ok {
 				isGit = true
 				root = r
-				base = engine.DetectDefaultBranch(r)
+				branches, base, _ = engine.ListBaseBranches(target)
 			}
 		}
 		a.update(func() {
@@ -117,6 +133,8 @@ func (a *app) probeModalDir(rawDir string) {
 				a.fDirIsGit = isGit
 				a.fDirRepoRoot = root
 				a.fDirBaseBranch = base
+				a.fDirBranches = branches
+				a.fBaseBranch = base
 			}
 		})
 	}()
@@ -194,8 +212,12 @@ func (a *app) newWorkspaceModal(c *ui.Context, t *ui.Theme) {
 	if baseName == "" {
 		baseName = "main"
 	}
+	selectedBase := strings.TrimSpace(a.fBaseBranch)
+	if selectedBase == "" {
+		selectedBase = baseName
+	}
 
-	ui.Column(c).Width(540).Background(ui.Hex(tkSurface)).Radius(10).Padding(24).Gap(14).Children(func() {
+	ui.Column(c).Width(540).Background(ui.Hex(tkSurface)).Radius(radiusLg).Padding(24).Gap(14).Children(func() {
 		ui.Text(c, "新建 Worktree / Agent 工作区").FontSize(17).FontWeight(uiWeightSemibold)
 		ui.Text(c, "日常打开本地终端直接按 ⌘N；这里可为任意 Git 仓库创建 Worktree 隔离分支或指定 Agent 工作区").
 			FontSize(12).LineHeight(1.45).TextColor(t.TextMuted)
@@ -207,7 +229,7 @@ func (a *app) newWorkspaceModal(c *ui.Context, t *ui.Theme) {
 				return "所选目录不是 Git 仓库，请选择 Git 项目目录或切换为「本地目录」"
 			}
 			if a.fKind == 0 {
-				return fmt.Sprintf("基于 %s 创建独立 git worktree 与分支，可随时 ⇧⌘G Diff 评审、回传批注、合并回 %s", baseName, baseName)
+				return fmt.Sprintf("基于 %s 创建独立 git worktree 与分支，可随时 ⇧⌘G Diff 评审、回传批注、合并回 %s", selectedBase, selectedBase)
 			}
 			return "在指定项目目录直接开启一个工作区（可随时选择任意本地路径）"
 		}())
@@ -220,7 +242,7 @@ func (a *app) newWorkspaceModal(c *ui.Context, t *ui.Theme) {
 					a.fDirProbing = ""
 					a.probeModalDir(a.fDir)
 				}
-				ui.Button(c.Key("ns-browse"), "选择目录…").Height(30).Radius(6).FontSize(12).
+				ui.Button(c.Key("ns-browse"), "选择目录…").Height(30).Radius(radiusSm).FontSize(12).
 					OnClick(a.pickModalDirectory)
 			})
 		}).Description(func() string {
@@ -257,8 +279,22 @@ func (a *app) newWorkspaceModal(c *ui.Context, t *ui.Theme) {
 		})
 
 		if a.fKind == 0 {
-			ui.Field(c, "分支（可选）", func() {
-				ui.TextInput(c.Key("ns-branch"), &a.fBranch).Placeholder("留空自动 feat/<id>")
+			branchOpts := a.fDirBranches
+			if len(branchOpts) == 0 {
+				branchOpts = []string{baseName}
+			}
+			ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Start).Children(func() {
+				ui.Box(c).Grow(1).Children(func() {
+					ui.Field(c, "基于分支", func() {
+						ui.Combobox(c.Key("ns-base-branch"), &a.fBaseBranch, branchOpts).
+							Placeholder(baseName).Label("基于分支").FillWidth()
+					})
+				})
+				ui.Box(c).Grow(1).Children(func() {
+					ui.Field(c, "新分支名（可选）", func() {
+						ui.TextInput(c.Key("ns-branch"), &a.fBranch).Placeholder("留空自动 feat/<id>").FillWidth()
+					})
+				})
 			})
 		}
 
@@ -301,11 +337,16 @@ func (a *app) submitNewWorkspace() {
 	}
 	a.fErr = ""
 
+	baseBranch := strings.TrimSpace(a.fBaseBranch)
+	if baseBranch == "" {
+		baseBranch = a.fDirBaseBranch
+	}
+
 	req := client.CreateWorkspaceRequest{
 		Name:       strings.TrimSpace(a.fName),
 		Agent:      agName,
 		Branch:     strings.TrimSpace(a.fBranch),
-		BaseBranch: a.fDirBaseBranch,
+		BaseBranch: baseBranch,
 		Prompt:     a.fPrompt,
 		Kind:       kind,
 		Dir:        dir,
@@ -324,6 +365,7 @@ func (a *app) submitNewWorkspace() {
 			a.createOpen = false
 			a.fName = ""
 			a.fBranch = ""
+			a.fBaseBranch = ""
 			a.fPrompt = ""
 			a.fErr = ""
 			a.upsertWorkspace(ws)
