@@ -273,7 +273,7 @@ func (a *app) fontSettingsModal(c *ui.Context, t *ui.Theme) {
 	ligOn := a.currentTermLigatures()
 	thicken := a.currentTermThicken()
 
-	ui.Column(c).Width(460).Background(ui.Hex(tkSurface)).Radius(10).Padding(22).Gap(14).Children(func() {
+	ui.Column(c).Width(460).Background(ui.Hex(tkSurface)).Radius(radiusLg).Padding(22).Gap(14).Children(func() {
 		ui.Column(c).FillWidth().Gap(3).Children(func() {
 			ui.Text(c, "字体与排版设置").FontSize(16).FontWeight(uiWeightSemibold)
 			ui.Text(c, "实时应用到全部终端与 Diff 评审视图（⌘+ / ⌘- / ⌘0 快捷缩放）").
@@ -294,16 +294,16 @@ func (a *app) fontSettingsModal(c *ui.Context, t *ui.Theme) {
 		ui.Field(c, "终端字号", func() {
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 				curSize := a.currentTermFontSize()
-				ui.Button(c.Key("font-dec"), "−").Size(28, 26).Radius(6).
+				ui.Button(c.Key("font-dec"), "−").Size(28, 26).Radius(radiusSm).
 					Disabled(curSize <= minTermFontSize).
 					OnClick(func() { a.applyTermZoom(terminal.Zoom{Steps: -1}) })
 				ui.Textf(c, "%.0f pt", curSize).FontSize(13).Font(uiMonoFontFamily).
 					FontFeatures("tnum").FontWeight(uiWeightMedium).Width(56).Center()
-				ui.Button(c.Key("font-inc"), "+").Size(28, 26).Radius(6).
+				ui.Button(c.Key("font-inc"), "+").Size(28, 26).Radius(radiusSm).
 					Disabled(curSize >= maxTermFontSize).
 					OnClick(func() { a.applyTermZoom(terminal.Zoom{Steps: 1}) })
 				ui.Spacer(c)
-				ui.Button(c.Key("font-size-reset"), "重置 13 pt").Height(26).Radius(6).FontSize(11).
+				ui.Button(c.Key("font-size-reset"), "重置 13 pt").Height(26).Radius(radiusSm).FontSize(11).
 					Disabled(curSize == defaultTermFontSize).
 					OnClick(func() { a.applyTermZoom(terminal.Zoom{Reset: true}) })
 			})
@@ -331,7 +331,7 @@ func (a *app) fontSettingsModal(c *ui.Context, t *ui.Theme) {
 			}
 		})
 
-		ui.Column(c).FillWidth().Background(ui.Hex(tkTerminalBg)).Border(1, t.Border).Radius(8).
+		ui.Column(c).FillWidth().Background(ui.Hex(tkTerminalBg)).Border(1, t.Border).Radius(radiusMd).
 			Padding(10, 12, 10, 12).Gap(2).Children(func() {
 			line1 := ui.Text(c, "func hivetty() => state != nil && 0O1lI").
 				Font(a.codeFontFamily()).FontSize(a.currentTermFontSize()).

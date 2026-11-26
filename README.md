@@ -2,7 +2,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="resources/logo-wordmark-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="resources/logo-wordmark.svg">
-    <img alt="Hivetty" src="resources/logo-wordmark.svg" height="56">
+    <img alt="Hivetty" src="resources/logo-wordmark.svg" height="48">
   </picture>
 </p>
 
@@ -113,7 +113,9 @@ hivetty/
 ├── daemon_bootstrap.go        GUI 自动拉起 / 连接 hivettyd 与内嵌回退
 ├── wsgui.go                   GUI 终端 WebSocket 连接与双向字节转发
 ├── mygo.json                  应用包配置（Hivetty / dev.hivetty.app）
-├── resources/                 品牌 Logo（logo.svg / logo-wordmark*.svg）与桌面图标（icon.svg / icon.png）
+├── resources/                 品牌标记与字标（logo*.svg）与桌面图标（icon.svg / icon.png）
+├── docs/design.md             产品 UI 设计语言：中性表面 / 薄荷动作 / 蜂蜜等待 / 状态矩阵
+├── docs/brand.md              品牌规范：标记 / 图标 / 字标 / 色板 / 使用规则（可视预览 docs/brand.html）
 ├── client/                    daemon Go 客户端（workspaces / agents / diff / review）
 ├── server/                    daemon HTTP + WebSocket 路由处理器
 ├── cmd/

@@ -1453,7 +1453,7 @@ func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Workspace, 
 				if item.StatusProgress != nil {
 					tip = fmt.Sprintf("%d%% · %s", *item.StatusProgress, tip)
 				}
-				tab := tabs.Tab(i).Padding(2, 8, 2, 8).Radius(6).Gap(5).AlignItems(ui.Center)
+				tab := tabs.Tab(i).Padding(2, 8, 2, 8).Radius(radiusSm).Gap(5).AlignItems(ui.Center)
 				if tip != "" && tip != label {
 					tab.Tooltip(tip)
 				}
@@ -1461,7 +1461,7 @@ func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Workspace, 
 					tab.Background(ui.Hex(tkSurface)).Border(1, ui.Hex(tkBorderStrong))
 				}
 				tab.Children(func() {
-					dotCol := ui.Hex("#6E7681")
+					dotCol := ui.Hex(tkTextFaint)
 					switch {
 					case !alive || item.AgentState == "exited":
 						dotCol = ui.Hex(tkMuted)
@@ -1470,9 +1470,9 @@ func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Workspace, 
 					case item.AgentState == "error":
 						dotCol = ui.Hex(tkDanger)
 					case item.AgentState == "working":
-						dotCol = ui.Hex(tkSuccess)
+						dotCol = ui.Hex(tkAccent) // 进行中 = 薄荷
 					case item.AgentState == "done":
-						dotCol = ui.Hex(tkAccent)
+						dotCol = ui.Hex(tkSuccess) // 完成 = 绿
 					}
 					ui.Text(c, "●").FontSize(8).TextColor(dotCol)
 					fg := t.TextMuted
@@ -1487,9 +1487,9 @@ func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Workspace, 
 					}
 					ui.Text(c, dispLabel).FontSize(12).FontWeight(tabW).TextColor(fg).SingleLine()
 					if item.ID != "agent" {
-						ui.Button(c.Key("close-tab-"+leaf.id+"-"+item.ID), "×").Size(16, 16).Radius(4).FontSize(11).
+						ui.Button(c.Key("close-tab-"+leaf.id+"-"+item.ID), "×").Size(16, 16).Radius(radiusXs).FontSize(11).
 							Background(ui.Transparent).TextColor(t.TextMuted).
-							Label("关闭终端 "+label).
+							Label("关闭终端 " + label).
 							OnClick(func() { a.closeTerminalTab(s.ID, item.ID) })
 					}
 				})
@@ -1510,14 +1510,14 @@ func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Workspace, 
 		ui.Spacer(c)
 
 		if su.zoomedPaneID == leaf.id && su.isSplit() {
-			ui.Button(c.Key("pane-unzoom-"+leaf.id), "缩放中 ⇧⌘↩").Height(22).Radius(5).FontSize(11).FontWeight(uiWeightMedium).
+			ui.Button(c.Key("pane-unzoom-"+leaf.id), "缩放中 ⇧⌘↩").Height(22).Radius(radiusSm).FontSize(11).FontWeight(uiWeightMedium).
 				Background(ui.Hex(tkAccent).Alpha(0.18)).TextColor(ui.Hex(tkAccent)).
 				Tooltip("还原分屏布局 ⇧⌘Enter").
 				OnClick(func() { a.togglePaneZoom() })
 		}
 
 		if !s.Alive && slices.Contains(leaf.tabs, "agent") {
-			ui.Button(c.Key("pane-restart-main-"+leaf.id), "↻ 重启").Height(22).Radius(5).FontSize(11).FontWeight(uiWeightMedium).
+			ui.Button(c.Key("pane-restart-main-"+leaf.id), "↻ 重启").Height(22).Radius(radiusSm).FontSize(11).FontWeight(uiWeightMedium).
 				Tooltip("主终端已退出，重新拉起（epoch +1）").
 				OnClick(func() { a.restartWorkspaceMain(s.ID) })
 		}
@@ -1545,7 +1545,7 @@ func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Workspace, 
 				diffBg = ui.Hex(tkAccent).Alpha(0.18)
 				diffFg = ui.Hex(tkAccent)
 			}
-			ui.Button(c.Key("pane-diff"), "Diff").Height(24).Radius(6).FontSize(11).FontWeight(uiWeightMedium).
+			ui.Button(c.Key("pane-diff"), "Diff").Height(24).Radius(radiusSm).FontSize(11).FontWeight(uiWeightMedium).
 				Background(diffBg).TextColor(diffFg).
 				Disabled(!a.connOK).
 				Tooltip("展开/收起右侧 Diff 评审抽屉 ⇧⌘G").
@@ -1657,7 +1657,7 @@ func (a *app) termExitedBar(c *ui.Context, t *ui.Theme, s *client.Workspace, tm 
 			if entry.term != nil {
 				resumeCmd = extractClaudeResumeCmd(entry.term.Text())
 				if resumeCmd != "" {
-					if ui.Button(c.Key("term-copy-resume-"+entry.key), "复制 resume 命令").Height(24).Radius(5).FontSize(11).
+					if ui.Button(c.Key("term-copy-resume-"+entry.key), "复制 resume 命令").Height(24).Radius(radiusSm).FontSize(11).
 						Tooltip(resumeCmd).Clicked() {
 						c.WriteClipboardThen(resumeCmd, func(err error) {
 							if err != nil {
@@ -1674,31 +1674,31 @@ func (a *app) termExitedBar(c *ui.Context, t *ui.Theme, s *client.Workspace, tm 
 				if s.AgentSessionID != "" {
 					tip = "续接会话 " + s.AgentSessionID
 				}
-				ui.PrimaryButton(c.Key("term-exit-resume-"+entry.key), "↻ 续接对话").Height(24).Radius(5).FontSize(11).
+				ui.PrimaryButton(c.Key("term-exit-resume-"+entry.key), "↻ 续接对话").Height(24).Radius(radiusSm).FontSize(11).
 					Tooltip(tip).OnClick(func() { a.resumeWorkspaceMain(s.ID) })
-				ui.Button(c.Key("term-exit-restart-"+entry.key), "↻ 重启").Height(24).Radius(5).FontSize(11).
+				ui.Button(c.Key("term-exit-restart-"+entry.key), "↻ 重启").Height(24).Radius(radiusSm).FontSize(11).
 					OnClick(func() { a.restartWorkspaceMain(s.ID) })
 			} else {
-				ui.PrimaryButton(c.Key("term-exit-restart-"+entry.key), "↻ 重启").Height(24).Radius(5).FontSize(11).
+				ui.PrimaryButton(c.Key("term-exit-restart-"+entry.key), "↻ 重启").Height(24).Radius(radiusSm).FontSize(11).
 					OnClick(func() { a.restartWorkspaceMain(s.ID) })
 			}
 			if s.Agent != "shell" {
-				ui.Button(c.Key("term-exit-shell-"+entry.key), "❯ 新开 Shell").Height(24).Radius(5).FontSize(11).
+				ui.Button(c.Key("term-exit-shell-"+entry.key), "❯ 新开 Shell").Height(24).Radius(radiusSm).FontSize(11).
 					OnClick(func() { a.addShellTab(s.ID) })
 			}
 			archLabel := "关闭工作区"
 			if s.Kind == "worktree" {
 				archLabel = "归档 Worktree"
 			}
-			ui.Button(c.Key("term-exit-arch-"+entry.key), archLabel).Height(24).Radius(5).FontSize(11).
+			ui.Button(c.Key("term-exit-arch-"+entry.key), archLabel).Height(24).Radius(radiusSm).FontSize(11).
 				TextColor(ui.Hex(tkDanger)).
 				OnClick(func() { a.archiveWorkspace(s.ID) })
 			return
 		}
 
-		ui.PrimaryButton(c.Key("term-exit-reopen-"+entry.key), "↻ 重新打开").Height(24).Radius(5).FontSize(11).
+		ui.PrimaryButton(c.Key("term-exit-reopen-"+entry.key), "↻ 重新打开").Height(24).Radius(radiusSm).FontSize(11).
 			OnClick(func() { a.reopenShellTab(s.ID, tm.ID) })
-		ui.Button(c.Key("term-exit-close-"+entry.key), "✕ 关闭标签页").Height(24).Radius(5).FontSize(11).
+		ui.Button(c.Key("term-exit-close-"+entry.key), "✕ 关闭标签页").Height(24).Radius(radiusSm).FontSize(11).
 			OnClick(func() { a.closeTerminalTab(s.ID, tm.ID) })
 	})
 }

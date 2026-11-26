@@ -1,5 +1,7 @@
 # agentor 桌面 GUI 重设计规格 v2.0「Parallel Deck」
 
+> **历史规格（superseded）**：以下是 agentor 时期（2026-10）的 Parallel Deck 规格，已不再与当前 Hivetty 实现一致。品牌身份见 [brand.md](brand.md)，当前产品 UI 语言见 [design.md](design.md)。
+
 > 本文是 agentor MyGo 桌面 GUI 重设计的权威实现规格（2026-10-12 定稿）。
 > 设计方：UI 设计师（Parallel Deck 概念，交互原型 https://bytedance.doubaoapps.com/app/app_17fwyy8m6kz）。
 > 规格可直接指导 MyGo 原生 GUI 实现：**分区 → 组件 → 行为**三层全部落到 MyGo v0.3.7 能力；

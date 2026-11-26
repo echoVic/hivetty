@@ -194,7 +194,7 @@ func (a *app) commandPaletteModal(c *ui.Context, t *ui.Theme) {
 		}
 	})
 
-	ui.Column(c).Width(520).Background(ui.Hex(tkSurface)).Radius(10).Padding(16).Gap(10).Children(func() {
+	ui.Column(c).Width(520).Background(ui.Hex(tkSurface)).Radius(radiusLg).Padding(16).Gap(10).Children(func() {
 		in := ui.TextInput(c.Key("pal-query"), &a.paletteQuery).
 			Placeholder("搜索工作区、目录、分支或命令…").AutoFocus().FillWidth()
 		if in.Changed() {
@@ -226,12 +226,15 @@ func (a *app) commandPaletteModal(c *ui.Context, t *ui.Theme) {
 					selected := idx == a.paletteIdx
 					rowBg := ui.Transparent
 					if selected {
-						rowBg = ui.Hex(tkSelBlue)
+						rowBg = ui.Hex(tkSurfaceSel)
 					} else {
 						rowBg = ui.Hex(tkBg).Alpha(0.35)
 					}
-					row := ui.Row(c.Key("pal-row-"+item.id)).FillWidth().Radius(7).Padding(8, 10, 8, 10).
+					row := ui.Row(c.Key("pal-row-"+item.id)).FillWidth().Radius(radiusMd).Padding(8, 10, 8, 10).
 						Gap(8).AlignItems(ui.Center).Background(rowBg)
+					if selected {
+						row = row.BorderWidth(0, 0, 0, 2).BorderColor(ui.Hex(tkAccent))
+					}
 					if selected && a.paletteNeedScroll {
 						row.ScrollIntoView()
 						a.paletteNeedScroll = false
@@ -252,7 +255,7 @@ func (a *app) commandPaletteModal(c *ui.Context, t *ui.Theme) {
 							titleCol := ui.Hex(tkText)
 							subCol := t.TextMuted
 							if selected {
-								titleCol = ui.Hex("#FFFFFF")
+								titleCol = ui.Hex(tkSelTitle)
 								subCol = ui.Hex(tkSelSub)
 							}
 							ui.Text(c, item.title).FontSize(13).FontWeight(uiWeightSemibold).TextColor(titleCol).SingleLine()
@@ -373,7 +376,7 @@ func (a *app) notifyPopoverContent(c *ui.Context, t *ui.Theme) {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
 			ui.Text(c, "通知").FontSize(13).FontWeight(uiWeightSemibold)
 			ui.Spacer(c)
-			ui.Button(c.Key("np-read-all"), "全部已读").Height(22).Radius(5).FontSize(11).
+			ui.Button(c.Key("np-read-all"), "全部已读").Height(22).Radius(radiusSm).FontSize(11).
 				Background(ui.Transparent).TextColor(t.TextMuted).
 				Disabled(len(a.notifyHistory) == 0).
 				OnClick(a.markAllNotificationsRead)
@@ -394,7 +397,7 @@ func (a *app) notifyPopoverContent(c *ui.Context, t *ui.Theme) {
 					if !rec.Read {
 						rowBg = ui.Hex(tkNotifyBg)
 					}
-					row := ui.Row(c.Key("np-item-"+rec.ID)).FillWidth().Radius(7).Padding(8, 10, 8, 10).
+					row := ui.Row(c.Key("np-item-"+rec.ID)).FillWidth().Radius(radiusMd).Padding(8, 10, 8, 10).
 						Gap(8).AlignItems(ui.Start).Background(rowBg)
 					row.Children(func() {
 						dotCol := t.TextMuted

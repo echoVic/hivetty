@@ -1,56 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 88" width="256" height="88" fill="none">
-  <svg x="6" y="8" width="72" height="72" viewBox="-2.5 -5.5 36 36" fill="none" overflow="visible">
-    <defs>
-      <linearGradient id="ki-hivetty-wm-loS" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0" stop-color="#6BD2C7"/>
-        <stop offset="1" stop-color="#50CABD"/>
-      </linearGradient>
-      <linearGradient id="ki-hivetty-wm-upS" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0" stop-color="#B9EAE5"/>
-        <stop offset="1" stop-color="#8FDDD5"/>
-      </linearGradient>
-      <filter id="ki-hivetty-wm-sh" x="-40%" y="-40%" width="180%" height="190%" color-interpolation-filters="sRGB">
-        <feGaussianBlur in="SourceAlpha" stdDeviation="2"/>
-        <feOffset dy="2" result="o"/>
-        <feColorMatrix in="o" type="matrix" values="0 0 0 0 0.373 0 0 0 0 0.812 0 0 0 0 0.761 0 0 0 0.21 0"/>
-        <feMerge>
-          <feMergeNode/>
-          <feMergeNode in="SourceGraphic"/>
-        </feMerge>
-      </filter>
-      <filter id="ki-hivetty-wm-hi" x="-10%" y="-10%" width="120%" height="130%" color-interpolation-filters="sRGB">
-        <feColorMatrix in="SourceAlpha" type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0" result="a"/>
-        <feOffset in="a" dy="0.7"/>
-        <feGaussianBlur stdDeviation="0.35"/>
-        <feComposite in2="a" operator="arithmetic" k2="-1" k3="1"/>
-        <feColorMatrix type="matrix" values="0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0.5 0"/>
-        <feBlend in2="SourceGraphic" mode="overlay"/>
-      </filter>
-      <mask id="ki-hivetty-wm-ol0" maskUnits="userSpaceOnUse" x="-40" y="-40" width="111" height="109">
-        <rect x="-40" y="-40" width="111" height="109" fill="#fff"/>
-        <path fill="#000" fill-rule="nonzero" d="M3.85 -10.825Q6.25 -10.825 7.45 -8.747L11.3 -2.078Q12.5 0 11.3 2.078L7.45 8.747Q6.25 10.825 3.85 10.825L-3.85 10.825Q-6.25 10.825 -7.45 8.747L-11.3 2.078Q-12.5 0 -11.3 -2.078L-7.45 -8.747Q-6.25 -10.825 -3.85 -10.825Z"/>
-      </mask>
-      <mask id="ki-hivetty-wm-ol1" maskUnits="userSpaceOnUse" x="-40" y="-40" width="111" height="109">
-        <rect x="-40" y="-40" width="111" height="109" fill="#fff"/>
-        <path fill="#000" fill-rule="nonzero" d="M18.2 4.706Q20 4.706 20.9 6.265L23.6 10.941Q24.5 12.5 23.6 14.059L20.9 18.735Q20 20.294 18.2 20.294L12.8 20.294Q11 20.294 10.1 18.735L7.4 14.059Q6.5 12.5 7.4 10.941L10.1 6.265Q11 4.706 12.8 4.706Z"/>
-      </mask>
-    </defs>
-    <g filter="url(#ki-hivetty-wm-sh)">
-      <g filter="url(#ki-hivetty-wm-hi)">
-        <g transform="translate(15.5 12.5)">
-          <path d="M3.85 -10.825Q6.25 -10.825 7.45 -8.747L11.3 -2.078Q12.5 0 11.3 2.078L7.45 8.747Q6.25 10.825 3.85 10.825L-3.85 10.825Q-6.25 10.825 -7.45 8.747L-11.3 2.078Q-12.5 0 -11.3 -2.078L-7.45 -8.747Q-6.25 -10.825 -3.85 -10.825Z" fill="url(#ki-hivetty-wm-loS)"/>
-        </g>
-      </g>
-    </g>
-    <g transform="translate(15.5 12.5)">
-      <path d="M3.85 -10.825Q6.25 -10.825 7.45 -8.747L11.3 -2.078Q12.5 0 11.3 2.078L7.45 8.747Q6.25 10.825 3.85 10.825L-3.85 10.825Q-6.25 10.825 -7.45 8.747L-11.3 2.078Q-12.5 0 -11.3 -2.078L-7.45 -8.747Q-6.25 -10.825 -3.85 -10.825Z" mask="url(#ki-hivetty-wm-ol0)" stroke="#14B8A6" fill="none" stroke-width="2"/>
-    </g>
-    <g filter="url(#ki-hivetty-wm-hi)">
-      <path d="M18.2 4.706Q20 4.706 20.9 6.265L23.6 10.941Q24.5 12.5 23.6 14.059L20.9 18.735Q20 20.294 18.2 20.294L12.8 20.294Q11 20.294 10.1 18.735L7.4 14.059Q6.5 12.5 7.4 10.941L10.1 6.265Q11 4.706 12.8 4.706Z" fill="url(#ki-hivetty-wm-upS)"/>
-    </g>
-    <path d="M18.2 4.706Q20 4.706 20.9 6.265L23.6 10.941Q24.5 12.5 23.6 14.059L20.9 18.735Q20 20.294 18.2 20.294L12.8 20.294Q11 20.294 10.1 18.735L7.4 14.059Q6.5 12.5 7.4 10.941L10.1 6.265Q11 4.706 12.8 4.706Z" mask="url(#ki-hivetty-wm-ol1)" stroke="#14B8A6" fill="none" stroke-width="2"/>
-    <path d="M11.3 10.2L13.5 12.5L11.3 14.8" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" stroke="#107B83" fill="none"/>
-    <path d="M16.7 14.7Q16.7 13.5 17.9 13.5L19.1 13.5Q20.3 13.5 20.3 14.7L20.3 14.7Q20.3 15.9 19.1 15.9L17.9 15.9Q16.7 15.9 16.7 14.7Z" fill="#107B83"/>
-  </svg>
-  <text x="84" y="59" fill="#0F172A" font-family="Inter, -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', sans-serif" font-size="42" font-weight="700" letter-spacing="-1.2">Hivetty</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 230.18 52.00" width="921" height="208" fill="none">
+  <title>Hivetty</title>
+  <defs><linearGradient id="lkw-mint" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#12B5A0"/><stop offset="1" stop-color="#0A8C7B"/></linearGradient><linearGradient id="lkw-honey" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#EFAE38"/><stop offset="1" stop-color="#CE8610"/></linearGradient></defs>
+  <g transform="translate(-8.926 -16.593) scale(0.85185)"><path d="M 21 30 L 39.5 50 L 21 70" stroke="url(#lkw-mint)" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/><path d="M 69.488 33.674 L 79.276 39.326 Q 82.176 41.000 82.176 44.349 L 82.176 55.651 Q 82.176 59.000 79.276 60.674 L 69.488 66.326 Q 66.588 68.000 63.688 66.326 L 53.900 60.674 Q 51.000 59.000 51.000 55.651 L 51.000 44.349 Q 51.000 41.000 53.900 39.326 L 63.688 33.674 Q 66.588 32.000 69.488 33.674 Z" fill="url(#lkw-honey)"/></g>
+  <g transform="translate(70.734 36.846)"><path d="M3.344 0.000V-30.800H7.876V-18.612H8.580Q9.020 -19.448 9.834 -20.240Q10.648 -21.032 11.990 -21.538Q13.332 -22.044 15.400 -22.044Q17.864 -22.044 19.778 -20.944Q21.692 -19.844 22.792 -17.842Q23.892 -15.840 23.892 -13.024V0.000H19.360V-12.672Q19.360 -15.488 17.952 -16.830Q16.544 -18.172 14.080 -18.172Q11.264 -18.172 9.570 -16.324Q7.876 -14.476 7.876 -10.956V0.000ZM29.876 0.000V-21.692H34.408V0.000ZM32.164 -24.640Q30.844 -24.640 29.942 -25.498Q29.040 -26.356 29.040 -27.720Q29.040 -29.084 29.942 -29.942Q30.844 -30.800 32.164 -30.800Q33.528 -30.800 34.408 -29.942Q35.288 -29.084 35.288 -27.720Q35.288 -26.356 34.408 -25.498Q33.528 -24.640 32.164 -24.640ZM45.628 0.000 38.324 -21.692H43.120L48.884 -3.344H49.588L55.352 -21.692H60.148L52.844 0.000ZM73.964 0.616Q70.664 0.616 68.200 -0.770Q65.736 -2.156 64.350 -4.686Q62.964 -7.216 62.964 -10.560V-11.088Q62.964 -14.476 64.328 -17.006Q65.692 -19.536 68.134 -20.922Q70.576 -22.308 73.788 -22.308Q76.912 -22.308 79.266 -20.922Q81.620 -19.536 82.940 -17.072Q84.260 -14.608 84.260 -11.308V-9.592H67.584Q67.672 -6.732 69.498 -5.038Q71.324 -3.344 74.052 -3.344Q76.604 -3.344 77.902 -4.488Q79.200 -5.632 79.904 -7.128L83.644 -5.192Q83.028 -3.960 81.862 -2.596Q80.696 -1.232 78.804 -0.308Q76.912 0.616 73.964 0.616ZM67.628 -13.068H79.640Q79.464 -15.532 77.880 -16.918Q76.296 -18.304 73.744 -18.304Q71.192 -18.304 69.586 -16.918Q67.980 -15.532 67.628 -13.068Z" fill="#081715"/><g transform="translate(85.844 0)"><path d="M14.198 0.000Q11.240 0.000 9.584 -1.617Q7.927 -3.234 7.927 -6.113V-17.827H1.933V-21.692H7.927V-27.805H12.187V-21.692H20.667V-17.827H12.187V-6.113Q12.187 -3.865 14.356 -3.865H20.272V0.000ZM37.074 0.000Q34.116 0.000 32.459 -1.617Q30.803 -3.234 30.803 -6.113V-17.827H24.808V-21.692H30.803V-27.805H35.062V-21.692H43.542V-17.827H35.062V-6.113Q35.062 -3.865 37.231 -3.865H43.147V0.000ZM52.534 7.099 55.650 -1.262 47.565 -21.692H52.258L56.794 -9.466Q57.070 -8.677 57.346 -7.572Q57.622 -6.468 57.819 -5.758Q57.977 -6.468 58.253 -7.572Q58.529 -8.677 58.805 -9.466L63.065 -21.692H67.600L57.030 7.099Z" fill="#0A8C7B"/></g></g>
 </svg>

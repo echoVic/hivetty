@@ -13,6 +13,7 @@ package main
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"flag"
 	"fmt"
@@ -36,32 +37,6 @@ import (
 	"github.com/echoVic/hivetty/ctl"
 	"github.com/echoVic/hivetty/engine"
 	"github.com/echoVic/hivetty/mcp"
-)
-
-// ── Design Tokens（cmux 深色风格）──
-const (
-	tkBg           = "#0E1014"
-	tkSidebarBg    = "#14161A"
-	tkSurface      = "#1A1D24"
-	tkSurfaceHov   = "#222630"
-	tkSurfaceSel   = "#13292D"
-	tkSelBlue      = "#2563EB"
-	tkSelSub       = "#DBEAFE"
-	tkSelMuted     = "#BFDBFE"
-	tkBorder       = "#252932"
-	tkBorderStrong = "#3A4552"
-	tkText         = "#E6EDF3"
-	tkMuted        = "#8E96A4"
-	tkAccent       = "#2DD4BF"
-	tkAccentHover  = "#1FB8A5"
-	tkAccentPress  = "#17A092"
-	tkAccentText   = "#052E2B"
-	tkNotify       = "#38BDF8"
-	tkNotifyBg     = "#132238"
-	tkSuccess      = "#3FB950"
-	tkWarn         = "#F59E0B"
-	tkDanger       = "#F85149"
-	tkTerminalBg   = "#0E1014"
 )
 
 const (
@@ -130,8 +105,8 @@ func parallelTheme() *ui.Theme {
 	t.Success = ui.Hex(tkSuccess)
 	t.Selection = ui.Hex(tkAccent).Alpha(0.15)
 	t.Focus = ui.Hex(tkAccent)
-	t.Radius = 8
-	t.FontSize = 13
+	t.Radius = radiusMd
+	t.FontSize = fontSizeEmphasis
 	return t
 }
 
@@ -148,37 +123,37 @@ func parallelTerminalTheme() *terminal.Theme {
 func agentBadgeColor(name string) ui.Color {
 	switch name {
 	case "claude":
-		return ui.Hex("#E58C4B")
+		return ui.Hex(tkAgentClaude)
 	case "codex":
-		return ui.Hex("#2DD4BF")
+		return ui.Hex(tkAgentCodex)
 	case "opencode":
-		return ui.Hex("#B085F5")
+		return ui.Hex(tkAgentOpenCode)
 	case "shell":
-		return ui.Hex("#7BA7D9")
+		return ui.Hex(tkAgentShell)
 	case "demo":
-		return ui.Hex("#8B98A5")
+		return ui.Hex(tkAgentDemo)
 	default:
-		return ui.Hex("#7BA7D9")
+		return ui.Hex(tkAgentDefault)
 	}
 }
 
 // app 是窗口状态的唯一权威来源。view 是它的纯函数：
 // MyGo 在主线程上每帧调用 view；从其他 goroutine 改状态必须经 a.update / mygo.RunOnMain。
 type app struct {
-	cli         *client.Client
-	listenAddr  string
-	repoDir     string
-	homeDir     string
-	repoIsGit   bool
-	autostart   bool
-	stopDaemon  func()
-	skipDial    bool // 单测中跳过 WS 实际网络拨号
+	cli        *client.Client
+	listenAddr string
+	repoDir    string
+	homeDir    string
+	repoIsGit  bool
+	autostart  bool
+	stopDaemon func()
+	skipDial   bool // 单测中跳过 WS 实际网络拨号
 
 	workspaces []client.Workspace
-	agents   []client.Agent
-	selID    string
-	selRow   int
-	listSt   ui.ListState
+	agents     []client.Agent
+	selID      string
+	selRow     int
+	listSt     ui.ListState
 
 	// 布局状态
 	sidebarOpen bool
@@ -302,11 +277,13 @@ func (a *app) clearConfirm() {
 func stateColor(st string) ui.Color {
 	switch st {
 	case "working":
-		return ui.Hex(tkSuccess)
+		return ui.Hex(tkAccent) // 进行中 = 品牌薄荷
 	case "blocked":
-		return ui.Hex(tkWarn)
+		return ui.Hex(tkWarn) // 等待你处理 = 品牌蜂蜜
 	case "done":
-		return ui.Hex(tkAccent)
+		return ui.Hex(tkSuccess) // 完成 = 绿
+	case "error":
+		return ui.Hex(tkDanger)
 	case "exited":
 		return ui.Hex(tkMuted)
 	default:
@@ -939,7 +916,7 @@ func (a *app) openRenameCurrent() {
 }
 
 func (a *app) renameModal(c *ui.Context, t *ui.Theme) {
-	ui.Column(c).Width(420).Background(ui.Hex(tkSurface)).Radius(10).Padding(22).Gap(12).Children(func() {
+	ui.Column(c).Width(420).Background(ui.Hex(tkSurface)).Radius(radiusLg).Padding(22).Gap(12).Children(func() {
 		ui.Text(c, "重命名工作区").FontSize(16).FontWeight(uiWeightSemibold)
 		in := ui.TextInput(c.Key("rn-name"), &a.renameName).
 			Placeholder("输入工作区名称…").AutoFocus().FillWidth()
@@ -1153,17 +1130,19 @@ func (a *app) refreshAll() {
 	})
 }
 
-// ── 品牌点缀：logo mark ──
+// ── 品牌标记：终端提示符 > + 蜜色蜂巢格子 ──
+//
+// 标记把“prompt 进入一个工作区”画成一个符号：薄荷色 > 是终端提示符，
+// 蜂蜜色六边形是等待被点亮的蜂巢工作格（也是跟随提示符的光标）。
+// resources/logo-dark.svg 为同一份矢量源，App 内直接复用，避免手绘漂移。
+//
+//go:embed resources/logo-dark.svg
+var brandMarkSVG []byte
+
+var brandMark = ui.MustParseSVG(brandMarkSVG)
+
 func logoMark(c *ui.Context, size float32) {
-	ui.Box(c).Size(size, size).Draw(func(p *ui.Painter, r ui.Rect) {
-		p.Fill(r, ui.Hex(tkAccent), 6)
-		cx := r.X + r.W/2
-		y := r.Y + r.H*0.28
-		lw := r.W * 0.42
-		p.Fill(ui.Rect{X: cx - lw/2, Y: y, W: lw, H: 2.5}, ui.Hex(tkAccentText), 0)
-		p.Fill(ui.Rect{X: cx - lw*0.62, Y: y + r.H*0.22, W: lw * 1.24, H: 2.5}, ui.Hex(tkAccentText), 0)
-		p.Fill(ui.Rect{X: cx - lw/2, Y: y + r.H*0.44, W: lw, H: 2.5}, ui.Hex(tkAccentText), 0)
-	})
+	ui.Image(c, brandMark).Size(size, size)
 }
 
 func svgIcon(shapes string) *ui.SVG {
@@ -1180,7 +1159,7 @@ var (
 )
 
 func iconButton(c *ui.Context, key string, svg *ui.SVG, iconSize, w, h float32, label, tip string, fg, bg ui.Color, disabled bool, onClick func()) ui.Element {
-	btn := ui.ButtonBase(c.Key(key)).Size(w, h).Radius(6).Center().TextColor(fg).Label(label).Tooltip(tip)
+	btn := ui.ButtonBase(c.Key(key)).Size(w, h).Radius(radiusSm).Center().TextColor(fg).Label(label).Tooltip(tip)
 	if disabled {
 		btn.Disabled(true)
 	}
@@ -1367,7 +1346,7 @@ func (a *app) titleBarQuickControls(c *ui.Context, t *ui.Theme) {
 		bellEl = iconButton(c, "tb-unread", iconBell, 14, 26, 26, "通知历史", "查看通知历史（⇧⌘U 跳到未读）",
 			t.TextMuted, ui.Transparent, false, func() { a.notifyOpen = !a.notifyOpen })
 	} else {
-		bellBtn := ui.ButtonBase(c.Key("tb-unread")).Height(26).Padding(0, 8, 0, 7).Gap(4).Radius(6).Center().
+		bellBtn := ui.ButtonBase(c.Key("tb-unread")).Height(26).Padding(0, 8, 0, 7).Gap(4).Radius(radiusSm).Center().
 			Background(ui.Hex(tkNotifyBg)).TextColor(ui.Hex(tkNotify)).
 			Label(fmt.Sprintf("🔔 %d", unread)).Tooltip("查看通知历史（⇧⌘U 跳到未读）")
 		bellBtn.Children(func() {
@@ -1461,7 +1440,7 @@ func (a *app) sidebar(c *ui.Context, t *ui.Theme) {
 
 		// 极简底栏：按需 Worktree 入口 + daemon 状态点 + 刷新
 		ui.Row(c).FillWidth().Height(30).Padding(0, 8, 2, 8).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Button(c.Key("sb-new-wt"), "＋ Worktree").Height(22).Radius(5).FontSize(11).
+			ui.Button(c.Key("sb-new-wt"), "＋ Worktree").Height(22).Radius(radiusSm).FontSize(11).
 				Background(ui.Transparent).TextColor(t.TextMuted).
 				Disabled(!a.connOK).Tooltip("新建 Worktree / Agent 工作区 ⇧⌘N").
 				OnClick(a.openCreate)
@@ -1478,20 +1457,17 @@ func (a *app) sidebar(c *ui.Context, t *ui.Theme) {
 			}
 			ui.Text(c, "●").FontSize(9).TextColor(dotCol).Tooltip(dotTip)
 
-			ui.Button(c.Key("sb-refresh"), "↻").Size(22, 22).Radius(5).FontSize(11).
+			ui.Button(c.Key("sb-refresh"), "↻").Size(22, 22).Radius(radiusSm).FontSize(11).
 				Background(ui.Transparent).TextColor(t.TextMuted).
 				Label("刷新").Tooltip("刷新工作区 ⌘R").OnClick(a.refreshAll)
 		})
 	})
 }
 
-func cmuxStateMeta(st, kind string, progress *int, sel bool) (sym, label string, col ui.Color) {
+func cmuxStateMeta(st, kind string, progress *int) (sym, label string, col ui.Color) {
 	switch st {
 	case "blocked":
-		col = ui.Hex(tkWarn)
-		if sel {
-			col = ui.Hex("#FDE68A")
-		}
+		col = ui.Hex(tkWarn) // 品牌蜂蜜 = 等你处理
 		switch kind {
 		case "permission":
 			return "🔐", "Permission", col
@@ -1503,38 +1479,19 @@ func cmuxStateMeta(st, kind string, progress *int, sel bool) (sym, label string,
 			return "⏳", "Waiting", col
 		}
 	case "error":
-		col = ui.Hex(tkDanger)
-		if sel {
-			col = ui.Hex("#FCA5A5")
-		}
-		return "✕", "Error", col
+		return "✕", "Error", ui.Hex(tkDanger)
 	case "working":
-		col = ui.Hex(tkSuccess)
-		if sel {
-			col = ui.Hex("#D1FAE5")
-		}
+		col = ui.Hex(tkAccent) // 正在发生 = 品牌薄荷
 		if progress != nil {
 			return "✳", fmt.Sprintf("Working %d%%", *progress), col
 		}
 		return "✳", "Working", col
 	case "done":
-		col = ui.Hex(tkAccent)
-		if sel {
-			col = ui.Hex("#CCFBF1")
-		}
-		return "✓", "Done", col
+		return "✓", "Done", ui.Hex(tkSuccess)
 	case "exited":
-		col = ui.Hex(tkMuted)
-		if sel {
-			col = ui.Hex(tkSelSub)
-		}
-		return "○", "Exited", col
+		return "○", "Exited", ui.Hex(tkMuted)
 	default:
-		col = ui.Hex(tkMuted)
-		if sel {
-			col = ui.Hex(tkSelMuted)
-		}
-		return "●", "Idle", col
+		return "●", "Idle", ui.Hex(tkMuted)
 	}
 }
 
@@ -1544,11 +1501,14 @@ func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, s *client.Workspace) {
 	unread := s.UnreadCount > 0 && !sel
 
 	bg := ui.Transparent
-	if sel {
-		bg = ui.Hex(tkSelBlue)
-	} else if unread {
+	switch {
+	case sel:
+		bg = ui.Hex(tkSurfaceSel)
+	case s.AgentState == "blocked":
+		bg = ui.Hex(tkHoneyBg)
+	case unread:
 		bg = ui.Hex(tkNotifyBg)
-	} else if row.Hovered() {
+	case row.Hovered():
 		bg = ui.Hex(tkSurfaceHov)
 	}
 	tip := s.StateReason.Detail
@@ -1560,7 +1520,12 @@ func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, s *client.Workspace) {
 	}
 
 	card := ui.Row(c).FillWidth().Radius(t.Radius).Background(bg).Padding(9, 10, 9, 10).Tooltip(tip)
-	if unread {
+	switch {
+	case sel:
+		card = card.BorderWidth(0, 0, 0, 2).BorderColor(ui.Hex(tkAccent))
+	case s.AgentState == "blocked":
+		card = card.BorderWidth(0, 0, 0, 2).BorderColor(ui.Hex(tkHoney))
+	case unread:
 		card = card.Border(1.5, ui.Hex(tkNotify))
 	}
 	card.PopoverMenu(func(m *ui.Menu) {
@@ -1597,15 +1562,15 @@ func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, s *client.Workspace) {
 
 	titleCol := ui.Hex(tkText)
 	subCol := ui.Hex(tkMuted)
-	branchCol := ui.Hex("#A8B1C0")
-	portCol := ui.Hex("#60A5FA")
-	notifyCol := ui.Hex("#93C5FD")
+	branchCol := ui.Hex(tkBranch)
+	portCol := ui.Hex(tkPort)
+	notifyCol := ui.Hex(tkNotifyText)
 	if sel {
-		titleCol = ui.Hex("#FFFFFF")
+		titleCol = ui.Hex(tkSelTitle)
 		subCol = ui.Hex(tkSelSub)
-		branchCol = ui.Hex("#EFF6FF")
-		portCol = ui.Hex("#E0F2FE")
-		notifyCol = ui.Hex("#E0F2FE")
+		branchCol = ui.Hex(tkSelBranch)
+		portCol = ui.Hex(tkPortSel)
+		notifyCol = ui.Hex(tkNotifyTextSel)
 	}
 
 	notifySummary := ""
@@ -1669,7 +1634,7 @@ func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, s *client.Workspace) {
 			}
 
 			// 第 3 行：语义状态（🔐 Permission / ✕ Error / ✳ Working 65% / ✓ Done / ● Idle）+ Agent 徽标 + Hook/7501/进程摘要
-			sym, stLabel, stCol := cmuxStateMeta(s.AgentState, s.StatusKind, s.StatusProgress, sel)
+			sym, stLabel, stCol := cmuxStateMeta(s.AgentState, s.StatusKind, s.StatusProgress)
 			badgeAgent := s.Agent
 			if badgeAgent == "" || badgeAgent == "shell" {
 				badgeAgent = s.DetectedAgent
@@ -1685,18 +1650,11 @@ func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, s *client.Workspace) {
 				ui.Text(c, sym+" "+stLabel).FontSize(11).FontWeight(uiWeightMedium).TextColor(stCol)
 				if badgeAgent != "" && badgeAgent != "shell" {
 					agCol := agentBadgeColor(badgeAgent)
-					if sel {
-						agCol = ui.Hex(tkSelSub)
-					}
 					ui.Text(c, "["+badgeAgent+"]").FontSize(10).FontWeight(uiWeightMedium).
 						Font(uiMonoFontFamily).TextColor(agCol)
 				}
 				if extra != "" {
-					stTxtCol := ui.Hex(tkAccent)
-					if sel {
-						stTxtCol = ui.Hex("#FFFFFF")
-					}
-					ui.Text(c, "· "+shortenTabTitle(extra, 28)).FontSize(11).TextColor(stTxtCol).SingleLine()
+					ui.Text(c, "· "+shortenTabTitle(extra, 28)).FontSize(11).TextColor(ui.Hex(tkAccent)).SingleLine()
 				}
 			})
 
@@ -1706,7 +1664,7 @@ func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, s *client.Workspace) {
 				fillCol := stCol
 				trackCol := ui.Hex(tkBorder)
 				if sel {
-					trackCol = ui.Hex("#1E3A8A")
+					trackCol = ui.Hex(tkSelTrack)
 				}
 				ui.Row(c).FillWidth().Height(2).Radius(1).Background(trackCol).Children(func() {
 					if pct > 0 {
@@ -1724,7 +1682,7 @@ func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, s *client.Workspace) {
 				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 					for i := 0; i < limit; i++ {
 						sub := s.SubTasks[i]
-						_, _, subCol := cmuxStateMeta(sub.State, sub.Kind, sub.Progress, sel)
+						_, _, subCol := cmuxStateMeta(sub.State, sub.Kind, sub.Progress)
 						lbl := sub.Title
 						if lbl == "" {
 							lbl = sub.ID
@@ -1782,19 +1740,17 @@ func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, s *client.Workspace) {
 func (a *app) sidebarDiffBadge(c *ui.Context, s *client.Workspace, sel bool) {
 	wid := s.ID
 	bg := ui.Hex(tkSurface)
-	addCol := ui.Hex(tkSuccess)
-	delCol := ui.Hex(tkDanger)
+	addCol := ui.Hex(tkDiffAdd)
+	delCol := ui.Hex(tkDiffDel)
 	if sel {
-		bg = ui.Hex("#1E3A8A")
-		addCol = ui.Hex("#86EFAC")
-		delCol = ui.Hex("#FCA5A5")
+		bg = ui.Hex(tkSelBadgeBg)
 	}
 	label := fmt.Sprintf("%d 文件", s.DiffFiles)
 	if s.DiffAdd > 0 || s.DiffDel > 0 {
 		label = fmt.Sprintf("+%d −%d", s.DiffAdd, s.DiffDel)
 	}
 	tip := fmt.Sprintf("%d 个文件改动 (+%d −%d) · 点击打开 Diff 评审", s.DiffFiles, s.DiffAdd, s.DiffDel)
-	btn := ui.ButtonBase(c.Key("sb-diff-"+wid)).Height(16).Shrink(0).Padding(0, 5, 0, 5).Gap(3).Radius(4).
+	btn := ui.ButtonBase(c.Key("sb-diff-"+wid)).Height(16).Shrink(0).Padding(0, 5, 0, 5).Gap(3).Radius(radiusXs).
 		Background(bg).AlignItems(ui.Center).Label(label).Tooltip(tip)
 	btn.Children(func() {
 		if s.DiffAdd > 0 || s.DiffDel > 0 {
@@ -1834,6 +1790,7 @@ func (a *app) mainArea(c *ui.Context, t *ui.Theme) {
 	s := a.selWorkspace()
 	if s == nil {
 		ui.Column(c).Fill().Center().Gap(12).Children(func() {
+			logoMark(c, 56)
 			ui.Text(c, "还没有活跃工作区").FontSize(15).FontWeight(uiWeightSemibold)
 			ui.Text(c, "按 ⌘N 秒开终端工作区，或按 ⇧⌘N 新建 Worktree / Agent 工作区").FontSize(12).TextColor(t.TextMuted)
 			ui.Row(c).Gap(8).Children(func() {
@@ -1866,7 +1823,7 @@ func (a *app) errorState(c *ui.Context, t *ui.Theme) {
 			ui.Text(c, a.errMsg).FontSize(12).TextColor(t.TextMuted)
 		}
 		ui.Text(c, "hivetty -daemon -addr "+a.listenAddr).
-			FontSize(12).Font(a.codeFontFamily()).Background(ui.Hex(tkSurface)).Radius(6).Padding(6, 10, 6, 10)
+			FontSize(12).Font(a.codeFontFamily()).Background(ui.Hex(tkSurface)).Radius(radiusSm).Padding(6, 10, 6, 10)
 		ui.PrimaryButton(c.Key("err-reconnect"), "重连").OnClick(a.connect)
 	})
 }
@@ -1970,29 +1927,29 @@ func main() {
 	repoDir := resolveRepoDir(repoArg, layoutPath)
 	homeDir, _ := os.UserHomeDir()
 	a := &app{
-		cli:           client.New(addr),
-		listenAddr:    addr,
-		repoDir:       repoDir,
-		homeDir:       homeDir,
-		layoutPath:    layoutPath,
-		autostart:     !*noAutostart,
-		sidebarOpen:   true,
-		leftSize:      240,
-		centerPct:     60,
+		cli:            client.New(addr),
+		listenAddr:     addr,
+		repoDir:        repoDir,
+		homeDir:        homeDir,
+		layoutPath:     layoutPath,
+		autostart:      !*noAutostart,
+		sidebarOpen:    true,
+		leftSize:       240,
+		centerPct:      60,
 		termViews:      map[string]*termEntry{},
 		workspaceUIs:   map[string]*workspaceUI{},
 		termFontSize:   defaultTermFontSize,
 		termLineHeight: defaultTermLineHeight,
-		diffMap:       map[string]*client.Diff{},
-		diffFile:      map[string]string{},
-		diffCwd:       map[string]string{},
-		diffLoad:      map[string]bool{},
-		diffStates:    map[string]*parsedFileDiff{},
-		comments:      map[string][]*diffComment{},
-		prevStates:    map[string]string{},
-		blockedNotify: map[string]time.Time{},
-		errorNotify:   map[string]time.Time{},
-		pendingSplits: map[string]splitDir{},
+		diffMap:        map[string]*client.Diff{},
+		diffFile:       map[string]string{},
+		diffCwd:        map[string]string{},
+		diffLoad:       map[string]bool{},
+		diffStates:     map[string]*parsedFileDiff{},
+		comments:       map[string][]*diffComment{},
+		prevStates:     map[string]string{},
+		blockedNotify:  map[string]time.Time{},
+		errorNotify:    map[string]time.Time{},
+		pendingSplits:  map[string]splitDir{},
 	}
 	a.loadLayoutState()
 
