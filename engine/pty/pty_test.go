@@ -2,6 +2,8 @@ package pty
 
 import (
 	"bytes"
+	"encoding/base64"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -265,22 +267,125 @@ func TestMergeEnvAndZshIntegration(t *testing.T) {
 func TestOSC7CwdTracking(t *testing.T) {
 	var p oscParser
 	// 跨两次 feed 的 BEL 终结 + 空格转义
-	if cwd, _ := p.feed([]byte("\x1b]7;file://macbook/Users/dev/my")); cwd != "" {
+	if cwd, _, _, _ := p.feed([]byte("\x1b]7;file://macbook/Users/dev/my")); cwd != "" {
 		t.Fatalf("未闭合序列不应提前产出: %q", cwd)
 	}
-	if cwd, _ := p.feed([]byte("%20repo\x07trailing")); cwd != "/Users/dev/my repo" {
+	if cwd, _, _, _ := p.feed([]byte("%20repo\x07trailing")); cwd != "/Users/dev/my repo" {
 		t.Fatalf("期望 /Users/dev/my repo，实际 %q", cwd)
 	}
 	// OSC 0 / OSC 2 标题识别（BEL 与 ST）
-	if cwd, title := p.feed([]byte("\x1b]0;agy --conversation=abc\x07")); cwd != "" || title != "agy --conversation=abc" {
+	if cwd, title, _, _ := p.feed([]byte("\x1b]0;agy --conversation=abc\x07")); cwd != "" || title != "agy --conversation=abc" {
 		t.Fatalf("OSC 0 标题解析异常: cwd=%q title=%q", cwd, title)
 	}
-	if _, title := p.feed([]byte("\x1b]2;claude\x1b\\")); title != "claude" {
+	if _, title, _, _ := p.feed([]byte("\x1b]2;claude\x1b\\")); title != "claude" {
 		t.Fatalf("OSC 2 (ST) 标题解析异常: title=%q", title)
 	}
 	// ST (\x1b\\) 终结 OSC 7
-	if cwd, _ := p.feed([]byte("\x1b]7;file://localhost/tmp/work/\x1b\\")); cwd != "/tmp/work" {
+	if cwd, _, _, _ := p.feed([]byte("\x1b]7;file://localhost/tmp/work/\x1b\\")); cwd != "/tmp/work" {
 		t.Fatalf("ST 终结解析失败，实际 %q", cwd)
+	}
+	// OSC 133 C/D 命令边界解析
+	if _, _, evs, _ := p.feed([]byte("\x1b]133;C\x07output\x1b]133;D;2\x07")); len(evs) != 2 || evs[0] != "C" || evs[1] != "D;2" {
+		t.Fatalf("OSC 133 解析异常: %v", evs)
+	}
+	// OSC 7501 序列识别
+	if _, _, _, ev7501 := p.feed([]byte("\x1b]7501;state=working:progress=42\x1b\\")); len(ev7501) != 1 || ev7501[0] != "state=working:progress=42" {
+		t.Fatalf("OSC 7501 识别异常: %v", ev7501)
+	}
+}
+
+func TestOSC7501ParsingLimitsAndCapabilityQuery(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+
+	// 1. 合法能力查询与状态报文
+	if _, _, isQuery, ok := parseOSC7501("?", now); !ok || !isQuery {
+		t.Fatalf("? 应识别为能力查询: isQuery=%v ok=%v", isQuery, ok)
+	}
+
+	b64Title := base64.StdEncoding.EncodeToString([]byte("需要工具授权"))
+	b64Msg := base64.StdEncoding.EncodeToString([]byte("Allow Bash(go test ./...)?"))
+	st, isClear, isQuery, ok := parseOSC7501(
+		"state=blocked:kind=permission:app=claude:progress=65:title="+b64Title+":msg="+b64Msg+":ignored=foo",
+		now,
+	)
+	if !ok || isClear || isQuery {
+		t.Fatalf("合法 blocked 报文解析失败: ok=%v clear=%v query=%v", ok, isClear, isQuery)
+	}
+	if st.State != "blocked" || st.Kind != "permission" || st.App != "claude" || st.Progress == nil || *st.Progress != 65 ||
+		st.Title != "需要工具授权" || st.Message != "Allow Bash(go test ./...)? "[:len("Allow Bash(go test ./...)?")] {
+		t.Fatalf("parsed ProgramStatus 字段不符合预期: %+v", st)
+	}
+
+	// 2. 无效字段与越界长度必须整条丢弃
+	invalids := []string{
+		"",
+		"app=claude",                          // 缺少 state
+		"state=bogus",                         // 非法 state
+		"state=blocked:kind=weird",            // 非法 kind
+		"state=working:progress=101",          // 越界进度
+		"state=working:progress=-1",           // 负进度
+		"state=working:id=bad/seg/with spaces", // id 含非法字符
+		"state=working:id=a/b/c/d/e/f/g/h/i",  // id 超过 8 层
+		"state=working:app=invalid app!",      // app 含非法字符
+		"state=working:title=***notbase64***", // title 非法 base64
+		"state=working:title=" + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("a"), 200)), // title 解码超 192B
+		"state=working:msg=" + strings.Repeat("A", 2800),                                         // msg 编码超 2732B
+		strings.Repeat("x", maxOSC7501RawLen+1),                                                  // 总长超限
+	}
+	for _, raw := range invalids {
+		if _, _, _, valid := parseOSC7501(raw, now); valid {
+			t.Fatalf("非法 OSC 7501 报文应被丢弃: %q", raw)
+		}
+	}
+
+	// 3. Session 子任务存储、前缀清理与 clear
+	s := &Session{scroll: newRingBuf(64)}
+	sub1, _, _, ok1 := parseOSC7501("state=working:id=build/lint:app=make:progress=20", now)
+	sub2, _, _, ok2 := parseOSC7501("state=done:id=build/unit:app=go", now.Add(time.Second))
+	sub3, _, _, ok3 := parseOSC7501("state=error:id=deploy:app=tf", now.Add(2*time.Second))
+	if !ok1 || !ok2 || !ok3 {
+		t.Fatalf("子任务解析失败")
+	}
+	s.applyOSC7501Locked(st, false)
+	s.applyOSC7501Locked(sub1, false)
+	s.applyOSC7501Locked(sub2, false)
+	s.applyOSC7501Locked(sub3, false)
+
+	root, subs := s.ProgramStatus()
+	if root == nil || root.State != "blocked" || len(subs) != 3 || subs[0].ID != "build/lint" {
+		t.Fatalf("ProgramStatus 返回异常: root=%+v subs=%+v", root, subs)
+	}
+	// 按父路径 build 清理应同时移除 build/lint 与 build/unit，保留 deploy
+	clrSub, clrFlag, _, okClr := parseOSC7501("state=clear:id=build", now)
+	if !okClr || !clrFlag {
+		t.Fatal("sub clear 解析失败")
+	}
+	s.applyOSC7501Locked(clrSub, true)
+	_, subs = s.ProgramStatus()
+	if len(subs) != 1 || subs[0].ID != "deploy" {
+		t.Fatalf("前缀清理后应只剩 deploy，实际 %+v", subs)
+	}
+
+	// 4. 真实 PTY：发出 ESC ] 7501 ; ? BEL 后能收到 CapabilityReply 且不修改 LastInputAt
+	probeScript := fmt.Sprintf(
+		`stty raw -echo; printf '\033]7501;?\007'; printf 'CAP='; dd bs=1 count=%d 2>/dev/null; exit 0`,
+		len(OSC7501CapabilityReply),
+	)
+	ps, err := Spawn(t.TempDir(), nil, 80, 24, []string{"/bin/sh", "-c", probeScript})
+	if err != nil {
+		t.Fatalf("Spawn capability probe: %v", err)
+	}
+	defer ps.Close()
+	select {
+	case <-ps.Done():
+	case <-time.After(4 * time.Second):
+		t.Fatalf("等待能力探测退出超时，scrollback=%q", ps.Scrollback())
+	}
+	if !bytes.Contains(ps.Scrollback(), []byte("CAP="+OSC7501CapabilityReply)) {
+		t.Fatalf("PTY 应收到 OSC 7501 能力回包，scrollback=%q", ps.Scrollback())
+	}
+	if !ps.LastInputAt().IsZero() {
+		t.Fatalf("能力探测回包不应修改 LastInputAt，实际 %v", ps.LastInputAt())
 	}
 }
 

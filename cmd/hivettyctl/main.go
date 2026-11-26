@@ -9,15 +9,21 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
+	"github.com/echoVic/hivetty/client"
+	"github.com/echoVic/hivetty/ctl"
 	"github.com/echoVic/hivetty/engine"
+	"github.com/echoVic/hivetty/mcp"
 )
 
 func defaultCTLAddr() string {
@@ -44,7 +50,18 @@ func main() {
 	}
 
 	base := "http://" + *addr
+	if ctl.IsSubcommand(args[0]) {
+		os.Exit(ctl.Run(*addr, args, os.Stdout, os.Stderr))
+	}
 	switch args[0] {
+	case "mcp":
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+		if err := mcp.ServeStdio(ctx, client.New(*addr), os.Stdin, os.Stdout); err != nil {
+			fatal(err)
+		}
+	case "events":
+		ctlEvents(base, args[1:])
 	case "hook", "hooks":
 		if err := engine.RunHookCLI(args); err != nil {
 			fatal(err)
@@ -68,8 +85,16 @@ func main() {
 
 func usage() {
 	fmt.Fprint(os.Stderr, `用法:
+  hivettyctl ls [-json]                      列出工作区与各窗格状态
+  hivettyctl split [-v|-h] [-json] [-- cmd]  在当前或指定工作区快速分屏新开终端
+  hivettyctl run [-split h|v] [-wait] [-- cmd]  在可见终端运行命令并可选等待结果
+  hivettyctl capture [-lines N] [-json]      读取终端尾部输出
+  hivettyctl send [-paste] [-submit] <text>  向终端发送输入/回车/Ctrl-C
+  hivettyctl wait [-states S] [-pattern RE]  阻塞等待终端达到目标状态
   hivettyctl agents                          列出已注册 agent（含可用性）
-  hivettyctl workspaces ...                  管理终端工作区（短别名 ws）
+  hivettyctl workspaces ...                  管理与编排终端工作区（短别名 ws）
+  hivettyctl events [-wid ws-xxx]            订阅 SSE 实时事件流（NDJSON 输出）
+  hivettyctl mcp                             启动 JSON-RPC 2.0 Stdio MCP Server
   hivettyctl notify [-title T] <msg>         向当前/指定工作区发通知
   hivettyctl set-status [text]               更新工作区侧栏状态标签
   hivettyctl hooks <status|install|uninstall>  配置 Claude Code / Codex Hook

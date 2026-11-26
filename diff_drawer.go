@@ -253,17 +253,17 @@ func (a *app) diffDrawer(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 		// 抽屉头（与左侧栏及顶部终端标签栏 38px 齐平）
 		ui.Row(c).FillWidth().Height(titleBarHeight).Padding(0, 12, 0, 12).Gap(8).AlignItems(ui.Center).
 			BorderWidth(0, 0, 1, 0).BorderColor(t.Border).DragWindow().Children(func() {
-			ui.Text(c, "Diff 评审").FontSize(13).Bold()
+			ui.Text(c, "Diff 评审").FontSize(13).FontWeight(uiWeightSemibold)
 			if curDir != "" {
 				dirLabel := a.shortHomePath(curDir)
 				if s.Branch != "" {
 					dirLabel += " · " + s.Branch
 				}
-				ui.Text(c, dirLabel).FontSize(11).Font("monospace").TextColor(t.TextMuted).SingleLine().Tooltip(curDir)
+				ui.Text(c, dirLabel).FontSize(11).Font(uiMonoFontFamily).TextColor(t.TextMuted).SingleLine().Tooltip(curDir)
 			}
 			if d != nil && len(d.Files) > 0 {
 				ui.Textf(c, "%d 文件 · +%d −%d", len(d.Files), d.Add, d.Del).
-					FontSize(11).TextColor(t.TextMuted)
+					FontSize(11).FontFeatures("tnum").TextColor(t.TextMuted)
 			}
 			ui.Spacer(c)
 			ui.Button(c.Key("diff-close"), "✕").Size(24, 24).Label("关闭 Diff 抽屉").
@@ -324,6 +324,8 @@ func (a *app) diffDrawer(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 				st.Layout = editor.DiffUnified
 			}
 			st.Wrap = a.diffWrap
+			st.Font = a.diffFont()
+			st.LineHeight = 1.5
 			st.Theme = diffTheme(t)
 			a.wireDiffAnnotations(s.ID, curFile.Path, pd)
 		}
@@ -446,7 +448,8 @@ func (a *app) wireDiffAnnotations(sid, file string, pd *parsedFileDiff) {
 				}
 
 				ui.Row(ac).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Textf(ac, "L%d", cm.FileLine).FontSize(10).Font("monospace").
+					ui.Textf(ac, "L%d", cm.FileLine).FontSize(10).FontWeight(uiWeightMedium).
+						Font(uiMonoFontFamily).FontFeatures("tnum").
 						TextColor(ui.Hex(tkAccent)).Padding(1, 5, 1, 5).Radius(4).
 						Background(ui.Hex(tkAccent).Alpha(0.15))
 					ui.Spacer(ac)
@@ -461,7 +464,7 @@ func (a *app) wireDiffAnnotations(sid, file string, pd *parsedFileDiff) {
 							a.deleteComment(sid, cm.ID)
 						})
 				})
-				ui.Text(ac, cm.Body).FontSize(12).TextColor(t.Text)
+				ui.Text(ac, cm.Body).FontSize(12).LineHeight(1.45).TextColor(t.Text)
 			})
 	}
 }
@@ -495,9 +498,11 @@ func (a *app) diffFileStrip(c *ui.Context, t *ui.Theme, sid string, files []clie
 				item = item.Border(1, ui.Hex(tkAccent).Alpha(0.6))
 			}
 			item.Children(func() {
-				ui.Textf(row.Context, "+%d", f.Add).FontSize(11).Font("monospace").TextColor(ui.Hex(tkSuccess))
-				ui.Textf(row.Context, "−%d", f.Del).FontSize(11).Font("monospace").TextColor(ui.Hex(tkDanger))
-				ui.Text(row.Context, shortPath(f.Path)).FontSize(11).Font("monospace").TextColor(fg).SingleLine().Grow(1)
+				ui.Textf(row.Context, "+%d", f.Add).FontSize(11).FontWeight(uiWeightMedium).
+					Font(uiMonoFontFamily).FontFeatures("tnum").TextColor(ui.Hex(tkSuccess))
+				ui.Textf(row.Context, "−%d", f.Del).FontSize(11).FontWeight(uiWeightMedium).
+					Font(uiMonoFontFamily).FontFeatures("tnum").TextColor(ui.Hex(tkDanger))
+				ui.Text(row.Context, shortPath(f.Path)).FontSize(11).Font(a.codeFontFamily()).TextColor(fg).SingleLine().Grow(1)
 			})
 		})
 
@@ -515,8 +520,8 @@ func (a *app) diffFallbackView(c *ui.Context, t *ui.Theme, f client.DiffFile) {
 		}
 		for _, ln := range strings.Split(f.Content, "\n") {
 			ui.Row(c).Gap(6).Children(func() {
-				ui.Text(c, diffSign(ln)).FontSize(12).Font("monospace").TextColor(diffLineColor(t, ln))
-				ui.Text(c, ln).FontSize(12).Font("monospace").TextColor(diffLineColor(t, ln))
+				ui.Text(c, diffSign(ln)).FontSize(12).LineHeight(1.45).Font(a.codeFontFamily()).TextColor(diffLineColor(t, ln))
+				ui.Text(c, ln).FontSize(12).LineHeight(1.45).Font(a.codeFontFamily()).TextColor(diffLineColor(t, ln))
 			})
 		}
 	})
@@ -526,7 +531,7 @@ func (a *app) sendBackBar(c *ui.Context, t *ui.Theme, s *client.Workspace, saved
 	ui.Column(c).FillWidth().Padding(8, 10, 8, 10).Gap(6).
 		Background(ui.Hex(tkSurfaceHov)).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
 		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Textf(c, "%d 条批注待回传", len(saved)).FontSize(12).Bold().TextColor(ui.Hex(tkAccent))
+			ui.Textf(c, "%d 条批注待回传", len(saved)).FontSize(12).FontWeight(uiWeightSemibold).TextColor(ui.Hex(tkAccent))
 			ui.Spacer(c)
 			ui.Button(c.Key("sb-clear"), "清空").Height(24).Radius(5).FontSize(11).
 				OnClick(func() {
@@ -585,7 +590,7 @@ func (a *app) reviewFooter(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 	ui.Row(c).FillWidth().Height(44).Padding(0, 10, 0, 10).Gap(6).AlignItems(ui.Center).
 		BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
 		if s.ReviewState == "merged" {
-			ui.Textf(c, "✔ 已合并回 %s", base).FontSize(12).Bold().TextColor(ui.Hex(tkSuccess))
+			ui.Textf(c, "✔ 已合并回 %s", base).FontSize(12).FontWeight(uiWeightSemibold).TextColor(ui.Hex(tkSuccess))
 			ui.Spacer(c)
 			ui.Button(c.Key("rv-archive"), "归档并清理 Worktree").Height(28).Radius(6).FontSize(12).
 				TextColor(ui.Hex(tkDanger)).

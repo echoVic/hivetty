@@ -29,13 +29,28 @@ func TestParseClaudeAndCodexHookPayloads(t *testing.T) {
 		t.Fatalf("Notification permission_prompt 解析异常: %+v", ev)
 	}
 
-	ev = ParseClaudeHookPayload("", []byte(`{"hook_event_name":"Stop","last_assistant_message":"已修复测试并验证通过。\n补充说明"}`))
-	if ev.State != AgentStateIdle || ev.Detail != "Task completed" || !ev.Notify || ev.Body != "已修复测试并验证通过。" {
+	ev = ParseClaudeHookPayload("", []byte(`{"hook_event_name":"SessionStart","session_id":"sess-claude-001"}`))
+	if ev.State != AgentStateIdle || ev.SessionID != "sess-claude-001" {
+		t.Fatalf("SessionStart 解析异常: %+v", ev)
+	}
+
+	ev = ParseClaudeHookPayload("", []byte(`{"hook_event_name":"Notification","notification_type":"idle_prompt","message":"Idle"}`))
+	if ev.State != AgentStateIdle {
+		t.Fatalf("Notification idle_prompt 应保持 idle: %+v", ev)
+	}
+
+	ev = ParseClaudeHookPayload("", []byte(`{"hook_event_name":"SessionEnd"}`))
+	if ev.State != AgentStateIdle {
+		t.Fatalf("SessionEnd 应保持 idle: %+v", ev)
+	}
+
+	ev = ParseClaudeHookPayload("", []byte(`{"hook_event_name":"Stop","session_id":"sess-claude-001","last_assistant_message":"已修复测试并验证通过。\n补充说明"}`))
+	if ev.State != AgentStateDone || ev.Detail != "Task completed" || ev.SessionID != "sess-claude-001" || !ev.Notify || ev.Body != "已修复测试并验证通过。" {
 		t.Fatalf("Stop 解析异常: %+v", ev)
 	}
 
-	ev = ParseCodexHookPayload(`{"type":"agent-turn-complete","last-assistant-message":"Done building feature\nsecond line"}`, nil)
-	if ev.State != AgentStateIdle || ev.Agent != "codex" || !ev.Notify || ev.Body != "Done building feature" {
+	ev = ParseCodexHookPayload(`{"type":"agent-turn-complete","thread-id":"thread-codex-99","last-assistant-message":"Done building feature\nsecond line"}`, nil)
+	if ev.State != AgentStateDone || ev.Agent != "codex" || ev.SessionID != "thread-codex-99" || !ev.Notify || ev.Body != "Done building feature" {
 		t.Fatalf("Codex agent-turn-complete 解析异常: %+v", ev)
 	}
 

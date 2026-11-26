@@ -6,13 +6,17 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/echoVic/hivetty/engine"
@@ -20,9 +24,11 @@ import (
 )
 
 var (
-	port = flag.Int("port", 18080, "监听端口（仅绑定 127.0.0.1）")
-	repo = flag.String("repo", "", "自定义仓库目录（空则使用演示仓库）")
-	demo = flag.Bool("demo", false, "启动时自动初始化演示仓库并创建两个 demo worktree 工作区")
+	port      = flag.Int("port", 18080, "监听端口（仅绑定 127.0.0.1）")
+	repo      = flag.String("repo", "", "自定义仓库目录（空则使用演示仓库）")
+	demo      = flag.Bool("demo", false, "启动时自动初始化演示仓库并创建两个 demo worktree 工作区")
+	stateFile = flag.String("state", "", "daemon 持久化状态文件路径（默认自动按端口保存，-demo 模式禁用）")
+	noRestore = flag.Bool("no-restore", false, "启动时不自动恢复持久化工作区")
 )
 
 // agentFlag 收集可重复的 -agent 参数（自定义 agent 注册）。
@@ -80,6 +86,24 @@ func main() {
 	addr := fmt.Sprintf("127.0.0.1:%d", *port)
 	wm := engine.NewWorkspaceManager(orch, agents)
 	wm.SetDaemonAddr(addr)
+	defer wm.CloseAll()
+
+	if !*demo {
+		stPath := strings.TrimSpace(*stateFile)
+		if stPath == "" && os.Getenv("HIVETTY_NO_STATE") != "1" {
+			stPath = engine.DefaultDaemonStatePath(addr)
+		}
+		if stPath != "" {
+			wm.SetStatePath(stPath)
+			if !*noRestore {
+				if n, rerr := wm.Restore(); rerr != nil {
+					log.Printf("hivettyd: 恢复持久化工作区失败: %v", rerr)
+				} else if n > 0 {
+					log.Printf("hivettyd: 已恢复 %d 个持久化工作区", n)
+				}
+			}
+		}
+	}
 
 	if *demo {
 		if err := orch.InitDemoRepo(); err != nil {
@@ -110,8 +134,26 @@ func main() {
 		Handler:           server.NewStandaloneMux(orch, wm),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
-	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		log.Fatal(err)
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	errCh := make(chan error, 1)
+	go func() {
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+		close(errCh)
+	}()
+
+	select {
+	case <-ctx.Done():
+		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutCtx)
+	case err := <-errCh:
+		if err != nil {
+			log.Fatal(err)
+		}
 	}
 }
 

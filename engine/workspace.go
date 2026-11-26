@@ -22,6 +22,8 @@ const (
 
 	AgentStateWorking = "working"
 	AgentStateBlocked = "blocked"
+	AgentStateError   = "error"
+	AgentStateDone    = "done"
 	AgentStateIdle    = "idle"
 	AgentStateExited  = "exited"
 
@@ -34,12 +36,15 @@ const (
 	MainTerminalID = "agent"
 )
 
+// ProgramStatus 透出经 OSC 7501 上报的结构化状态。
+type ProgramStatus = pty.ProgramStatus
+
 // ErrNotApproved 表示工作区尚未评审通过，不允许合并（合并闸永远在人）。
 var ErrNotApproved = errors.New("engine: 工作区尚未评审通过，不能合并")
 
 // StateReason 解释一次 agent_state 判定的依据（供 GUI 悬停查看）。
 type StateReason struct {
-	Source string    `json:"source"` // "hook" | "heuristic" | "process"
+	Source string    `json:"source"` // "osc7501" | "hook" | "heuristic" | "process" | "osc133"
 	Rule   string    `json:"rule,omitempty"`
 	Detail string    `json:"detail"`
 	At     time.Time `json:"at"`
@@ -47,12 +52,26 @@ type StateReason struct {
 
 // WorkspaceTerminal 是工作区里的一个 PTY 终端。
 type WorkspaceTerminal struct {
-	ID        string
-	Role      string // "agent" | "shell"
-	Title     string
-	PTY       *pty.Session
-	Gen       int // 主终端每次重启 +1，客户端据此重连
-	CreatedAt time.Time
+	ID             string
+	Role           string // "agent" | "shell"
+	Title          string
+	InitialDir     string
+	PTY            *pty.Session
+	Gen            int // 主终端每次重启 +1，客户端据此重连
+	AgentSessionID string
+	ResumeAgent    string
+	Resumed        bool
+	CreatedAt      time.Time
+
+	detectedAgent string
+	activeCmd     string
+	hookState     string
+	hookEpoch     int
+	hookAt        time.Time
+	hookInfo      string
+	hookAgent     string
+	lastState     string
+	lastProgRev   uint64
 }
 
 // SendBackComment 是评审时挂在 diff 某行上的批注。
@@ -66,18 +85,28 @@ type SendBackComment struct {
 
 // TerminalInfo 是终端的只读快照。
 type TerminalInfo struct {
-	ID        string
-	Role      string
-	Title     string
-	Cwd       string
-	Branch    string
-	Dirty     bool
-	LiveTitle string
-	Alive     bool
-	ExitCode  int
-	Gen       int
-	Cols      int
-	Rows      int
+	ID             string
+	Role           string
+	Title          string
+	Cwd            string
+	Branch         string
+	Dirty          bool
+	LiveTitle      string
+	Alive          bool
+	ExitCode       int
+	Gen            int
+	Cols           int
+	Rows           int
+	AgentState     string
+	ActiveCmd      string
+	DetectedAgent  string
+	StateReason    StateReason
+	StatusKind     string
+	StatusProgress *int
+	SubTasks       []ProgramStatus
+	AgentSessionID string
+	ResumeAgent    string
+	Resumed        bool
 }
 
 // DirEntry 记录工作区里各窗格聚合去重后的目录、Git 分支与脏状态。
@@ -115,6 +144,12 @@ type WorkspaceInfo struct {
 	ActiveCmd                          string
 	DetectedAgent                      string
 	StateReason                        StateReason
+	StatusKind                         string
+	StatusProgress                     *int
+	SubTasks                           []ProgramStatus
+	AgentSessionID                     string
+	ResumeAgent                        string
+	Resumed                            bool
 	Terminals                          []TerminalInfo
 	Alive                              bool
 	ExitCode                           int
@@ -182,6 +217,14 @@ type WorkspaceManager struct {
 	daemonAddr  string
 	shimDir     string
 	shimsSynced bool
+	statePath   string
+
+	eventMu     sync.Mutex
+	eventSeq    uint64
+	eventSubs   map[chan Event]struct{}
+	watcherStop chan struct{}
+	watcherOnce sync.Once
+	closed      bool
 }
 
 // SetDaemonAddr 记录 daemon 对外 HTTP 地址，用于向新建 PTY 注入 HIVETTY_ADDR 环境变量。
@@ -492,12 +535,24 @@ func (m *WorkspaceManager) Create(req CreateWorkspaceRequest) (*Workspace, error
 			dir: {branch: branch, dirty: initDirty, at: now},
 		},
 		terminals: []*WorkspaceTerminal{{
-			ID: MainTerminalID, Role: "agent", Title: req.Agent, PTY: ps, CreatedAt: now,
+			ID: MainTerminalID, Role: "agent", Title: req.Agent, InitialDir: dir, PTY: ps, lastState: AgentStateIdle, CreatedAt: now,
 		}},
 	}
 	m.mu.Lock()
 	m.workspaces[id] = w
 	m.mu.Unlock()
+
+	m.watchTerminalExit(w, w.main())
+	m.ensureWatcher()
+	m.saveStateBestEffort()
+	m.PublishEvent(Event{
+		Type:        EventWorkspaceCreated,
+		WorkspaceID: w.ID,
+		TerminalID:  MainTerminalID,
+		State:       AgentStateIdle,
+		At:          now,
+		Data:        map[string]any{"name": w.Name, "agent": w.Agent, "kind": w.Kind, "dir": w.Dir},
+	})
 
 	// 预填 prompt：等终端就绪（首次输出后连续静默）再 bracketed paste，不自动回车。
 	if req.Prompt != "" {
@@ -550,6 +605,8 @@ func (m *WorkspaceManager) List() []*Workspace {
 
 // CloseAll 停止全部工作区的所有终端（daemon 退出、测试清理用）。
 func (m *WorkspaceManager) CloseAll() {
+	m.stopWatcher()
+	m.saveStateBestEffort()
 	for _, w := range m.List() {
 		for _, t := range w.Terminals() {
 			_ = t.PTY.StopGraceful(300 * time.Millisecond)
@@ -602,13 +659,26 @@ func (s *Workspace) Terminal(tid string) (*WorkspaceTerminal, error) {
 	return nil, fmt.Errorf("未知终端 %s", tid)
 }
 
+func (s *Workspace) terminalLocked(tid string) *WorkspaceTerminal {
+	if tid == "" || tid == MainTerminalID {
+		return s.terminals[0]
+	}
+	for _, t := range s.terminals {
+		if t.ID == tid {
+			return t
+		}
+	}
+	return s.terminals[0]
+}
+
 // ApplyHook 记录 agent 经 hook 上报的状态；epoch > 0 且与当前派活编号不符时整条丢弃。
 func (s *Workspace) ApplyHook(epoch int, state, detail string) bool {
 	switch state {
-	case AgentStateWorking, AgentStateBlocked, AgentStateIdle:
+	case AgentStateWorking, AgentStateBlocked, AgentStateError, AgentStateDone, AgentStateIdle:
 	default:
 		return false
 	}
+	now := time.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if epoch > 0 && epoch != s.Epoch {
@@ -617,17 +687,21 @@ func (s *Workspace) ApplyHook(epoch int, state, detail string) bool {
 	if epoch <= 0 {
 		epoch = s.Epoch
 	}
-	s.hookState, s.hookEpoch, s.hookAt, s.hookInfo = state, epoch, time.Now(), detail
+	s.hookState, s.hookEpoch, s.hookAt, s.hookInfo = state, epoch, now, detail
+	if len(s.terminals) > 0 && s.terminals[0] != nil {
+		t := s.terminals[0]
+		t.hookState, t.hookEpoch, t.hookAt, t.hookInfo = state, epoch, now, detail
+	}
 	return true
 }
 
-// ApplyHookEvent 处理完整的 HookEvent（支持 state 上报、agent 识别、通知、状态文案与已读控制）。
+// ApplyHookEvent 处理完整的 HookEvent（支持按 TerminalID 路由 state、session_id 捕获、通知、状态文案与已读控制）。
 func (m *WorkspaceManager) ApplyHookEvent(ev HookEvent) (bool, error) {
 	if ev.State != "" {
 		switch ev.State {
-		case AgentStateWorking, AgentStateBlocked, AgentStateIdle:
+		case AgentStateWorking, AgentStateBlocked, AgentStateError, AgentStateDone, AgentStateIdle:
 		default:
-			return false, fmt.Errorf("hook 只能上报 working / blocked / idle，收到 %q", ev.State)
+			return false, fmt.Errorf("hook 只能上报 working / blocked / error / done / idle，收到 %q", ev.State)
 		}
 	}
 	s, err := m.Get(strings.TrimSpace(ev.WorkspaceID))
@@ -635,20 +709,60 @@ func (m *WorkspaceManager) ApplyHookEvent(ev HookEvent) (bool, error) {
 		return false, err
 	}
 	now := time.Now()
+	var (
+		target         *WorkspaceTerminal
+		prevState      string
+		sessionChanged bool
+		notified       bool
+		notifyTitle    string
+		notifyBody     string
+	)
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if ev.Epoch > 0 && ev.Epoch != s.Epoch {
+		s.mu.Unlock()
 		return false, nil
 	}
-	if ev.State != "" {
-		s.hookState = ev.State
-		s.hookEpoch = s.Epoch
-		s.hookAt = now
-		s.hookInfo = strings.TrimSpace(ev.Detail)
+	target = s.terminalLocked(strings.TrimSpace(ev.TerminalID))
+	if target != nil {
+		prevState = target.lastState
+	}
+	if ev.State != "" && target != nil {
+		detail := strings.TrimSpace(ev.Detail)
+		target.hookState = ev.State
+		target.hookEpoch = s.Epoch
+		target.hookAt = now
+		target.hookInfo = detail
 		if ag := strings.TrimSpace(ev.Agent); ag != "" {
-			s.hookAgent = ag
-		} else if ev.State == AgentStateIdle && s.hookInfo == "" {
-			s.hookAgent = ""
+			target.hookAgent = ag
+		} else if ev.State == AgentStateIdle && target.hookInfo == "" {
+			target.hookAgent = ""
+		}
+		if len(s.terminals) > 0 && target == s.terminals[0] {
+			s.hookState = ev.State
+			s.hookEpoch = s.Epoch
+			s.hookAt = now
+			s.hookInfo = detail
+			s.hookAgent = target.hookAgent
+		}
+	}
+	if sid := strings.TrimSpace(ev.SessionID); sid != "" && target != nil {
+		if target.AgentSessionID != sid {
+			target.AgentSessionID = sid
+			sessionChanged = true
+		}
+		rAg := strings.TrimSpace(ev.Agent)
+		if rAg == "" || !SupportsNativeResume(rAg) {
+			if SupportsNativeResume(s.Agent) {
+				rAg = s.Agent
+			} else if SupportsNativeResume(target.detectedAgent) {
+				rAg = target.detectedAgent
+			} else if SupportsNativeResume(target.hookAgent) {
+				rAg = target.hookAgent
+			}
+		}
+		if rAg != "" && target.ResumeAgent != rAg {
+			target.ResumeAgent = rAg
+			sessionChanged = true
 		}
 	}
 	if ev.ClearRead {
@@ -661,12 +775,45 @@ func (m *WorkspaceManager) ApplyHookEvent(ev HookEvent) (bool, error) {
 		s.statusText = strings.TrimSpace(*ev.StatusText)
 	}
 	if ev.Notify {
-		title := strings.TrimSpace(ev.Title)
-		body := strings.TrimSpace(ev.Body)
-		if title != "" || body != "" {
+		notifyTitle = strings.TrimSpace(ev.Title)
+		notifyBody = strings.TrimSpace(ev.Body)
+		if notifyTitle != "" || notifyBody != "" {
 			s.unread++
-			s.lastNotify = &WorkspaceNotification{Title: title, Body: body, At: now}
+			s.lastNotify = &WorkspaceNotification{Title: notifyTitle, Body: notifyBody, At: now}
+			notified = true
 		}
+	}
+	s.mu.Unlock()
+
+	if sessionChanged {
+		m.saveStateBestEffort()
+	}
+	if target != nil {
+		cur, reason := s.DetectTerminalState(target)
+		s.mu.Lock()
+		target.lastState = cur
+		s.mu.Unlock()
+		if cur != prevState || ev.State != "" {
+			m.PublishEvent(Event{
+				Type:        EventTerminalState,
+				WorkspaceID: s.ID,
+				TerminalID:  target.ID,
+				State:       cur,
+				PrevState:   prevState,
+				Detail:      reason.Detail,
+				At:          reason.At,
+			})
+		}
+	}
+	if notified {
+		m.PublishEvent(Event{
+			Type:        EventNotification,
+			WorkspaceID: s.ID,
+			TerminalID:  strings.TrimSpace(ev.TerminalID),
+			Detail:      notifyBody,
+			At:          now,
+			Data:        map[string]any{"title": notifyTitle, "body": notifyBody},
+		})
 	}
 	return true, nil
 }
@@ -692,42 +839,132 @@ func stripANSI(b []byte) string {
 	return strings.ReplaceAll(s, "\r", "\n")
 }
 
-// DetectState 判定终端里 agent/命令当前在做什么，并给出依据：
-// 进程退出 > hook 上报 > 屏幕启发式（blocked）> 输出活跃度（working）> 前台子进程 > idle。
-func (s *Workspace) DetectState() (string, StateReason) {
+func osc7501Reason(ps ProgramStatus) StateReason {
+	rule := ps.Kind
+	if rule == "" {
+		rule = ps.ID
+	}
+	if rule == "" {
+		rule = ps.App
+	}
+	var detailParts []string
+	if t := strings.TrimSpace(ps.Title); t != "" {
+		detailParts = append(detailParts, t)
+	}
+	if m := strings.TrimSpace(ps.Message); m != "" && m != strings.TrimSpace(ps.Title) {
+		detailParts = append(detailParts, m)
+	}
+	detail := strings.Join(detailParts, " · ")
+	if detail == "" {
+		switch ps.State {
+		case AgentStateBlocked:
+			switch ps.Kind {
+			case "permission":
+				detail = "等待权限授权"
+			case "question":
+				detail = "等待回答问题"
+			case "auth":
+				detail = "需要认证登录"
+			default:
+				detail = "等待确认"
+			}
+		case AgentStateError:
+			detail = "执行出错"
+		case AgentStateDone:
+			detail = "任务已完成"
+		case AgentStateWorking:
+			if ps.Progress != nil {
+				detail = fmt.Sprintf("执行中 (%d%%)", *ps.Progress)
+			} else {
+				detail = "执行中"
+			}
+		default:
+			detail = "等待输入"
+		}
+	}
+	return StateReason{
+		Source: "osc7501",
+		Rule:   rule,
+		Detail: detail,
+		At:     ps.UpdatedAt,
+	}
+}
+
+// DetectTerminalState 判定工作区内单个终端窗格当前在做什么：
+// 进程退出 > OSC 7501 协议 > hook 上报（含 done/blocked/error/working/idle）> 屏幕阻塞启发式 > OSC 133 命令完成 > 输出活跃度 / 前台进程 > idle。
+func (s *Workspace) DetectTerminalState(t *WorkspaceTerminal) (string, StateReason) {
 	now := time.Now()
-	main := s.main()
-	if exited, code := main.PTY.Exited(); exited {
+	if t == nil || t.PTY == nil {
+		return AgentStateExited, StateReason{Source: "process", Detail: "终端未初始化", At: now}
+	}
+	if exited, code := t.PTY.Exited(); exited {
 		return AgentStateExited, StateReason{Source: "process", Detail: fmt.Sprintf("进程已退出 (code=%d)", code), At: now}
 	}
-	lastOut := main.PTY.LastOutputAt()
+	lastOut := t.PTY.LastOutputAt()
+	lastIn := t.PTY.LastInputAt()
+	cmdRunning, hasCmdDone, cmdExit, cmdDoneAt, cmdDur := t.PTY.CommandState()
+	progRoot, progSubs := t.PTY.ProgramStatus()
+
+	if progRoot != nil {
+		if (progRoot.State == AgentStateDone || progRoot.State == AgentStateError) &&
+			!lastIn.IsZero() && lastIn.After(progRoot.UpdatedAt) &&
+			!lastOut.IsZero() && lastOut.After(lastIn) {
+			t.PTY.ClearProgramStatus(AgentStateDone, AgentStateError)
+		} else {
+			return progRoot.State, osc7501Reason(*progRoot)
+		}
+	}
+	if len(progSubs) > 0 {
+		best := progSubs[0]
+		bestRank := statePriority(best.State)
+		for _, sub := range progSubs[1:] {
+			if r := statePriority(sub.State); r > bestRank {
+				best = sub
+				bestRank = r
+			}
+		}
+		return best.State, osc7501Reason(best)
+	}
 
 	s.mu.Lock()
-	hs, he, hat, hinfo, epoch := s.hookState, s.hookEpoch, s.hookAt, s.hookInfo, s.Epoch
-	activeCmd, detectedAgent := s.activeCmd, s.detectedAgent
+	hs, he, hat, hinfo := t.hookState, t.hookEpoch, t.hookAt, t.hookInfo
+	epoch := s.Epoch
+	activeCmd, detectedAgent := t.activeCmd, t.detectedAgent
+	isMain := len(s.terminals) > 0 && s.terminals[0] == t
+	wsAgent := s.Agent
+	if hs == AgentStateDone && !lastIn.IsZero() && lastIn.After(hat) && !lastOut.IsZero() && lastOut.After(lastIn) {
+		t.hookState = ""
+		t.hookInfo = ""
+		hs = ""
+	}
 	s.mu.Unlock()
+
 	if hs != "" && he == epoch {
 		valid := false
 		switch hs {
-		case AgentStateBlocked:
+		case AgentStateBlocked, AgentStateDone:
 			valid = true
 		case AgentStateWorking:
-			valid = now.Sub(hat) < 5*time.Minute && (detectedAgent != "" || activeCmd != "" || s.Agent != "shell" || now.Sub(hat) < 10*time.Second)
+			valid = now.Sub(hat) < 5*time.Minute && (detectedAgent != "" || activeCmd != "" || (isMain && wsAgent != "shell") || now.Sub(hat) < 10*time.Second)
 		case AgentStateIdle:
 			valid = lastOut.IsZero() || !lastOut.After(hat.Add(2*time.Second))
 		}
 		if valid {
 			if hinfo == "" {
-				hinfo = "agent 经 hook 上报"
+				if hs == AgentStateDone {
+					hinfo = "任务已完成"
+				} else {
+					hinfo = "agent 经 hook 上报"
+				}
 			}
 			return hs, StateReason{Source: "hook", Detail: hinfo, At: hat}
 		}
 	}
 
 	var lines []string
-	for _, l := range strings.Split(stripANSI(main.PTY.Tail(2048)), "\n") {
-		if t := strings.TrimSpace(l); t != "" {
-			lines = append(lines, strings.ToLower(t))
+	for _, l := range strings.Split(stripANSI(t.PTY.Tail(2048)), "\n") {
+		if tr := strings.TrimSpace(l); tr != "" {
+			lines = append(lines, strings.ToLower(tr))
 		}
 	}
 	if len(lines) > 6 {
@@ -739,13 +976,67 @@ func (s *Workspace) DetectState() (string, StateReason) {
 			return AgentStateBlocked, StateReason{Source: "heuristic", Rule: r.match, Detail: "疑似" + r.reason, At: now}
 		}
 	}
+
+	oscDone := hasCmdDone && !cmdRunning && cmdDur >= 1500*time.Millisecond &&
+		now.Sub(cmdDoneAt) < 60*time.Second && (lastIn.IsZero() || !lastIn.After(cmdDoneAt))
+	oscDoneDetail := func() string {
+		if cmdExit == 0 {
+			return fmt.Sprintf("命令已完成 (%.1fs)", cmdDur.Seconds())
+		}
+		return fmt.Sprintf("命令已结束 (code=%d, %.1fs)", cmdExit, cmdDur.Seconds())
+	}
+
+	if oscDone && activeCmd == "" && (lastOut.IsZero() || !lastOut.After(cmdDoneAt.Add(500*time.Millisecond))) {
+		return AgentStateDone, StateReason{Source: "osc133", Rule: "command_done", Detail: oscDoneDetail(), At: cmdDoneAt}
+	}
 	if !lastOut.IsZero() && now.Sub(lastOut) < 3*time.Second {
 		return AgentStateWorking, StateReason{Source: "heuristic", Rule: "recent_output", Detail: "终端持续输出中", At: now}
+	}
+	if cmdRunning {
+		return AgentStateWorking, StateReason{Source: "osc133", Rule: "command_running", Detail: "命令执行中", At: now}
 	}
 	if activeCmd != "" && activeCmd != detectedAgent && matchKnownAgentToken(activeCmd) == "" {
 		return AgentStateWorking, StateReason{Source: "process", Detail: "运行中: " + activeCmd, At: now}
 	}
+	if oscDone {
+		return AgentStateDone, StateReason{Source: "osc133", Rule: "command_done", Detail: oscDoneDetail(), At: cmdDoneAt}
+	}
 	return AgentStateIdle, StateReason{Source: "heuristic", Rule: "no_output", Detail: "等待输入", At: now}
+}
+
+func statePriority(st string) int {
+	switch st {
+	case AgentStateBlocked:
+		return 6
+	case AgentStateError:
+		return 5
+	case AgentStateWorking:
+		return 4
+	case AgentStateDone:
+		return 3
+	case AgentStateIdle:
+		return 2
+	default:
+		return 1
+	}
+}
+
+// DetectState 聚合工作区所有终端窗格的状态（优先级：blocked > error > working > done > idle > exited）。
+func (s *Workspace) DetectState() (string, StateReason) {
+	terms := s.Terminals()
+	if len(terms) == 0 {
+		return AgentStateExited, StateReason{Source: "process", Detail: "无活跃终端", At: time.Now()}
+	}
+	bestState, bestReason := s.DetectTerminalState(terms[0])
+	bestRank := statePriority(bestState)
+	for _, t := range terms[1:] {
+		st, reason := s.DetectTerminalState(t)
+		rank := statePriority(st)
+		if rank > bestRank {
+			bestState, bestReason, bestRank = st, reason, rank
+		}
+	}
+	return bestState, bestReason
 }
 
 // EffectiveDir 返回工作区当前生效的工作目录（local 工作区优先取主终端实时 OSC 7 CWD）。
@@ -811,11 +1102,14 @@ func (s *Workspace) Info() WorkspaceInfo {
 	s.mu.Unlock()
 
 	termInfos := make([]TerminalInfo, 0, len(terms))
-	var rootPIDs []int
+	termPIDs := make(map[string]int, len(terms))
 	for _, t := range terms {
 		exited, code := t.PTY.Exited()
 		cols, rows := t.PTY.Size()
 		tCwd := t.PTY.Cwd()
+		if tCwd == "" {
+			tCwd = t.InitialDir
+		}
 		if tCwd == "" {
 			tCwd = s.Dir
 		}
@@ -823,13 +1117,55 @@ func (s *Workspace) Info() WorkspaceInfo {
 		tBranch, tDirty := s.branchStatusCached(tCwd)
 		if !exited {
 			if pid := t.PTY.Pid(); pid > 0 {
-				rootPIDs = append(rootPIDs, pid)
+				termPIDs[t.ID] = pid
 			}
 		}
+		tState, tReason := s.DetectTerminalState(t)
+		progRoot, progSubs := t.PTY.ProgramStatus()
+		var tStatusKind string
+		var tStatusProg *int
+		if progRoot != nil {
+			tStatusKind = progRoot.Kind
+			if progRoot.Progress != nil {
+				pv := *progRoot.Progress
+				tStatusProg = &pv
+			}
+		} else if len(progSubs) > 0 {
+			best := progSubs[0]
+			bestRank := statePriority(best.State)
+			for _, sub := range progSubs[1:] {
+				if r := statePriority(sub.State); r > bestRank {
+					best = sub
+					bestRank = r
+				}
+			}
+			tStatusKind = best.Kind
+			if best.Progress != nil {
+				pv := *best.Progress
+				tStatusProg = &pv
+			}
+		}
+		s.mu.Lock()
+		tActiveCmd := t.activeCmd
+		tDetAgent := t.detectedAgent
+		if tDetAgent == "" && progRoot != nil && progRoot.App != "" {
+			tDetAgent = progRoot.App
+		}
+		if tDetAgent == "" {
+			tDetAgent = t.hookAgent
+		}
+		tSID := t.AgentSessionID
+		tResumeAg := t.ResumeAgent
+		tResumed := t.Resumed
+		s.mu.Unlock()
+
 		termInfos = append(termInfos, TerminalInfo{
 			ID: t.ID, Role: t.Role, Title: t.Title,
 			Cwd: tCwd, Branch: tBranch, Dirty: tDirty, LiveTitle: tTitle,
 			Alive: !exited, ExitCode: code, Gen: t.Gen, Cols: cols, Rows: rows,
+			AgentState: tState, ActiveCmd: tActiveCmd, DetectedAgent: tDetAgent, StateReason: tReason,
+			StatusKind: tStatusKind, StatusProgress: tStatusProg, SubTasks: progSubs,
+			AgentSessionID: tSID, ResumeAgent: tResumeAg, Resumed: tResumed,
 		})
 	}
 
@@ -894,13 +1230,20 @@ func (s *Workspace) Info() WorkspaceInfo {
 			s.Name = dirDisplayName(liveCwd)
 		}
 	}
-	if len(rootPIDs) == 0 {
+	if len(termPIDs) == 0 {
 		s.cachedPorts = nil
 		s.detectedAgent = ""
 		s.activeCmd = ""
+		for _, t := range terms {
+			t.detectedAgent = ""
+			t.activeCmd = ""
+		}
 	} else if !s.portsRefreshing && (s.cachedPortsAt.IsZero() || time.Since(s.cachedPortsAt) > 2500*time.Millisecond) {
 		s.portsRefreshing = true
-		pidsCopy := append([]int(nil), rootPIDs...)
+		pidsCopy := make(map[string]int, len(termPIDs))
+		for k, v := range termPIDs {
+			pidsCopy[k] = v
+		}
 		go s.refreshRuntime(pidsCopy)
 	}
 	if branch == "" && s.Kind != WorkspaceKindWorktree {
@@ -924,18 +1267,44 @@ func (s *Workspace) Info() WorkspaceInfo {
 	if detAgent == "" {
 		detAgent = s.hookAgent
 	}
+	activeCmd := s.activeCmd
+	var wsSID, wsResumeAg string
+	var wsResumed bool
+	if len(termInfos) > 0 {
+		wsSID = termInfos[0].AgentSessionID
+		wsResumeAg = termInfos[0].ResumeAgent
+		wsResumed = termInfos[0].Resumed
+	}
+	for _, ti := range termInfos {
+		if detAgent == "" && ti.DetectedAgent != "" {
+			detAgent = ti.DetectedAgent
+		}
+		if activeCmd == "" && ti.ActiveCmd != "" {
+			activeCmd = ti.ActiveCmd
+		}
+		if wsSID == "" && ti.AgentSessionID != "" {
+			wsSID = ti.AgentSessionID
+			wsResumeAg = ti.ResumeAgent
+		}
+		if ti.Resumed {
+			wsResumed = true
+		}
+	}
 	info := WorkspaceInfo{
 		ID: s.ID, Name: s.Name, Kind: s.Kind, Branch: branch, Dirty: dirty,
 		RepoRoot: s.RepoRoot, BaseBranch: s.BaseBranch,
 		DiffAdd: s.cachedDiffStat.Add, DiffDel: s.cachedDiffStat.Del, DiffFiles: s.cachedDiffStat.Files,
 		Dir: s.Dir, Cwd: liveCwd, DirEntries: dirEntries, Agent: s.Agent,
-		Ports:         append([]int(nil), s.cachedPorts...),
-		StatusText:    s.statusText,
-		UnreadCount:   s.unread,
-		LastNotify:    lastNotify,
-		ActiveCmd:     s.activeCmd,
-		DetectedAgent: detAgent,
-		Epoch:         s.Epoch, ReviewState: s.ReviewState, ReviewNote: s.ReviewNote, CreatedAt: s.CreatedAt,
+		Ports:          append([]int(nil), s.cachedPorts...),
+		StatusText:     s.statusText,
+		UnreadCount:    s.unread,
+		LastNotify:     lastNotify,
+		ActiveCmd:      activeCmd,
+		DetectedAgent:  detAgent,
+		AgentSessionID: wsSID,
+		ResumeAgent:    wsResumeAg,
+		Resumed:        wsResumed,
+		Epoch:          s.Epoch, ReviewState: s.ReviewState, ReviewNote: s.ReviewNote, CreatedAt: s.CreatedAt,
 		Terminals: termInfos,
 	}
 	s.mu.Unlock()
@@ -943,8 +1312,29 @@ func (s *Workspace) Info() WorkspaceInfo {
 	if len(info.Terminals) > 0 {
 		info.Alive = info.Terminals[0].Alive
 		info.ExitCode = info.Terminals[0].ExitCode
+		win := info.Terminals[0]
+		winRank := statePriority(win.AgentState)
+		for _, ti := range info.Terminals[1:] {
+			if r := statePriority(ti.AgentState); r > winRank {
+				win = ti
+				winRank = r
+			}
+		}
+		info.AgentState = win.AgentState
+		info.StateReason = win.StateReason
+		info.StatusKind = win.StatusKind
+		if win.StatusProgress != nil {
+			pv := *win.StatusProgress
+			info.StatusProgress = &pv
+		}
+		for _, ti := range info.Terminals {
+			for _, sub := range ti.SubTasks {
+				info.SubTasks = append(info.SubTasks, sub)
+			}
+		}
+	} else {
+		info.AgentState, info.StateReason = s.DetectState()
 	}
-	info.AgentState, info.StateReason = s.DetectState()
 	return info
 }
 
@@ -961,16 +1351,38 @@ func (s *Workspace) refreshDiffStat(dir, baseBranch string) {
 	s.mu.Unlock()
 }
 
-func (s *Workspace) refreshRuntime(pids []int) {
-	ports, detectedAgent, activeCmd := collectRuntimeMetrics(pids)
+func (s *Workspace) refreshRuntime(termPIDs map[string]int) {
+	ports, perTerm := collectWorkspaceRuntimeMetrics(termPIDs)
 	now := time.Now()
 	s.mu.Lock()
 	s.cachedPorts = ports
 	s.cachedPortsAt = now
 	s.portsRefreshing = false
-	s.detectedAgent = detectedAgent
-	s.activeCmd = activeCmd
-	if s.hookState != "" && s.Agent == "shell" && detectedAgent == "" && activeCmd == "" && now.Sub(s.hookAt) > 10*time.Second {
+
+	var wsAgent, wsCmd string
+	for _, t := range s.terminals {
+		if m, ok := perTerm[t.ID]; ok {
+			t.detectedAgent = m.detectedAgent
+			t.activeCmd = m.activeCmd
+		} else {
+			t.detectedAgent = ""
+			t.activeCmd = ""
+		}
+		if wsAgent == "" && t.detectedAgent != "" {
+			wsAgent = t.detectedAgent
+		}
+		if wsCmd == "" && t.activeCmd != "" {
+			wsCmd = t.activeCmd
+		}
+		if t.hookState == AgentStateWorking && s.Agent == "shell" && t.detectedAgent == "" && t.activeCmd == "" && now.Sub(t.hookAt) > 10*time.Second {
+			t.hookState = ""
+			t.hookInfo = ""
+			t.hookAgent = ""
+		}
+	}
+	s.detectedAgent = wsAgent
+	s.activeCmd = wsCmd
+	if s.hookState == AgentStateWorking && s.Agent == "shell" && wsAgent == "" && wsCmd == "" && now.Sub(s.hookAt) > 10*time.Second {
 		s.hookState = ""
 		s.hookInfo = ""
 		s.hookAgent = ""
@@ -987,6 +1399,22 @@ func (m *WorkspaceManager) AddTerminal(wid, role, title string, cmd []string) (*
 
 // AddTerminalInDir 在指定目录（空则回退工作区当前生效目录）里新开一个 PTY 终端。
 func (m *WorkspaceManager) AddTerminalInDir(wid, role, title, dir string, cmd []string) (*WorkspaceTerminal, error) {
+	return m.AddTerminalSplit(wid, role, title, dir, "", cmd)
+}
+
+func normalizeSplitDir(split string) string {
+	switch strings.ToLower(strings.TrimSpace(split)) {
+	case "h", "horizontal", "right", "lr":
+		return "horizontal"
+	case "v", "vertical", "down", "tb":
+		return "vertical"
+	default:
+		return ""
+	}
+}
+
+// AddTerminalSplit 在指定目录新开终端，并通过 SSE 广播可选的 GUI 分屏方向（horizontal / vertical）。
+func (m *WorkspaceManager) AddTerminalSplit(wid, role, title, dir, split string, cmd []string) (*WorkspaceTerminal, error) {
 	s, err := m.Get(wid)
 	if err != nil {
 		return nil, err
@@ -1020,6 +1448,7 @@ func (m *WorkspaceManager) AddTerminalInDir(wid, role, title, dir string, cmd []
 	if title == "" {
 		title = role
 	}
+	normSplit := normalizeSplitDir(split)
 	tid := NewTaskID("t")
 	s.mu.Lock()
 	epoch := s.Epoch
@@ -1029,10 +1458,26 @@ func (m *WorkspaceManager) AddTerminalInDir(wid, role, title, dir string, cmd []
 	if err != nil {
 		return nil, fmt.Errorf("启动终端: %w", err)
 	}
-	t := &WorkspaceTerminal{ID: tid, Role: role, Title: title, PTY: ps, CreatedAt: time.Now()}
+	now := time.Now()
+	t := &WorkspaceTerminal{ID: tid, Role: role, Title: title, InitialDir: spawnDir, PTY: ps, lastState: AgentStateIdle, CreatedAt: now}
 	s.mu.Lock()
 	s.terminals = append(s.terminals, t)
 	s.mu.Unlock()
+	m.watchTerminalExit(s, t)
+	m.ensureWatcher()
+	m.saveStateBestEffort()
+	evData := map[string]any{"role": role, "title": title, "dir": spawnDir}
+	if normSplit != "" {
+		evData["split"] = normSplit
+	}
+	m.PublishEvent(Event{
+		Type:        EventTerminalCreated,
+		WorkspaceID: s.ID,
+		TerminalID:  t.ID,
+		State:       AgentStateIdle,
+		At:          now,
+		Data:        evData,
+	})
 	return t, nil
 }
 
@@ -1064,36 +1509,19 @@ func (m *WorkspaceManager) CloseTerminal(wid, tid string) error {
 	s.terminals = append(s.terminals[:idx:idx], s.terminals[idx+1:]...)
 	s.mu.Unlock()
 	_ = t.PTY.StopGraceful(time.Second)
+	m.saveStateBestEffort()
+	m.PublishEvent(Event{
+		Type:        EventTerminalClosed,
+		WorkspaceID: s.ID,
+		TerminalID:  tid,
+		At:          time.Now(),
+	})
 	return nil
 }
 
 // Restart 优雅停止主终端并重新拉起（新派活：epoch+1，评审状态清零）。
 func (m *WorkspaceManager) Restart(wid string) (*Workspace, error) {
-	s, err := m.Get(wid)
-	if err != nil {
-		return nil, err
-	}
-	old := s.main()
-	_ = old.PTY.StopGraceful(time.Second)
-	s.mu.Lock()
-	newEpoch := s.Epoch + 1
-	s.mu.Unlock()
-	spawnEnv := m.workspaceEnv(s.env, s.ID, MainTerminalID, newEpoch)
-	ps, err := pty.Spawn(s.Dir, spawnEnv, defaultCols, defaultRows, s.argv)
-	if err != nil {
-		return nil, fmt.Errorf("重启主终端: %w", err)
-	}
-	s.mu.Lock()
-	s.terminals[0] = &WorkspaceTerminal{
-		ID: MainTerminalID, Role: "agent", Title: old.Title, PTY: ps, Gen: old.Gen + 1, CreatedAt: time.Now(),
-	}
-	s.Epoch = newEpoch
-	s.ReviewState, s.ReviewNote = ReviewNone, ""
-	s.hookState, s.hookInfo, s.hookAgent = "", "", ""
-	s.detectedAgent, s.activeCmd = "", ""
-	s.cachedDiffAt = time.Time{}
-	s.mu.Unlock()
-	return s, nil
+	return m.RestartWithOptions(wid, RestartOptions{})
 }
 
 // Archive 结束工作区：worktree 工作区先预检未提交改动，有改动直接拒绝（终端保持原样，
@@ -1127,6 +1555,12 @@ func (m *WorkspaceManager) Archive(wid string) error {
 	m.mu.Lock()
 	delete(m.workspaces, wid)
 	m.mu.Unlock()
+	m.saveStateBestEffort()
+	m.PublishEvent(Event{
+		Type:        EventWorkspaceArchived,
+		WorkspaceID: wid,
+		At:          time.Now(),
+	})
 	return nil
 }
 
@@ -1165,6 +1599,13 @@ func (m *WorkspaceManager) Rename(wid, name string) (*Workspace, error) {
 	s.Name = trimmed
 	s.customName = true
 	s.mu.Unlock()
+	m.saveStateBestEffort()
+	m.PublishEvent(Event{
+		Type:        EventWorkspaceUpdated,
+		WorkspaceID: s.ID,
+		Detail:      "重命名为 " + trimmed,
+		At:          time.Now(),
+	})
 	return s, nil
 }
 
@@ -1177,6 +1618,13 @@ func (m *WorkspaceManager) SetStatus(wid, status string) (*Workspace, error) {
 	s.mu.Lock()
 	s.statusText = strings.TrimSpace(status)
 	s.mu.Unlock()
+	m.saveStateBestEffort()
+	m.PublishEvent(Event{
+		Type:        EventWorkspaceUpdated,
+		WorkspaceID: s.ID,
+		Detail:      strings.TrimSpace(status),
+		At:          time.Now(),
+	})
 	return s, nil
 }
 
@@ -1191,11 +1639,19 @@ func (m *WorkspaceManager) Notify(wid, title, body string) (*Workspace, error) {
 	if title == "" && body == "" {
 		return nil, fmt.Errorf("通知标题与内容不能同时为空")
 	}
-	n := &WorkspaceNotification{Title: title, Body: body, At: time.Now()}
+	now := time.Now()
+	n := &WorkspaceNotification{Title: title, Body: body, At: now}
 	s.mu.Lock()
 	s.unread++
 	s.lastNotify = n
 	s.mu.Unlock()
+	m.PublishEvent(Event{
+		Type:        EventNotification,
+		WorkspaceID: s.ID,
+		Detail:      body,
+		At:          now,
+		Data:        map[string]any{"title": title, "body": body},
+	})
 	return s, nil
 }
 
@@ -1235,6 +1691,14 @@ func (m *WorkspaceManager) SetReview(wid, verdict, note string) (*Workspace, err
 	}
 	s.ReviewState, s.ReviewNote = state, note
 	s.mu.Unlock()
+	m.saveStateBestEffort()
+	m.PublishEvent(Event{
+		Type:        EventReviewUpdated,
+		WorkspaceID: s.ID,
+		State:       state,
+		Detail:      note,
+		At:          time.Now(),
+	})
 	return s, nil
 }
 
@@ -1284,7 +1748,18 @@ func (m *WorkspaceManager) SendBack(wid string, comments []SendBackComment, note
 	s.Epoch++
 	s.ReviewState, s.ReviewNote = ReviewRejected, strings.TrimSpace(note)
 	s.hookState = ""
+	main.hookState = ""
+	main.hookInfo = ""
 	s.mu.Unlock()
+	m.saveStateBestEffort()
+	m.PublishEvent(Event{
+		Type:        EventReviewUpdated,
+		WorkspaceID: s.ID,
+		TerminalID:  MainTerminalID,
+		State:       ReviewRejected,
+		Detail:      strings.TrimSpace(note),
+		At:          time.Now(),
+	})
 	return s, nil
 }
 
@@ -1319,6 +1794,14 @@ func (m *WorkspaceManager) Merge(wid string) (string, error) {
 	s.cachedDiffStat = DiffStat{}
 	s.cachedDiffAt = time.Time{}
 	s.mu.Unlock()
+	m.saveStateBestEffort()
+	m.PublishEvent(Event{
+		Type:        EventMergeCompleted,
+		WorkspaceID: s.ID,
+		State:       ReviewMerged,
+		Detail:      s.Branch + " -> " + base,
+		At:          time.Now(),
+	})
 	return out, nil
 }
 
@@ -1329,9 +1812,9 @@ func (m *WorkspaceManager) Hook(wid string, epoch int, state, detail string) (bo
 		return false, err
 	}
 	switch state {
-	case AgentStateWorking, AgentStateBlocked, AgentStateIdle:
+	case AgentStateWorking, AgentStateBlocked, AgentStateDone, AgentStateIdle:
 	default:
-		return false, fmt.Errorf("hook 只能上报 working / blocked / idle，收到 %q", state)
+		return false, fmt.Errorf("hook 只能上报 working / blocked / done / idle，收到 %q", state)
 	}
 	return s.ApplyHook(epoch, state, detail), nil
 }

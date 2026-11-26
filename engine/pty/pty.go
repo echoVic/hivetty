@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -35,9 +37,20 @@ type Session struct {
 	done       chan struct{}
 	cleanupDir string
 
-	// totalWritten / lastOutputAt 记录输出活跃度，供就绪判定与状态检测使用。
-	totalWritten int64
-	lastOutputAt time.Time
+	// totalWritten / lastOutputAt / lastInputAt 与 OSC 133/7501 状态记录输出与命令/程序活跃度。
+	totalWritten  int64
+	lastOutputAt  time.Time
+	lastInputAt   time.Time
+	cmdRunning    bool
+	cmdStartedAt  time.Time
+	lastCmdDoneAt time.Time
+	lastCmdDur    time.Duration
+	lastCmdExit   int
+	hasCmdDone    bool
+
+	progStatus   *ProgramStatus
+	progSubTasks map[string]ProgramStatus
+	progRevision uint64
 }
 
 // CtrlMsg 是广播给所有订阅者的控制消息（resize_echo 等）。
@@ -324,16 +337,51 @@ func (s *Session) copyLoop() {
 			data := append([]byte(nil), buf[:n]...)
 			// scrollback 写入、活跃度记录与广播在同一把锁内完成，
 			// 使 Subscribe 的「快照 + 实时流」原子且不重不漏。
+			now := time.Now()
+			reply7501 := false
 			s.mu.Lock()
 			s.scroll.Write(data)
 			s.totalWritten += int64(n)
-			s.lastOutputAt = time.Now()
-			if cwd, title := s.osc.feed(data); cwd != "" || title != "" {
+			s.lastOutputAt = now
+			if cwd, title, osc133s, osc7501s := s.osc.feed(data); cwd != "" || title != "" || len(osc133s) > 0 || len(osc7501s) > 0 {
 				if cwd != "" {
 					s.cwd = cwd
 				}
 				if title != "" {
 					s.title = title
+				}
+				for _, ev := range osc133s {
+					switch {
+					case ev == "C" || strings.HasPrefix(ev, "C;"):
+						s.cmdRunning = true
+						s.cmdStartedAt = now
+					case ev == "D" || strings.HasPrefix(ev, "D;"):
+						code := 0
+						if rest, ok := strings.CutPrefix(ev, "D;"); ok {
+							codeStr, _, _ := strings.Cut(rest, ";")
+							code, _ = strconv.Atoi(strings.TrimSpace(codeStr))
+						}
+						s.cmdRunning = false
+						s.hasCmdDone = true
+						s.lastCmdDoneAt = now
+						s.lastCmdExit = code
+						if !s.cmdStartedAt.IsZero() {
+							s.lastCmdDur = now.Sub(s.cmdStartedAt)
+						} else {
+							s.lastCmdDur = 0
+						}
+					}
+				}
+				for _, raw7501 := range osc7501s {
+					st, isClear, isQuery, ok := parseOSC7501(raw7501, now)
+					if isQuery {
+						reply7501 = true
+						continue
+					}
+					if !ok {
+						continue
+					}
+					s.applyOSC7501Locked(st, isClear)
 				}
 			}
 			for ch := range s.subs {
@@ -345,6 +393,10 @@ func (s *Session) copyLoop() {
 				}
 			}
 			s.mu.Unlock()
+			if reply7501 {
+				// 能力探测回包直接写底层 ptmx，避免伪造 lastInputAt 干扰状态检测。
+				_, _ = s.ptmx.Write([]byte(OSC7501CapabilityReply))
+			}
 		}
 		if err != nil {
 			return
@@ -383,7 +435,13 @@ func (s *Session) waitLoop() {
 
 // Write 向 PTY 写入。
 func (s *Session) Write(p []byte) (int, error) {
-	return s.ptmx.Write(p)
+	n, err := s.ptmx.Write(p)
+	if n > 0 {
+		s.mu.Lock()
+		s.lastInputAt = time.Now()
+		s.mu.Unlock()
+	}
+	return n, err
 }
 
 // Resize 设置终端尺寸，并广播 resize_echo。
@@ -495,6 +553,116 @@ func (s *Session) LastOutputAt() time.Time {
 	return s.lastOutputAt
 }
 
+// LastInputAt 返回最近一次向 PTY 写入输入的时刻（尚无输入返回零值）。
+func (s *Session) LastInputAt() time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastInputAt
+}
+
+// CommandState 返回基于 OSC 133 语义标记记录的命令运行/完成状态。
+func (s *Session) CommandState() (running bool, hasDone bool, exitCode int, doneAt time.Time, dur time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cmdRunning, s.hasCmdDone, s.lastCmdExit, s.lastCmdDoneAt, s.lastCmdDur
+}
+
+func (s *Session) applyOSC7501Locked(st ProgramStatus, isClear bool) {
+	s.progRevision++
+	if isClear {
+		if st.ID == "" {
+			s.progStatus = nil
+			s.progSubTasks = nil
+			return
+		}
+		if s.progSubTasks != nil {
+			delete(s.progSubTasks, st.ID)
+			prefix := st.ID + "/"
+			for k := range s.progSubTasks {
+				if strings.HasPrefix(k, prefix) {
+					delete(s.progSubTasks, k)
+				}
+			}
+		}
+		return
+	}
+	if st.ID == "" {
+		cp := st.clone()
+		s.progStatus = &cp
+		return
+	}
+	if s.progSubTasks == nil {
+		s.progSubTasks = make(map[string]ProgramStatus)
+	}
+	if _, exists := s.progSubTasks[st.ID]; !exists && len(s.progSubTasks) >= maxOSC7501SubTasks {
+		oldestKey := ""
+		var oldestAt time.Time
+		for k, v := range s.progSubTasks {
+			if oldestKey == "" || v.UpdatedAt.Before(oldestAt) {
+				oldestKey = k
+				oldestAt = v.UpdatedAt
+			}
+		}
+		if oldestKey != "" {
+			delete(s.progSubTasks, oldestKey)
+		}
+	}
+	s.progSubTasks[st.ID] = st.clone()
+}
+
+// ProgramStatus 返回进程经 OSC 7501 上报的根状态与按 ID 排序的子任务状态切片（深拷贝）。
+func (s *Session) ProgramStatus() (*ProgramStatus, []ProgramStatus) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var root *ProgramStatus
+	if s.progStatus != nil {
+		cp := s.progStatus.clone()
+		root = &cp
+	}
+	var subs []ProgramStatus
+	if len(s.progSubTasks) > 0 {
+		subs = make([]ProgramStatus, 0, len(s.progSubTasks))
+		for _, v := range s.progSubTasks {
+			subs = append(subs, v.clone())
+		}
+		sort.Slice(subs, func(i, j int) bool {
+			return subs[i].ID < subs[j].ID
+		})
+	}
+	return root, subs
+}
+
+// ProgramStatusRevision 返回 OSC 7501 状态变更单调版本号。
+func (s *Session) ProgramStatusRevision() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.progRevision
+}
+
+// ClearProgramStatus 清理 OSC 7501 缓存状态；若传入 states，则仅当根状态匹配其一时才清理根状态。
+func (s *Session) ClearProgramStatus(states ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(states) == 0 {
+		if s.progStatus != nil || len(s.progSubTasks) > 0 {
+			s.progStatus = nil
+			s.progSubTasks = nil
+			s.progRevision++
+		}
+		return
+	}
+	if s.progStatus == nil {
+		return
+	}
+	for _, st := range states {
+		if s.progStatus.State == st {
+			s.progStatus = nil
+			s.progRevision++
+			return
+		}
+	}
+}
+
 // Cwd 返回进程经 OSC 7 上报的最新工作目录（初始为 Spawn 传入的 dir）。
 func (s *Session) Cwd() string {
 	s.mu.Lock()
@@ -517,29 +685,38 @@ func (s *Session) Pid() int {
 	return 0
 }
 
-// oscParser 增量识别跨 Read 边界的 OSC 0/2（标题）与 OSC 7（CWD）序列。
+// oscParser 增量识别跨 Read 边界的 OSC 0/2（标题）、OSC 7（CWD）、OSC 133 与 OSC 7501（Program Status）序列。
 type oscParser struct {
-	state byte
-	step  byte // 0=读编号, 1=期待 ';'
-	kind  byte // '0', '2', '7'
-	body  []byte
+	state   byte
+	code    [4]byte
+	codeLen byte
+	kind    string
+	body    []byte
 }
 
 func (p *oscParser) reset() {
-	p.state, p.step, p.kind = 0, 0, 0
+	p.state, p.codeLen, p.kind = 0, 0, ""
 	p.body = p.body[:0]
 }
 
-func (p *oscParser) feed(data []byte) (cwd, title string) {
+func (p *oscParser) feed(data []byte) (cwd, title string, osc133, osc7501 []string) {
 	commit := func() {
 		raw := string(p.body)
 		switch p.kind {
-		case '7':
+		case "7":
 			if dir := parseOSC7FileURL(raw); dir != "" {
 				cwd = dir
 			}
-		case '0', '2':
+		case "0", "2":
 			title = raw
+		case "133":
+			if raw != "" {
+				osc133 = append(osc133, raw)
+			}
+		case "7501":
+			if raw != "" {
+				osc7501 = append(osc7501, raw)
+			}
 		}
 		p.reset()
 	}
@@ -555,7 +732,7 @@ func (p *oscParser) feed(data []byte) (cwd, title string) {
 			}
 		case 1:
 			if b == ']' {
-				p.state, p.step, p.kind = 2, 0, 0
+				p.state, p.codeLen, p.kind = 2, 0, ""
 			} else if b == 0x1b {
 				p.state = 1
 			} else {
@@ -563,12 +740,23 @@ func (p *oscParser) feed(data []byte) (cwd, title string) {
 			}
 		case 2:
 			switch {
-			case p.step == 0 && (b == '0' || b == '2' || b == '7'):
-				p.kind = b
-				p.step = 1
-			case p.step == 1 && b == ';':
-				p.state = 3
-				p.body = p.body[:0]
+			case b >= '0' && b <= '9':
+				if int(p.codeLen) < len(p.code) {
+					p.code[p.codeLen] = b
+					p.codeLen++
+				} else {
+					p.reset()
+				}
+			case b == ';' && p.codeLen > 0:
+				code := string(p.code[:p.codeLen])
+				switch code {
+				case "0", "2", "7", "133", "7501":
+					p.kind = code
+					p.state = 3
+					p.body = p.body[:0]
+				default:
+					p.reset()
+				}
 			case b == 0x1b:
 				p.reset()
 				p.state = 1
@@ -603,7 +791,7 @@ func (p *oscParser) feed(data []byte) (cwd, title string) {
 			}
 		}
 	}
-	return cwd, title
+	return cwd, title, osc133, osc7501
 }
 
 func parseOSC7FileURL(raw string) string {

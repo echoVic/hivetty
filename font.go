@@ -1,0 +1,356 @@
+package main
+
+import (
+	"slices"
+	"sort"
+	"strings"
+
+	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/ui"
+)
+
+const (
+	uiWeightRegular  = 400
+	uiWeightMedium   = 500
+	uiWeightSemibold = 600
+
+	defaultTermFontSize = float32(13)
+	minTermFontSize     = float32(9)
+	maxTermFontSize     = float32(28)
+
+	defaultTermLineHeight = float32(1.24)
+	minTermLineHeight     = float32(1.0)
+	maxTermLineHeight     = float32(1.6)
+
+	// defaultCodeFontStack 优先使用高质量现代编码字体（若本机已安装如 Fira Code / JetBrains Mono），
+	// 未安装时平滑回退到 macOS 原生 SF Mono（"monospace"）、Menlo 与 PingFang SC。
+	defaultCodeFontStack = "JetBrains Mono, Fira Code, Maple Mono, Cascadia Code, Geist Mono, IBM Plex Mono, monospace, Menlo, PingFang SC"
+
+	// uiMonoFontFamily 用于侧栏角标、快捷键、Diff 计数与端口号等 UI 等宽元信息，
+	// 直接采用系统 SF Mono（monospace）+ PingFang SC 保证与 SF Pro 界面视觉统一。
+	uiMonoFontFamily = "monospace, PingFang SC"
+
+	fontOptionAuto       = "智能优选 (自动编码字体)"
+	fontOptionSystemMono = "SF Mono (系统等宽)"
+)
+
+var (
+	termLineHeightPresets = []float32{1.15, 1.24, 1.35}
+	preferredMonoFamilies = []string{
+		"JetBrains Mono",
+		"Fira Code",
+		"Maple Mono",
+		"Cascadia Code",
+		"Geist Mono",
+		"IBM Plex Mono",
+		"Hack",
+		"Iosevka",
+		"MesloLGS NF",
+		"Meslo LG S",
+		"Menlo",
+	}
+)
+
+// resolveCodeFontFamily 将用户字体偏好解析为带中文字体与兜底等宽族的完整字体栈。
+func resolveCodeFontFamily(pref string) string {
+	pref = strings.TrimSpace(pref)
+	switch pref {
+	case "", "auto":
+		return defaultCodeFontStack
+	case "monospace":
+		return uiMonoFontFamily
+	}
+	if strings.Contains(pref, ",") {
+		return pref
+	}
+	return pref + ", Menlo, PingFang SC"
+}
+
+func (a *app) currentTermFontSize() float32 {
+	if a.termFontSize >= minTermFontSize && a.termFontSize <= maxTermFontSize {
+		return a.termFontSize
+	}
+	return defaultTermFontSize
+}
+
+func (a *app) currentTermLineHeight() float32 {
+	if a.termLineHeight >= minTermLineHeight && a.termLineHeight <= maxTermLineHeight {
+		return a.termLineHeight
+	}
+	return defaultTermLineHeight
+}
+
+func (a *app) currentTermLigatures() bool {
+	return !a.termLigaturesOff
+}
+
+func (a *app) currentTermThicken() bool {
+	return a.termFontThicken
+}
+
+func (a *app) codeFontFamily() string {
+	return resolveCodeFontFamily(a.termFontFamily)
+}
+
+func (a *app) terminalFont() terminal.Font {
+	f := terminal.Font{
+		Family:     a.codeFontFamily(),
+		Size:       a.currentTermFontSize(),
+		Weight:     uiWeightRegular,
+		LineHeight: a.currentTermLineHeight(),
+		Thicken:    a.currentTermThicken(),
+	}
+	if !a.currentTermLigatures() {
+		f.Features = []string{"-calt", "-liga", "-dlig"}
+	}
+	return f
+}
+
+func (a *app) diffFont() ui.Font {
+	size := min(max(a.currentTermFontSize()-1, 11), 18)
+	f := ui.Font{
+		Family: a.codeFontFamily(),
+		Size:   size,
+		Weight: uiWeightRegular,
+	}
+	if !a.currentTermLigatures() {
+		f.Features = "calt=0,liga=0,dlig=0"
+	}
+	return f
+}
+
+func (a *app) applyTerminalFontAll() {
+	f := a.terminalFont()
+	for _, entry := range a.termViews {
+		if entry != nil && entry.term != nil {
+			entry.term.SetFont(f)
+		}
+	}
+	a.saveLayoutIfChanged()
+}
+
+func (a *app) applyTermZoom(z terminal.Zoom) {
+	cur := a.currentTermFontSize()
+	switch {
+	case z.Reset:
+		cur = defaultTermFontSize
+	case z.Steps != 0:
+		cur = min(max(cur+float32(z.Steps), minTermFontSize), maxTermFontSize)
+	default:
+		return
+	}
+	a.termFontSize = cur
+	a.applyTerminalFontAll()
+}
+
+func (a *app) resetFontSettings() {
+	a.termFontFamily = ""
+	a.termFontSize = defaultTermFontSize
+	a.termLineHeight = defaultTermLineHeight
+	a.termLigaturesOff = false
+	a.termFontThicken = false
+	a.applyTerminalFontAll()
+}
+
+func (a *app) openFontModal() {
+	a.notifyOpen = false
+	a.paletteOpen = false
+	a.fontOpen = true
+	a.ensureFontCatalogLoaded()
+}
+
+func (a *app) ensureFontCatalogLoaded() {
+	if a.fontCatalogLoaded || a.fontCatalogLoading {
+		return
+	}
+	if a.skipDial {
+		a.fontCatalog = []string{
+			fontOptionAuto,
+			fontOptionSystemMono,
+			"JetBrains Mono",
+			"Fira Code",
+			"Menlo",
+		}
+		a.fontCatalogLoaded = true
+		return
+	}
+	a.fontCatalogLoading = true
+	go func() {
+		families := ui.FontFamilies()
+		var monos []string
+		seen := map[string]bool{}
+		for _, ff := range families {
+			if !ff.Monospaced {
+				continue
+			}
+			name := strings.TrimSpace(ff.Name)
+			if name == "" {
+				continue
+			}
+			key := strings.ToLower(name)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			monos = append(monos, name)
+		}
+		prefRank := make(map[string]int, len(preferredMonoFamilies))
+		for i, p := range preferredMonoFamilies {
+			prefRank[strings.ToLower(p)] = i
+		}
+		sort.SliceStable(monos, func(i, j int) bool {
+			li, lj := strings.ToLower(monos[i]), strings.ToLower(monos[j])
+			ri, oki := prefRank[li]
+			rj, okj := prefRank[lj]
+			if oki && okj {
+				return ri < rj
+			}
+			if oki != okj {
+				return oki
+			}
+			return li < lj
+		})
+		opts := make([]string, 0, len(monos)+2)
+		opts = append(opts, fontOptionAuto, fontOptionSystemMono)
+		opts = append(opts, monos...)
+		a.update(func() {
+			a.fontCatalog = opts
+			a.fontCatalogLoaded = true
+			a.fontCatalogLoading = false
+		})
+	}()
+}
+
+func fontOptionLabel(pref string) string {
+	switch strings.TrimSpace(pref) {
+	case "", "auto":
+		return fontOptionAuto
+	case "monospace":
+		return fontOptionSystemMono
+	default:
+		return strings.TrimSpace(pref)
+	}
+}
+
+func parseFontOption(opt string) string {
+	opt = strings.TrimSpace(opt)
+	switch opt {
+	case "", fontOptionAuto:
+		return ""
+	case fontOptionSystemMono:
+		return "monospace"
+	default:
+		return opt
+	}
+}
+
+func closestLineHeightIdx(lh float32) int {
+	best := 1
+	bestDiff := float32(999)
+	for i, p := range termLineHeightPresets {
+		if d := abs32(lh - p); d < bestDiff {
+			bestDiff = d
+			best = i
+		}
+	}
+	return best
+}
+
+func (a *app) fontSettingsModal(c *ui.Context, t *ui.Theme) {
+	a.ensureFontCatalogLoaded()
+
+	selected := fontOptionLabel(a.termFontFamily)
+	opts := append([]string(nil), a.fontCatalog...)
+	if len(opts) == 0 {
+		opts = []string{fontOptionAuto, fontOptionSystemMono}
+	}
+	if !slices.Contains(opts, selected) {
+		opts = append(opts, selected)
+	}
+
+	curLH := a.currentTermLineHeight()
+	lhIdx := closestLineHeightIdx(curLH)
+	ligOn := a.currentTermLigatures()
+	thicken := a.currentTermThicken()
+
+	ui.Column(c).Width(460).Background(ui.Hex(tkSurface)).Radius(10).Padding(22).Gap(14).Children(func() {
+		ui.Column(c).FillWidth().Gap(3).Children(func() {
+			ui.Text(c, "字体与排版设置").FontSize(16).FontWeight(uiWeightSemibold)
+			ui.Text(c, "实时应用到全部终端与 Diff 评审视图（⌘+ / ⌘- / ⌘0 快捷缩放）").
+				FontSize(12).TextColor(t.TextMuted)
+		})
+
+		ui.Field(c, "等宽字体族", func() {
+			cb := ui.Combobox(c.Key("font-family"), &selected, opts).Label("等宽字体")
+			if cb.Changed() {
+				next := parseFontOption(selected)
+				if next != a.termFontFamily {
+					a.termFontFamily = next
+					a.applyTerminalFontAll()
+				}
+			}
+		})
+
+		ui.Field(c, "终端字号", func() {
+			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				curSize := a.currentTermFontSize()
+				ui.Button(c.Key("font-dec"), "−").Size(28, 26).Radius(6).
+					Disabled(curSize <= minTermFontSize).
+					OnClick(func() { a.applyTermZoom(terminal.Zoom{Steps: -1}) })
+				ui.Textf(c, "%.0f pt", curSize).FontSize(13).Font(uiMonoFontFamily).
+					FontFeatures("tnum").FontWeight(uiWeightMedium).Width(56).Center()
+				ui.Button(c.Key("font-inc"), "+").Size(28, 26).Radius(6).
+					Disabled(curSize >= maxTermFontSize).
+					OnClick(func() { a.applyTermZoom(terminal.Zoom{Steps: 1}) })
+				ui.Spacer(c)
+				ui.Button(c.Key("font-size-reset"), "重置 13 pt").Height(26).Radius(6).FontSize(11).
+					Disabled(curSize == defaultTermFontSize).
+					OnClick(func() { a.applyTermZoom(terminal.Zoom{Reset: true}) })
+			})
+		})
+
+		ui.Field(c, "行高", func() {
+			seg := ui.Segmented(c.Key("font-lh"), &lhIdx, "紧凑 1.15", "舒适 1.24", "宽松 1.35").
+				FillEqually().Label("终端行高")
+			if seg.Changed() && lhIdx >= 0 && lhIdx < len(termLineHeightPresets) {
+				a.termLineHeight = termLineHeightPresets[lhIdx]
+				a.applyTerminalFontAll()
+			}
+		})
+
+		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Toggle(c.Key("font-lig"), &ligOn, "启用编码连字 (=> != ->)").FontSize(12)
+			if ligOn != a.currentTermLigatures() {
+				a.termLigaturesOff = !ligOn
+				a.applyTerminalFontAll()
+			}
+			ui.Toggle(c.Key("font-thicken"), &thicken, "字体加粗平滑 (macOS)").FontSize(12)
+			if thicken != a.currentTermThicken() {
+				a.termFontThicken = thicken
+				a.applyTerminalFontAll()
+			}
+		})
+
+		ui.Column(c).FillWidth().Background(ui.Hex(tkTerminalBg)).Border(1, t.Border).Radius(8).
+			Padding(10, 12, 10, 12).Gap(2).Children(func() {
+			line1 := ui.Text(c, "func hivetty() => state != nil && 0O1lI").
+				Font(a.codeFontFamily()).FontSize(a.currentTermFontSize()).
+				LineHeight(curLH).TextColor(ui.Hex(tkText))
+			line2 := ui.Text(c, "终端与 Diff 实时预览 · 清晰区分 0/O 与 1/l/I").
+				Font(a.codeFontFamily()).FontSize(a.currentTermFontSize()).
+				LineHeight(curLH).TextColor(t.TextMuted)
+			if !a.currentTermLigatures() {
+				line1.FontFeatures("calt=0", "liga=0", "dlig=0")
+				line2.FontFeatures("calt=0", "liga=0", "dlig=0")
+			}
+		})
+
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Button(c.Key("font-reset"), "恢复默认").OnClick(a.resetFontSettings)
+			ui.Spacer(c)
+			ui.PrimaryButton(c.Key("font-done"), "完成").OnClick(func() {
+				a.fontOpen = false
+			})
+		})
+	})
+}

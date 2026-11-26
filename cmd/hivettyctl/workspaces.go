@@ -14,20 +14,26 @@ import (
 	"syscall"
 
 	"github.com/coder/websocket"
+	"github.com/echoVic/hivetty/client"
+	"github.com/echoVic/hivetty/ctl"
 	"golang.org/x/term"
 )
 
 // cmdWorkspaces 处理 `hivettyctl workspaces|ws ...` 子命令。
 func cmdWorkspaces(base string, args []string) {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "用法: hivettyctl workspaces new|list|attach|term|diff|merge|archive|rename|status|notify|read")
+		fmt.Fprintln(os.Stderr, "用法: hivettyctl workspaces new|list|attach|term|split|run|output|input|wait|resume|diff|merge|archive|rename|status|notify|read")
 		os.Exit(2)
 	}
 	switch args[0] {
 	case "new":
 		ctlWorkspacesNew(base, args[1:])
 	case "list":
-		ctlWorkspacesList(base)
+		os.Exit(ctl.Run(base, append([]string{"ls"}, args[1:]...), os.Stdout, os.Stderr))
+	case "split":
+		os.Exit(ctl.Run(base, append([]string{"split"}, args[1:]...), os.Stdout, os.Stderr))
+	case "run":
+		os.Exit(ctl.Run(base, append([]string{"run"}, args[1:]...), os.Stdout, os.Stderr))
 	case "attach":
 		if len(args) < 2 {
 			fatal(fmt.Errorf("attach 需要 <wid> [tid]"))
@@ -42,6 +48,14 @@ func cmdWorkspaces(base string, args []string) {
 			fatal(fmt.Errorf("term 需要 <wid>"))
 		}
 		ctlWorkspacesTerm(base, args[1])
+	case "output":
+		ctlWorkspacesOutput(base, args[1:])
+	case "input":
+		ctlWorkspacesInput(base, args[1:])
+	case "wait":
+		ctlWorkspacesWait(base, args[1:])
+	case "resume":
+		ctlWorkspacesResume(base, args[1:])
 	case "diff":
 		if len(args) < 2 {
 			fatal(fmt.Errorf("diff 需要 <wid>"))
@@ -101,43 +115,6 @@ type workspaceView struct {
 		Role  string `json:"role"`
 		Title string `json:"title"`
 	} `json:"terminals"`
-}
-
-func ctlWorkspacesList(base string) {
-	var wsList []workspaceView
-	getJSON(base+"/api/v1/workspaces", &wsList)
-	if len(wsList) == 0 {
-		fmt.Println("（无工作区）")
-		return
-	}
-	fmt.Printf("%-10s %-14s %-9s %-16s %-8s %-8s %-6s %-12s %s\n", "ID", "名称", "类型", "分支", "agent", "状态", "终端", "端口", "未读/状态")
-	for _, s := range wsList {
-		kind := s.Kind
-		if kind == "" {
-			kind = "-"
-		}
-		st := s.AgentState
-		if st == "" {
-			st = "-"
-		}
-		var portStrs []string
-		for _, p := range s.Ports {
-			portStrs = append(portStrs, fmt.Sprintf(":%d", p))
-		}
-		portsCol := "-"
-		if len(portStrs) > 0 {
-			portsCol = strings.Join(portStrs, ",")
-		}
-		note := s.StatusText
-		if s.UnreadCount > 0 {
-			note = fmt.Sprintf("[%d未读] %s", s.UnreadCount, note)
-		}
-		if strings.TrimSpace(note) == "" {
-			note = s.ReviewState
-		}
-		fmt.Printf("%-10s %-14s %-9s %-16s %-8s %-8s %-6d %-12s %s\n",
-			s.ID, s.Name, kind, s.Branch, s.Agent, st, len(s.Terminals), portsCol, strings.TrimSpace(note))
-	}
 }
 
 func ctlWorkspacesNew(base string, args []string) {
@@ -452,4 +429,135 @@ func ctlWorkspacesAttach(base, wid, tid string) {
 func mustJSONMsg(v any) []byte {
 	b, _ := json.Marshal(v)
 	return b
+}
+
+func ctlEvents(base string, args []string) {
+	fs := flag.NewFlagSet("events", flag.ExitOnError)
+	wid := fs.String("wid", "", "只订阅指定工作区 ID")
+	_ = fs.Parse(args)
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	cli := client.New(base)
+	ch, err := cli.SubscribeEvents(ctx, *wid)
+	if err != nil {
+		fatal(err)
+	}
+	enc := json.NewEncoder(os.Stdout)
+	for ev := range ch {
+		if err := enc.Encode(ev); err != nil {
+			fatal(err)
+		}
+	}
+}
+
+func ctlWorkspacesOutput(base string, args []string) {
+	fs := flag.NewFlagSet("workspaces output", flag.ExitOnError)
+	tid := fs.String("tid", "agent", "终端 ID")
+	lines := fs.Int("lines", 100, "返回末尾行数")
+	raw := fs.Bool("raw", false, "保留 ANSI 控制序列")
+	jsonOut := fs.Bool("json", false, "输出 JSON")
+	_ = fs.Parse(args)
+	rest := fs.Args()
+	wid := envWorkspaceID()
+	if len(rest) > 0 {
+		wid = rest[0]
+	}
+	if wid == "" {
+		fatal(fmt.Errorf("output 需要 <wid>（或在 hivetty 终端内自动读取 HIVETTY_WORKSPACE_ID）"))
+	}
+	out, err := client.New(base).TerminalOutput(wid, *tid, *lines, *raw)
+	if err != nil {
+		fatal(err)
+	}
+	if *jsonOut {
+		_ = json.NewEncoder(os.Stdout).Encode(out)
+		return
+	}
+	fmt.Print(out.Text)
+	if out.Text != "" && !strings.HasSuffix(out.Text, "\n") {
+		fmt.Println()
+	}
+}
+
+func ctlWorkspacesInput(base string, args []string) {
+	fs := flag.NewFlagSet("workspaces input", flag.ExitOnError)
+	tid := fs.String("tid", "agent", "终端 ID")
+	paste := fs.Bool("paste", false, "以 bracketed paste 注入")
+	submit := fs.Bool("submit", false, "写入后自动回车")
+	interrupt := fs.Bool("interrupt", false, "先发送 Ctrl-C")
+	_ = fs.Parse(args)
+	wid, rest, ok := resolveWorkspaceArg(fs.Args(), false)
+	if !ok {
+		fatal(fmt.Errorf("input 需要 [<wid>] <text>（或在 hivetty 终端内直接传文本）"))
+	}
+	data := strings.Join(rest, " ")
+	if err := client.New(base).SendInput(wid, *tid, client.InputRequest{
+		Data:      data,
+		Paste:     *paste,
+		Submit:    *submit,
+		Interrupt: *interrupt,
+	}); err != nil {
+		fatal(err)
+	}
+	fmt.Printf("✔ 已向 %s/%s 发送输入\n", wid, *tid)
+}
+
+func ctlWorkspacesWait(base string, args []string) {
+	fs := flag.NewFlagSet("workspaces wait", flag.ExitOnError)
+	tid := fs.String("tid", "agent", "终端 ID")
+	states := fs.String("states", "blocked,done,idle,exited", "逗号分隔目标状态")
+	pattern := fs.String("pattern", "", "可选正则匹配")
+	timeoutSec := fs.Float64("timeout", 60, "超时秒数")
+	tailLines := fs.Int("lines", 40, "返回的尾部输出行数")
+	_ = fs.Parse(args)
+	rest := fs.Args()
+	wid := envWorkspaceID()
+	if len(rest) > 0 {
+		wid = rest[0]
+	}
+	if wid == "" {
+		fatal(fmt.Errorf("wait 需要 <wid>（或在 hivetty 终端内自动读取 HIVETTY_WORKSPACE_ID）"))
+	}
+	var stList []string
+	for _, s := range strings.Split(*states, ",") {
+		if tr := strings.TrimSpace(s); tr != "" {
+			stList = append(stList, tr)
+		}
+	}
+	res, err := client.New(base).WaitTerminal(context.Background(), wid, *tid, client.WaitRequest{
+		States:         stList,
+		Pattern:        *pattern,
+		TimeoutSeconds: *timeoutSec,
+		TailLines:      *tailLines,
+	})
+	if err != nil {
+		fatal(err)
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(res)
+	if res.TimedOut {
+		os.Exit(124)
+	}
+}
+
+func ctlWorkspacesResume(base string, args []string) {
+	fs := flag.NewFlagSet("workspaces resume", flag.ExitOnError)
+	sid := fs.String("session", "", "可选显式原生 session_id")
+	fresh := fs.Bool("fresh", false, "忽略原生 session_id 全新重启")
+	_ = fs.Parse(args)
+	rest := fs.Args()
+	wid := envWorkspaceID()
+	if len(rest) > 0 {
+		wid = rest[0]
+	}
+	if wid == "" {
+		fatal(fmt.Errorf("resume 需要 <wid>"))
+	}
+	ws, err := client.New(base).RestartWorkspaceOptions(wid, !*fresh, *sid)
+	if err != nil {
+		fatal(err)
+	}
+	fmt.Printf("✔ 已重启 %s（epoch=%d, resumed=%v, session=%q）\n", ws.ID, ws.Epoch, ws.Resumed, ws.AgentSessionID)
 }

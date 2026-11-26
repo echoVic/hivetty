@@ -23,6 +23,11 @@ type processSnapshot struct {
 	children map[int][]int
 }
 
+type termRuntimeMetric struct {
+	detectedAgent string
+	activeCmd     string
+}
+
 // collectRuntimeMetrics 单次采集 ps 快照，同时识别前台进程/Agent 与子孙进程监听的 TCP 端口。
 func collectRuntimeMetrics(rootPIDs []int) (ports []int, detectedAgent, activeCmd string) {
 	var roots []int
@@ -43,6 +48,46 @@ func collectRuntimeMetrics(rootPIDs []int) (ports []int, detectedAgent, activeCm
 		}
 	}
 
+	return collectPortsForPIDs(pids), detectedAgent, activeCmd
+}
+
+// collectWorkspaceRuntimeMetrics 单次采集全工作区 ps 快照，同时得出每个终端窗格独立的
+// detectedAgent / activeCmd 与整个工作区所有子孙进程监听的 TCP 端口。
+func collectWorkspaceRuntimeMetrics(termPIDs map[string]int) (ports []int, perTerm map[string]termRuntimeMetric) {
+	perTerm = make(map[string]termRuntimeMetric, len(termPIDs))
+	if len(termPIDs) == 0 {
+		return nil, perTerm
+	}
+	roots := make([]int, 0, len(termPIDs))
+	for _, pid := range termPIDs {
+		if pid > 0 {
+			roots = append(roots, pid)
+		}
+	}
+	if len(roots) == 0 {
+		return nil, perTerm
+	}
+
+	pids := roots
+	if snap, ok := snapshotProcesses(); ok {
+		for tid, pid := range termPIDs {
+			if pid <= 0 {
+				continue
+			}
+			ag, cmd := detectActiveProcess([]int{pid}, snap)
+			perTerm[tid] = termRuntimeMetric{detectedAgent: ag, activeCmd: cmd}
+		}
+		if desc := collectDescendantPIDs(roots, snap.children); len(desc) > 0 {
+			pids = desc
+		}
+	}
+	return collectPortsForPIDs(pids), perTerm
+}
+
+func collectPortsForPIDs(pids []int) []int {
+	if len(pids) == 0 {
+		return nil
+	}
 	pidArgs := make([]string, 0, len(pids))
 	for _, p := range pids {
 		pidArgs = append(pidArgs, strconv.Itoa(p))
@@ -53,9 +98,9 @@ func collectRuntimeMetrics(rootPIDs []int) (ports []int, detectedAgent, activeCm
 	cmd := exec.CommandContext(ctx, "lsof", "-nP", "-a", "-p", strings.Join(pidArgs, ","), "-iTCP", "-sTCP:LISTEN", "-Fpn")
 	out, err := cmd.Output()
 	if err != nil && len(out) == 0 {
-		return nil, detectedAgent, activeCmd
+		return nil
 	}
-	return parseLsofListeningPorts(string(out)), detectedAgent, activeCmd
+	return parseLsofListeningPorts(string(out))
 }
 
 // collectListeningPorts 查找 rootPIDs 及其全部子孙进程正在监听的 TCP 端口（升序去重）。

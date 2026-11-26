@@ -211,9 +211,7 @@ func (su *workspaceUI) prune() {
 		if n.second == nil {
 			return n.first
 		}
-		if n.pct <= 5 || n.pct >= 95 {
-			n.pct = 50
-		}
+		n.pct = clampPanePct(n.pct)
 		return n
 	}
 	su.root = walk(su.root)
@@ -315,9 +313,7 @@ func (su *workspaceUI) reconcile(terms []client.WorkspaceTerminal) {
 		if n.second == nil {
 			return n.first
 		}
-		if n.pct <= 5 || n.pct >= 95 {
-			n.pct = 50
-		}
+		n.pct = clampPanePct(n.pct)
 		return n
 	}
 
@@ -401,6 +397,40 @@ func (a *app) workspaceViewState(s *client.Workspace) *workspaceUI {
 	if !ok {
 		su = &workspaceUI{}
 		a.workspaceUIs[s.ID] = su
+	}
+	if len(a.pendingSplits) > 0 {
+		type splitPending struct {
+			tid string
+			dir splitDir
+		}
+		var splitAfter []splitPending
+		skipIDs := map[string]bool{}
+		for _, tm := range s.Terminals {
+			key := termKey(s.ID, tm.ID)
+			if dir, has := a.pendingSplits[key]; has {
+				delete(a.pendingSplits, key)
+				if su.findLeafByTID(tm.ID) == nil {
+					splitAfter = append(splitAfter, splitPending{tid: tm.ID, dir: dir})
+					skipIDs[tm.ID] = true
+				}
+			}
+		}
+		if len(splitAfter) > 0 {
+			base := make([]client.WorkspaceTerminal, 0, len(s.Terminals))
+			for _, tm := range s.Terminals {
+				if !skipIDs[tm.ID] {
+					base = append(base, tm)
+				}
+			}
+			if len(base) > 0 {
+				su.reconcile(base)
+				for _, sp := range splitAfter {
+					if targetLeaf := su.focusedLeaf(); targetLeaf != nil && len(targetLeaf.tabs) > 0 {
+						su.splitLeaf(targetLeaf.id, sp.dir, sp.tid)
+					}
+				}
+			}
+		}
 	}
 	su.reconcile(s.Terminals)
 	return su
@@ -969,8 +999,20 @@ func (a *app) handleTerminalAlert(sid, tid, title, body string, showToast bool) 
 }
 
 func (a *app) restartWorkspaceMain(sid string) {
-	a.act("已重启主终端", "重启 ", func() error {
-		updated, err := a.cli.RestartWorkspace(sid)
+	a.restartOrResumeWorkspaceMain(sid, false)
+}
+
+func (a *app) resumeWorkspaceMain(sid string) {
+	a.restartOrResumeWorkspaceMain(sid, true)
+}
+
+func (a *app) restartOrResumeWorkspaceMain(sid string, resume bool) {
+	okMsg, failLabel := "已重启主终端", "重启 "
+	if resume {
+		okMsg, failLabel = "已续接主终端对话", "续接 "
+	}
+	a.act(okMsg, failLabel, func() error {
+		updated, err := a.cli.RestartWorkspaceOptions(sid, resume, "")
 		if err != nil {
 			return err
 		}
@@ -1209,47 +1251,6 @@ func abs32(v float32) float32 {
 	return v
 }
 
-const (
-	defaultTermFontSize = float32(13)
-	minTermFontSize     = float32(9)
-	maxTermFontSize     = float32(28)
-)
-
-func (a *app) currentTermFontSize() float32 {
-	if a.termFontSize >= minTermFontSize && a.termFontSize <= maxTermFontSize {
-		return a.termFontSize
-	}
-	return defaultTermFontSize
-}
-
-func (a *app) terminalFont() terminal.Font {
-	return terminal.Font{
-		Size:       a.currentTermFontSize(),
-		LineHeight: 1.18,
-		Thicken:    true,
-	}
-}
-
-func (a *app) applyTermZoom(z terminal.Zoom) {
-	cur := a.currentTermFontSize()
-	switch {
-	case z.Reset:
-		cur = defaultTermFontSize
-	case z.Steps != 0:
-		cur = min(max(cur+float32(z.Steps), minTermFontSize), maxTermFontSize)
-	default:
-		return
-	}
-	a.termFontSize = cur
-	f := a.terminalFont()
-	for _, entry := range a.termViews {
-		if entry != nil && entry.term != nil {
-			entry.term.SetFont(f)
-		}
-	}
-	a.saveLayoutIfChanged()
-}
-
 var claudeResumeRe = regexp.MustCompile(`claude\s+--resume\s+[A-Za-z0-9_-]+`)
 
 func extractClaudeResumeCmd(text string) string {
@@ -1367,16 +1368,26 @@ func (a *app) renderPaneTree(c *ui.Context, t *ui.Theme, s *client.Workspace, su
 	}
 	var first, second func()
 	if node.dir == splitVertical {
+		node.pct = clampPanePct(node.pct)
 		first = func() { a.renderPaneTree(c, t, s, su, node.first, true, atTop, atLeft, atRight) }
 		second = func() { a.renderPaneTree(c, t, s, su, node.second, true, false, atLeft, atRight) }
-		ui.SplitVerticalPercent(c.Key("sp-v-"+s.ID+"-"+node.id), &node.pct, first, second).
+		sp := ui.SplitVerticalPercent(c.Key("sp-v-"+s.ID+"-"+node.id), &node.pct, first, second).
 			SplitReset(50).Grow(1).Fill()
+		if sp.Changed() {
+			node.pct = clampPanePct(node.pct)
+			a.saveLayoutIfChanged()
+		}
 		return
 	}
+	node.pct = clampPanePct(node.pct)
 	first = func() { a.renderPaneTree(c, t, s, su, node.first, true, atTop, atLeft, false) }
 	second = func() { a.renderPaneTree(c, t, s, su, node.second, true, atTop, false, atRight) }
-	ui.SplitPercent(c.Key("sp-h-"+s.ID+"-"+node.id), &node.pct, first, second).
+	sp := ui.SplitPercent(c.Key("sp-h-"+s.ID+"-"+node.id), &node.pct, first, second).
 		SplitReset(50).Grow(1).Fill()
+	if sp.Changed() {
+		node.pct = clampPanePct(node.pct)
+		a.saveLayoutIfChanged()
+	}
 }
 
 func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Workspace, su *workspaceUI, leaf *paneNode, multiPane, atTop, atLeft, atRight, hasTopAccent bool) {
@@ -1432,6 +1443,16 @@ func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Workspace, 
 				if tip == "" {
 					tip = item.Cwd
 				}
+				if item.StateReason.Detail != "" {
+					if tip != "" {
+						tip = item.StateReason.Detail + " · " + tip
+					} else {
+						tip = item.StateReason.Detail
+					}
+				}
+				if item.StatusProgress != nil {
+					tip = fmt.Sprintf("%d%% · %s", *item.StatusProgress, tip)
+				}
 				tab := tabs.Tab(i).Padding(2, 8, 2, 8).Radius(6).Gap(5).AlignItems(ui.Center)
 				if tip != "" && tip != label {
 					tab.Tooltip(tip)
@@ -1440,16 +1461,31 @@ func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Workspace, 
 					tab.Background(ui.Hex(tkSurface)).Border(1, ui.Hex(tkBorderStrong))
 				}
 				tab.Children(func() {
-					dotCol := ui.Hex(tkSuccess)
-					if !alive {
+					dotCol := ui.Hex("#6E7681")
+					switch {
+					case !alive || item.AgentState == "exited":
 						dotCol = ui.Hex(tkMuted)
+					case item.AgentState == "blocked":
+						dotCol = ui.Hex(tkWarn)
+					case item.AgentState == "error":
+						dotCol = ui.Hex(tkDanger)
+					case item.AgentState == "working":
+						dotCol = ui.Hex(tkSuccess)
+					case item.AgentState == "done":
+						dotCol = ui.Hex(tkAccent)
 					}
 					ui.Text(c, "●").FontSize(8).TextColor(dotCol)
 					fg := t.TextMuted
+					tabW := uiWeightRegular
 					if i == prevIdx {
 						fg = ui.Hex(tkText)
+						tabW = uiWeightMedium
 					}
-					ui.Text(c, label).FontSize(12).TextColor(fg).SingleLine()
+					dispLabel := label
+					if item.AgentState == "working" && item.StatusProgress != nil {
+						dispLabel = fmt.Sprintf("%s %d%%", label, *item.StatusProgress)
+					}
+					ui.Text(c, dispLabel).FontSize(12).FontWeight(tabW).TextColor(fg).SingleLine()
 					if item.ID != "agent" {
 						ui.Button(c.Key("close-tab-"+leaf.id+"-"+item.ID), "×").Size(16, 16).Radius(4).FontSize(11).
 							Background(ui.Transparent).TextColor(t.TextMuted).
@@ -1474,14 +1510,14 @@ func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Workspace, 
 		ui.Spacer(c)
 
 		if su.zoomedPaneID == leaf.id && su.isSplit() {
-			ui.Button(c.Key("pane-unzoom-"+leaf.id), "缩放中 ⇧⌘↩").Height(22).Radius(5).FontSize(11).
+			ui.Button(c.Key("pane-unzoom-"+leaf.id), "缩放中 ⇧⌘↩").Height(22).Radius(5).FontSize(11).FontWeight(uiWeightMedium).
 				Background(ui.Hex(tkAccent).Alpha(0.18)).TextColor(ui.Hex(tkAccent)).
 				Tooltip("还原分屏布局 ⇧⌘Enter").
 				OnClick(func() { a.togglePaneZoom() })
 		}
 
 		if !s.Alive && slices.Contains(leaf.tabs, "agent") {
-			ui.Button(c.Key("pane-restart-main-"+leaf.id), "↻ 重启").Height(22).Radius(5).FontSize(11).
+			ui.Button(c.Key("pane-restart-main-"+leaf.id), "↻ 重启").Height(22).Radius(5).FontSize(11).FontWeight(uiWeightMedium).
 				Tooltip("主终端已退出，重新拉起（epoch +1）").
 				OnClick(func() { a.restartWorkspaceMain(s.ID) })
 		}
@@ -1509,7 +1545,7 @@ func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Workspace, 
 				diffBg = ui.Hex(tkAccent).Alpha(0.18)
 				diffFg = ui.Hex(tkAccent)
 			}
-			ui.Button(c.Key("pane-diff"), "Diff").Height(24).Radius(6).FontSize(11).
+			ui.Button(c.Key("pane-diff"), "Diff").Height(24).Radius(6).FontSize(11).FontWeight(uiWeightMedium).
 				Background(diffBg).TextColor(diffFg).
 				Disabled(!a.connOK).
 				Tooltip("展开/收起右侧 Diff 评审抽屉 ⇧⌘G").
@@ -1617,8 +1653,10 @@ func (a *app) termExitedBar(c *ui.Context, t *ui.Theme, s *client.Workspace, tm 
 		ui.Spacer(c)
 
 		if tm.ID == "agent" {
+			var resumeCmd string
 			if entry.term != nil {
-				if resumeCmd := extractClaudeResumeCmd(entry.term.Text()); resumeCmd != "" {
+				resumeCmd = extractClaudeResumeCmd(entry.term.Text())
+				if resumeCmd != "" {
 					if ui.Button(c.Key("term-copy-resume-"+entry.key), "复制 resume 命令").Height(24).Radius(5).FontSize(11).
 						Tooltip(resumeCmd).Clicked() {
 						c.WriteClipboardThen(resumeCmd, func(err error) {
@@ -1631,8 +1669,19 @@ func (a *app) termExitedBar(c *ui.Context, t *ui.Theme, s *client.Workspace, tm 
 					}
 				}
 			}
-			ui.PrimaryButton(c.Key("term-exit-restart-"+entry.key), "↻ 重启").Height(24).Radius(5).FontSize(11).
-				OnClick(func() { a.restartWorkspaceMain(s.ID) })
+			if s.AgentSessionID != "" || resumeCmd != "" {
+				tip := "使用原生 session ID 续接上次对话"
+				if s.AgentSessionID != "" {
+					tip = "续接会话 " + s.AgentSessionID
+				}
+				ui.PrimaryButton(c.Key("term-exit-resume-"+entry.key), "↻ 续接对话").Height(24).Radius(5).FontSize(11).
+					Tooltip(tip).OnClick(func() { a.resumeWorkspaceMain(s.ID) })
+				ui.Button(c.Key("term-exit-restart-"+entry.key), "↻ 重启").Height(24).Radius(5).FontSize(11).
+					OnClick(func() { a.restartWorkspaceMain(s.ID) })
+			} else {
+				ui.PrimaryButton(c.Key("term-exit-restart-"+entry.key), "↻ 重启").Height(24).Radius(5).FontSize(11).
+					OnClick(func() { a.restartWorkspaceMain(s.ID) })
+			}
 			if s.Agent != "shell" {
 				ui.Button(c.Key("term-exit-shell-"+entry.key), "❯ 新开 Shell").Height(24).Radius(5).FontSize(11).
 					OnClick(func() { a.addShellTab(s.ID) })

@@ -78,6 +78,13 @@ func TestPrepareRuntimeShimsClaudeAndCodex(t *testing.T) {
 	if out := runShim("codex", []string{"fix tests"}); out != "ARGS:|"+wantNotify+"|fix tests" {
 		t.Fatalf("codex 注入异常: %q (want %q)", out, wantNotify)
 	}
+	// 当 hookBin 为绝对路径时应同时写入 hivetty 运行时 shim 并转发参数
+	if err := os.WriteFile(hookBin, []byte(argDumpScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out := runShim("hivetty", []string{"run", "-wait", "--", "go", "test"}); out != "ARGS:|run|-wait|--|go|test" {
+		t.Fatalf("hivetty shim 转发异常: %q", out)
+	}
 
 	// 2. 子命令、版本查看、用户显式 --settings / notify= 应原样透传
 	for _, tc := range []struct {

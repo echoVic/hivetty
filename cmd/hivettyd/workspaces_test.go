@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -348,6 +349,106 @@ func TestWorkspaceMultiTerminalDiffSendBackMergeAndArchive(t *testing.T) {
 	archResp2.Body.Close()
 }
 
+func TestControlPlaneHTTPAndSSEStream(t *testing.T) {
+	ts, sm := newV3TestServer(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	sseReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/v1/events", nil)
+	sseResp, err := http.DefaultClient.Do(sseReq)
+	if err != nil {
+		t.Fatalf("GET /api/v1/events: %v", err)
+	}
+	defer sseResp.Body.Close()
+	if ct := sseResp.Header.Get("Content-Type"); !strings.Contains(ct, "text/event-stream") {
+		t.Fatalf("SSE Content-Type 异常: %q", ct)
+	}
+
+	evLineCh := make(chan string, 16)
+	go func() {
+		sc := bufio.NewScanner(sseResp.Body)
+		for sc.Scan() {
+			evLineCh <- sc.Text()
+		}
+		close(evLineCh)
+	}()
+
+	// 读取初始 ready 帧
+	sawReady := false
+	for !sawReady {
+		select {
+		case ln, ok := <-evLineCh:
+			if !ok {
+				t.Fatal("SSE 流提前关闭")
+			}
+			if strings.HasPrefix(ln, "event: ready") {
+				sawReady = true
+			}
+		case <-ctx.Done():
+			t.Fatal("超时未收到 SSE ready")
+		}
+	}
+
+	s, err := sm.Create(engine.CreateWorkspaceRequest{Name: "sse-ctrl", Agent: "test-sh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 验证 SSE 收到 workspace.created
+	sawCreated := false
+	for !sawCreated {
+		select {
+		case ln, ok := <-evLineCh:
+			if !ok {
+				t.Fatal("SSE 流提前关闭")
+			}
+			if strings.Contains(ln, `"type":"workspace.created"`) && strings.Contains(ln, s.ID) {
+				sawCreated = true
+			}
+		case <-ctx.Done():
+			t.Fatal("超时未收到 workspace.created SSE 事件")
+		}
+	}
+
+	// POST /input -> POST /wait -> GET /output -> POST /restart (JSON options)
+	inResp, err := http.Post(ts.URL+"/api/v1/workspaces/"+s.ID+"/terminals/agent/input", "application/json",
+		strings.NewReader(`{"data":"printf 'SSE_HTTP_%s\\n' OK","submit":true}`))
+	if err != nil || inResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST input 失败: err=%v resp=%v", err, inResp)
+	}
+	inResp.Body.Close()
+
+	waitResp, err := http.Post(ts.URL+"/api/v1/workspaces/"+s.ID+"/terminals/agent/wait", "application/json",
+		strings.NewReader(`{"states":["working","done","idle"],"pattern":"SSE_HTTP_OK","timeout_seconds":4}`))
+	if err != nil || waitResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST wait 失败: err=%v resp=%v", err, waitResp)
+	}
+	var wRes engine.WaitResult
+	_ = json.NewDecoder(waitResp.Body).Decode(&wRes)
+	waitResp.Body.Close()
+	if !wRes.Matched || !strings.Contains(wRes.Output, "SSE_HTTP_OK") {
+		t.Fatalf("wait 结果异常: %+v", wRes)
+	}
+
+	outResp, err := http.Get(ts.URL + "/api/v1/workspaces/" + s.ID + "/output?lines=30")
+	if err != nil || outResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET output 失败: err=%v resp=%v", err, outResp)
+	}
+	var tOut engine.TerminalOutput
+	_ = json.NewDecoder(outResp.Body).Decode(&tOut)
+	outResp.Body.Close()
+	if !strings.Contains(tOut.Text, "SSE_HTTP_OK") {
+		t.Fatalf("output 内容缺少 SSE_HTTP_OK: %+v", tOut)
+	}
+
+	rstResp, err := http.Post(ts.URL+"/api/v1/workspaces/"+s.ID+"/restart", "application/json",
+		strings.NewReader(`{"resume":false}`))
+	if err != nil || rstResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST restart 失败: err=%v resp=%v", err, rstResp)
+	}
+	rstResp.Body.Close()
+}
+
 func TestWorkspacePatchNotifyAndRead(t *testing.T) {
 	ts, sm := newV3TestServer(t)
 	s, err := sm.Create(engine.CreateWorkspaceRequest{Name: "orig", Agent: "test-sh", Kind: engine.WorkspaceKindLocal})
@@ -454,6 +555,12 @@ func TestWorkspacePatchNotifyAndRead(t *testing.T) {
 	if !gotSub {
 		t.Fatalf("期望新终端 cwd 落在 %q，实际超时未观测到", subDir)
 	}
+	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/workspaces/"+s.ID+"/terminals/"+added.ID, nil)
+	delResp, err := http.DefaultClient.Do(delReq)
+	if err != nil || delResp.StatusCode != http.StatusOK {
+		t.Fatalf("清理辅助终端失败: err=%v resp=%v", err, delResp)
+	}
+	delResp.Body.Close()
 
 	// POST /api/v1/hook 完整 HookEvent（workspace_id + agent + notify + clear_read + clear_notify）
 	hkBody := mustJSON(map[string]any{
@@ -497,7 +604,55 @@ func TestWorkspacePatchNotifyAndRead(t *testing.T) {
 	sj = server.WorkspaceJSON{}
 	_ = json.NewDecoder(gResp2.Body).Decode(&sj)
 	gResp2.Body.Close()
-	if sj.AgentState != "idle" || sj.UnreadCount != 0 || sj.LastNotify != nil {
+	if sj.AgentState != "idle" || len(sj.Terminals) == 0 || sj.Terminals[0].AgentState != "idle" || sj.UnreadCount != 0 || sj.LastNotify != nil {
 		t.Fatalf("clear_read/clear_notify 后异常: %+v", sj)
 	}
+}
+
+func TestWorkspaceRunAndOSC7501Status(t *testing.T) {
+	ts, sm := newV3TestServer(t)
+	s, err := sm.Create(engine.CreateWorkspaceRequest{Name: "run-http", Agent: "test-sh", Kind: engine.WorkspaceKindLocal})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. POST /api/v1/workspaces/{wid}/run (wait=true, split=vertical)
+	runBody := mustJSON(map[string]any{
+		"shell_cmd":       "printf 'HTTP_RUN_%s\\n' DONE && exit 3",
+		"split":           "vertical",
+		"wait":            true,
+		"timeout_seconds": 5,
+	})
+	runResp, err := http.Post(ts.URL+"/api/v1/workspaces/"+s.ID+"/run", "application/json", bytes.NewReader(runBody))
+	if err != nil || runResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /run 失败: err=%v resp=%v", err, runResp)
+	}
+	var rr map[string]any
+	_ = json.NewDecoder(runResp.Body).Decode(&rr)
+	runResp.Body.Close()
+	if rr["exited"] != true || int(rr["exit_code"].(float64)) != 3 || rr["split"] != "vertical" || !strings.Contains(rr["output"].(string), "HTTP_RUN_DONE") {
+		t.Fatalf("POST /run 响应异常: %+v", rr)
+	}
+
+	// 2. 通过 PTY 发送 OSC 7501，在 GET /api/v1/workspaces 中可观测 status_kind / status_progress / state=blocked
+	tm, err := s.Terminal(engine.MainTerminalID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = tm.PTY.Write([]byte("printf '\\033]7501;state=blocked:kind=question:progress=80:app=codex\\007'\n"))
+
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		resp, gErr := http.Get(ts.URL + "/api/v1/workspaces/" + s.ID)
+		if gErr == nil {
+			var sj server.WorkspaceJSON
+			_ = json.NewDecoder(resp.Body).Decode(&sj)
+			resp.Body.Close()
+			if sj.AgentState == "blocked" && sj.StatusKind == "question" && sj.StatusProgress != nil && *sj.StatusProgress == 80 {
+				return
+			}
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	t.Fatalf("GET /workspaces 未反映 OSC 7501 blocked(question) progress=80")
 }

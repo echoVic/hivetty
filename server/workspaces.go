@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,51 +19,67 @@ import (
 
 // TerminalJSON 是工作区内一个终端的对外视图。
 type TerminalJSON struct {
-	ID        string `json:"id"`
-	Role      string `json:"role"`
-	Title     string `json:"title"`
-	Cwd       string `json:"cwd,omitempty"`
-	Branch    string `json:"branch,omitempty"`
-	Dirty     bool   `json:"dirty,omitempty"`
-	LiveTitle string `json:"live_title,omitempty"`
-	Alive     bool   `json:"alive"`
-	ExitCode  int    `json:"exit_code"`
-	Gen       int    `json:"gen"` // 主终端每次重启 +1，客户端据此重连
-	Cols      int    `json:"cols"`
-	Rows      int    `json:"rows"`
+	ID             string             `json:"id"`
+	Role           string             `json:"role"`
+	Title          string             `json:"title"`
+	Cwd            string             `json:"cwd,omitempty"`
+	Branch         string             `json:"branch,omitempty"`
+	Dirty          bool               `json:"dirty,omitempty"`
+	LiveTitle      string             `json:"live_title,omitempty"`
+	Alive          bool               `json:"alive"`
+	ExitCode       int                `json:"exit_code"`
+	Gen            int                `json:"gen"` // 主终端每次重启 +1，客户端据此重连
+	Cols           int                `json:"cols"`
+	Rows           int                `json:"rows"`
+	AgentState     string                 `json:"agent_state"`
+	ActiveCmd      string                 `json:"active_cmd,omitempty"`
+	DetectedAgent  string                 `json:"detected_agent,omitempty"`
+	StateReason    engine.StateReason     `json:"state_reason"`
+	StatusKind     string                 `json:"status_kind,omitempty"`
+	StatusProgress *int                   `json:"status_progress,omitempty"`
+	SubTasks       []engine.ProgramStatus `json:"sub_tasks,omitempty"`
+	AgentSessionID string                 `json:"agent_session_id,omitempty"`
+	ResumeAgent    string                 `json:"resume_agent,omitempty"`
+	Resumed        bool                   `json:"resumed,omitempty"`
 }
 
 // WorkspaceJSON 是工作区对外视图。
 type WorkspaceJSON struct {
-	ID            string                        `json:"id"`
-	Name          string                        `json:"name"`
-	Branch        string                        `json:"branch"`
-	BaseBranch    string                        `json:"base_branch,omitempty"`
-	RepoRoot      string                        `json:"repo_root,omitempty"`
-	Dirty         bool                          `json:"dirty,omitempty"`
-	DiffAdd       int                           `json:"diff_add,omitempty"`
-	DiffDel       int                           `json:"diff_del,omitempty"`
-	DiffFiles     int                           `json:"diff_files,omitempty"`
-	Dir           string                        `json:"dir"`
-	Cwd           string                        `json:"cwd,omitempty"`
-	DirEntries    []engine.DirEntry             `json:"dir_entries,omitempty"`
-	Ports         []int                         `json:"ports,omitempty"`
-	StatusText    string                        `json:"status_text,omitempty"`
-	UnreadCount   int                           `json:"unread_count,omitempty"`
-	LastNotify    *engine.WorkspaceNotification `json:"last_notify,omitempty"`
-	Agent         string                        `json:"agent"`
-	Alive         bool                          `json:"alive"`
-	ExitCode      int                           `json:"exit_code"`
-	Kind          string                        `json:"kind"`
-	Epoch         int                           `json:"epoch"`
-	AgentState    string                        `json:"agent_state"`
-	ActiveCmd     string                        `json:"active_cmd,omitempty"`
-	DetectedAgent string                        `json:"detected_agent,omitempty"`
-	StateReason   engine.StateReason            `json:"state_reason"`
-	ReviewState   string                        `json:"review_state"`
-	ReviewNote    string                        `json:"review_note"`
-	Terminals     []TerminalJSON                `json:"terminals"`
-	CreatedAt     time.Time                     `json:"created_at"`
+	ID             string                        `json:"id"`
+	Name           string                        `json:"name"`
+	Branch         string                        `json:"branch"`
+	BaseBranch     string                        `json:"base_branch,omitempty"`
+	RepoRoot       string                        `json:"repo_root,omitempty"`
+	Dirty          bool                          `json:"dirty,omitempty"`
+	DiffAdd        int                           `json:"diff_add,omitempty"`
+	DiffDel        int                           `json:"diff_del,omitempty"`
+	DiffFiles      int                           `json:"diff_files,omitempty"`
+	Dir            string                        `json:"dir"`
+	Cwd            string                        `json:"cwd,omitempty"`
+	DirEntries     []engine.DirEntry             `json:"dir_entries,omitempty"`
+	Ports          []int                         `json:"ports,omitempty"`
+	StatusText     string                        `json:"status_text,omitempty"`
+	UnreadCount    int                           `json:"unread_count,omitempty"`
+	LastNotify     *engine.WorkspaceNotification `json:"last_notify,omitempty"`
+	Agent          string                        `json:"agent"`
+	Alive          bool                          `json:"alive"`
+	ExitCode       int                           `json:"exit_code"`
+	Kind           string                        `json:"kind"`
+	Epoch          int                           `json:"epoch"`
+	AgentState     string                        `json:"agent_state"`
+	ActiveCmd      string                        `json:"active_cmd,omitempty"`
+	DetectedAgent  string                        `json:"detected_agent,omitempty"`
+	StateReason    engine.StateReason            `json:"state_reason"`
+	StatusKind     string                        `json:"status_kind,omitempty"`
+	StatusProgress *int                          `json:"status_progress,omitempty"`
+	SubTasks       []engine.ProgramStatus        `json:"sub_tasks,omitempty"`
+	AgentSessionID string                        `json:"agent_session_id,omitempty"`
+	ResumeAgent    string                        `json:"resume_agent,omitempty"`
+	Resumed        bool                          `json:"resumed,omitempty"`
+	ReviewState    string                        `json:"review_state"`
+	ReviewNote     string                        `json:"review_note"`
+	Terminals      []TerminalJSON                `json:"terminals"`
+	CreatedAt      time.Time                     `json:"created_at"`
 }
 
 func toTerminalJSON(t engine.TerminalInfo) TerminalJSON {
@@ -69,6 +87,9 @@ func toTerminalJSON(t engine.TerminalInfo) TerminalJSON {
 		ID: t.ID, Role: t.Role, Title: t.Title,
 		Cwd: t.Cwd, Branch: t.Branch, Dirty: t.Dirty, LiveTitle: t.LiveTitle,
 		Alive: t.Alive, ExitCode: t.ExitCode, Gen: t.Gen, Cols: t.Cols, Rows: t.Rows,
+		AgentState: t.AgentState, ActiveCmd: t.ActiveCmd, DetectedAgent: t.DetectedAgent, StateReason: t.StateReason,
+		StatusKind: t.StatusKind, StatusProgress: t.StatusProgress, SubTasks: t.SubTasks,
+		AgentSessionID: t.AgentSessionID, ResumeAgent: t.ResumeAgent, Resumed: t.Resumed,
 	}
 }
 
@@ -83,6 +104,8 @@ func ToWorkspaceJSON(w *engine.Workspace) WorkspaceJSON {
 		UnreadCount: info.UnreadCount, LastNotify: info.LastNotify,
 		Agent: info.Agent, Alive: info.Alive, ExitCode: info.ExitCode, Kind: info.Kind, Epoch: info.Epoch,
 		AgentState: info.AgentState, ActiveCmd: info.ActiveCmd, DetectedAgent: info.DetectedAgent, StateReason: info.StateReason,
+		StatusKind: info.StatusKind, StatusProgress: info.StatusProgress, SubTasks: info.SubTasks,
+		AgentSessionID: info.AgentSessionID, ResumeAgent: info.ResumeAgent, Resumed: info.Resumed,
 		ReviewState: info.ReviewState, ReviewNote: info.ReviewNote, CreatedAt: info.CreatedAt,
 		Terminals: make([]TerminalJSON, 0, len(info.Terminals)),
 	}
@@ -281,7 +304,15 @@ func AddWorkspaceRoutes(mux *http.ServeMux, wm *engine.WorkspaceManager) {
 		if !ok {
 			return
 		}
-		if _, err := wm.Restart(ws.ID); err != nil {
+		var opts engine.RestartOptions
+		if r.Body != nil {
+			err := json.NewDecoder(r.Body).Decode(&opts)
+			if err != nil && !errors.Is(err, io.EOF) {
+				writeErr(w, http.StatusBadRequest, fmt.Errorf("body 必须为 JSON: %w", err))
+				return
+			}
+		}
+		if _, err := wm.RestartWithOptions(ws.ID, opts); err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
@@ -307,17 +338,19 @@ func AddWorkspaceRoutes(mux *http.ServeMux, wm *engine.WorkspaceManager) {
 			return
 		}
 		var body struct {
-			Role  string `json:"role"`
-			Title string `json:"title"`
-			Dir   string `json:"dir"`
+			Role    string   `json:"role"`
+			Title   string   `json:"title"`
+			Dir     string   `json:"dir"`
+			Split   string   `json:"split"`
+			Command []string `json:"command"`
 		}
 		if r.ContentLength != 0 {
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
 				writeErr(w, http.StatusBadRequest, fmt.Errorf("body 必须为 JSON: %w", err))
 				return
 			}
 		}
-		t, err := wm.AddTerminalInDir(ws.ID, body.Role, body.Title, body.Dir, nil)
+		t, err := wm.AddTerminalSplit(ws.ID, body.Role, body.Title, body.Dir, body.Split, body.Command)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
@@ -329,6 +362,53 @@ func AddWorkspaceRoutes(mux *http.ServeMux, wm *engine.WorkspaceManager) {
 			}
 		}
 		writeJSON(w, TerminalJSON{ID: t.ID, Role: t.Role, Title: t.Title, Alive: true})
+	})
+
+	mux.HandleFunc("POST "+prefix+"/{wid}/run", func(w http.ResponseWriter, r *http.Request) {
+		ws, ok := workspace(w, r)
+		if !ok {
+			return
+		}
+		var body struct {
+			Command        []string `json:"command"`
+			ShellCmd       string   `json:"shell_cmd"`
+			Title          string   `json:"title"`
+			Dir            string   `json:"dir"`
+			Split          string   `json:"split"`
+			Wait           bool     `json:"wait"`
+			TimeoutMs      int      `json:"timeout_ms"`
+			TimeoutSeconds float64  `json:"timeout_seconds"`
+			TailLines      int      `json:"tail_lines"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("body 必须为 JSON: %w", err))
+			return
+		}
+		var timeout time.Duration
+		if body.TimeoutMs > 0 {
+			timeout = time.Duration(body.TimeoutMs) * time.Millisecond
+		} else if body.TimeoutSeconds > 0 {
+			timeout = time.Duration(body.TimeoutSeconds * float64(time.Second))
+		}
+		res, err := wm.Run(r.Context(), ws.ID, engine.RunOptions{
+			Command:   body.Command,
+			ShellCmd:  body.ShellCmd,
+			Title:     body.Title,
+			Dir:       body.Dir,
+			Split:     body.Split,
+			Wait:      body.Wait,
+			Timeout:   timeout,
+			TailLines: body.TailLines,
+		})
+		if err != nil {
+			if res.TerminalID != "" && errors.Is(err, r.Context().Err()) {
+				writeJSON(w, res)
+				return
+			}
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, res)
 	})
 
 	mux.HandleFunc("DELETE "+prefix+"/{wid}/terminals/{tid}", func(w http.ResponseWriter, r *http.Request) {
@@ -354,6 +434,164 @@ func AddWorkspaceRoutes(mux *http.ServeMux, wm *engine.WorkspaceManager) {
 			return
 		}
 		serveTerminalWS(w, r, term)
+	})
+
+	handleOutput := func(w http.ResponseWriter, r *http.Request, wid, tid string) {
+		q := r.URL.Query()
+		lines, _ := strconv.Atoi(q.Get("lines"))
+		maxBytes, _ := strconv.Atoi(q.Get("bytes"))
+		raw := q.Get("raw") == "1" || strings.EqualFold(q.Get("raw"), "true")
+		out, err := wm.Output(wid, tid, engine.OutputOptions{
+			Lines:    lines,
+			MaxBytes: maxBytes,
+			Raw:      raw,
+		})
+		if err != nil {
+			writeErr(w, http.StatusNotFound, err)
+			return
+		}
+		writeJSON(w, out)
+	}
+	handleInput := func(w http.ResponseWriter, r *http.Request, wid, tid string) {
+		var req engine.InputRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("body 必须为 JSON: %w", err))
+			return
+		}
+		if err := wm.Input(wid, tid, req); err != nil {
+			if strings.Contains(err.Error(), "已退出") {
+				writeErr(w, http.StatusConflict, err)
+				return
+			}
+			writeErr(w, http.StatusNotFound, err)
+			return
+		}
+		writeJSON(w, map[string]bool{"ok": true})
+	}
+	handleWait := func(w http.ResponseWriter, r *http.Request, wid, tid string) {
+		var body struct {
+			States         []string `json:"states"`
+			Pattern        string   `json:"pattern"`
+			TimeoutMs      int      `json:"timeout_ms"`
+			TimeoutSeconds float64  `json:"timeout_seconds"`
+			TailLines      int      `json:"tail_lines"`
+		}
+		if r.Body != nil {
+			err := json.NewDecoder(r.Body).Decode(&body)
+			if err != nil && !errors.Is(err, io.EOF) {
+				writeErr(w, http.StatusBadRequest, fmt.Errorf("body 必须为 JSON: %w", err))
+				return
+			}
+		}
+		var timeout time.Duration
+		if body.TimeoutMs > 0 {
+			timeout = time.Duration(body.TimeoutMs) * time.Millisecond
+		} else if body.TimeoutSeconds > 0 {
+			timeout = time.Duration(body.TimeoutSeconds * float64(time.Second))
+		}
+		res, err := wm.Wait(r.Context(), wid, tid, engine.WaitOptions{
+			States:    body.States,
+			Pattern:   body.Pattern,
+			Timeout:   timeout,
+			TailLines: body.TailLines,
+		})
+		if err != nil {
+			if strings.Contains(err.Error(), "pattern") {
+				writeErr(w, http.StatusBadRequest, err)
+				return
+			}
+			writeErr(w, http.StatusNotFound, err)
+			return
+		}
+		writeJSON(w, res)
+	}
+
+	mux.HandleFunc("GET "+prefix+"/{wid}/output", func(w http.ResponseWriter, r *http.Request) {
+		if ws, ok := workspace(w, r); ok {
+			tid := strings.TrimSpace(r.URL.Query().Get("tid"))
+			handleOutput(w, r, ws.ID, tid)
+		}
+	})
+	mux.HandleFunc("GET "+prefix+"/{wid}/terminals/{tid}/output", func(w http.ResponseWriter, r *http.Request) {
+		if ws, ok := workspace(w, r); ok {
+			handleOutput(w, r, ws.ID, r.PathValue("tid"))
+		}
+	})
+	mux.HandleFunc("POST "+prefix+"/{wid}/input", func(w http.ResponseWriter, r *http.Request) {
+		if ws, ok := workspace(w, r); ok {
+			handleInput(w, r, ws.ID, strings.TrimSpace(r.URL.Query().Get("tid")))
+		}
+	})
+	mux.HandleFunc("POST "+prefix+"/{wid}/terminals/{tid}/input", func(w http.ResponseWriter, r *http.Request) {
+		if ws, ok := workspace(w, r); ok {
+			handleInput(w, r, ws.ID, r.PathValue("tid"))
+		}
+	})
+	mux.HandleFunc("POST "+prefix+"/{wid}/wait", func(w http.ResponseWriter, r *http.Request) {
+		if ws, ok := workspace(w, r); ok {
+			handleWait(w, r, ws.ID, strings.TrimSpace(r.URL.Query().Get("tid")))
+		}
+	})
+	mux.HandleFunc("POST "+prefix+"/{wid}/terminals/{tid}/wait", func(w http.ResponseWriter, r *http.Request) {
+		if ws, ok := workspace(w, r); ok {
+			handleWait(w, r, ws.ID, r.PathValue("tid"))
+		}
+	})
+
+	// SSE 实时事件流（支持 ?workspace_id=ws-xxx&types=terminal.state,notification）。
+	mux.HandleFunc("GET /api/v1/events", func(w http.ResponseWriter, r *http.Request) {
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			writeErr(w, http.StatusInternalServerError, fmt.Errorf("streaming unsupported"))
+			return
+		}
+		filterWID := strings.TrimSpace(r.URL.Query().Get("workspace_id"))
+		var filterTypes map[string]bool
+		if rawTypes := strings.TrimSpace(r.URL.Query().Get("types")); rawTypes != "" {
+			filterTypes = make(map[string]bool)
+			for _, tp := range strings.Split(rawTypes, ",") {
+				if tr := strings.TrimSpace(tp); tr != "" {
+					filterTypes[tr] = true
+				}
+			}
+		}
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Connection", "keep-alive")
+		w.Header().Set("X-Accel-Buffering", "no")
+
+		evCh, unsub := wm.SubscribeEvents()
+		defer unsub()
+
+		_, _ = fmt.Fprint(w, "event: ready\ndata: {\"ok\":true}\n\n")
+		flusher.Flush()
+
+		keepalive := time.NewTicker(20 * time.Second)
+		defer keepalive.Stop()
+
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-keepalive.C:
+				_, _ = fmt.Fprint(w, ": keepalive\n\n")
+				flusher.Flush()
+			case ev := <-evCh:
+				if filterWID != "" && ev.WorkspaceID != filterWID {
+					continue
+				}
+				if len(filterTypes) > 0 && !filterTypes[ev.Type] {
+					continue
+				}
+				payload, err := json.Marshal(ev)
+				if err != nil {
+					continue
+				}
+				_, _ = fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", ev.ID, ev.Type, payload)
+				flusher.Flush()
+			}
+		}
 	})
 
 	mux.HandleFunc("GET "+prefix+"/{wid}/diff", func(w http.ResponseWriter, r *http.Request) {

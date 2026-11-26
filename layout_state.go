@@ -28,14 +28,18 @@ type persistedWorkspaceUI struct {
 }
 
 type persistedLayout struct {
-	Version      int                             `json:"version"`
-	SelectedWID  string                          `json:"selected_wid,omitempty"`
-	LastDir      string                          `json:"last_dir,omitempty"`
-	SidebarOpen  *bool                           `json:"sidebar_open,omitempty"`
-	LeftSize     float32                         `json:"left_size,omitempty"`
-	CenterPct    float32                         `json:"center_pct,omitempty"`
-	TermFontSize float32                         `json:"term_font_size,omitempty"`
-	Workspaces   map[string]persistedWorkspaceUI `json:"workspaces,omitempty"`
+	Version         int                             `json:"version"`
+	SelectedWID     string                          `json:"selected_wid,omitempty"`
+	LastDir         string                          `json:"last_dir,omitempty"`
+	SidebarOpen     *bool                           `json:"sidebar_open,omitempty"`
+	LeftSize        float32                         `json:"left_size,omitempty"`
+	CenterPct       float32                         `json:"center_pct,omitempty"`
+	TermFontFamily  string                          `json:"term_font_family,omitempty"`
+	TermFontSize    float32                         `json:"term_font_size,omitempty"`
+	TermLineHeight  float32                         `json:"term_line_height,omitempty"`
+	TermLigatures   *bool                           `json:"term_ligatures,omitempty"`
+	TermFontThicken *bool                           `json:"term_font_thicken,omitempty"`
+	Workspaces      map[string]persistedWorkspaceUI `json:"workspaces,omitempty"`
 }
 
 func readLastWorkspaceDir(layoutPath string) string {
@@ -89,10 +93,7 @@ func fromPersistedPane(p *persistedPane) (*paneNode, int) {
 	if p == nil {
 		return nil, 0
 	}
-	pct := p.Pct
-	if pct <= 5 || pct >= 95 {
-		pct = 50
-	}
+	pct := clampPanePct(p.Pct)
 	n := &paneNode{
 		id:        p.ID,
 		dir:       p.Dir,
@@ -139,14 +140,20 @@ func (a *app) snapshotLayout() persistedLayout {
 	if lastDir == "" && a.repoDir != "" && a.repoDir != "/" {
 		lastDir = a.repoDir
 	}
+	lig := a.currentTermLigatures()
+	thicken := a.currentTermThicken()
 	out := persistedLayout{
-		Version:      1,
-		SelectedWID:  a.selID,
-		LastDir:      lastDir,
-		SidebarOpen:  &sb,
-		LeftSize:     a.leftSize,
-		CenterPct:    a.centerPct,
-		TermFontSize: a.currentTermFontSize(),
+		Version:         1,
+		SelectedWID:     a.selID,
+		LastDir:         lastDir,
+		SidebarOpen:     &sb,
+		LeftSize:        a.leftSize,
+		CenterPct:       a.centerPct,
+		TermFontFamily:  strings.TrimSpace(a.termFontFamily),
+		TermFontSize:    a.currentTermFontSize(),
+		TermLineHeight:  a.currentTermLineHeight(),
+		TermLigatures:   &lig,
+		TermFontThicken: &thicken,
 	}
 	if len(a.workspaceUIs) > 0 {
 		out.Workspaces = make(map[string]persistedWorkspaceUI, len(a.workspaceUIs))
@@ -180,14 +187,26 @@ func (a *app) loadLayoutState() {
 	if st.SidebarOpen != nil {
 		a.sidebarOpen = *st.SidebarOpen
 	}
-	if st.LeftSize >= 160 && st.LeftSize <= 480 {
-		a.leftSize = st.LeftSize
+	if st.LeftSize > 0 {
+		a.leftSize = clampSidebarWidth(st.LeftSize)
 	}
-	if st.CenterPct >= 25 && st.CenterPct <= 85 {
-		a.centerPct = st.CenterPct
+	if st.CenterPct > 0 && st.CenterPct < 100 {
+		a.centerPct = clampDiffPct(st.CenterPct)
+	}
+	if strings.TrimSpace(st.TermFontFamily) != "" {
+		a.termFontFamily = strings.TrimSpace(st.TermFontFamily)
 	}
 	if st.TermFontSize >= minTermFontSize && st.TermFontSize <= maxTermFontSize {
 		a.termFontSize = st.TermFontSize
+	}
+	if st.TermLineHeight >= minTermLineHeight && st.TermLineHeight <= maxTermLineHeight {
+		a.termLineHeight = st.TermLineHeight
+	}
+	if st.TermLigatures != nil {
+		a.termLigaturesOff = !*st.TermLigatures
+	}
+	if st.TermFontThicken != nil {
+		a.termFontThicken = *st.TermFontThicken
 	}
 	if st.SelectedWID != "" {
 		a.selID = st.SelectedWID

@@ -1019,3 +1019,337 @@ func TestBootstrapStartDirAndPathMerge(t *testing.T) {
 		t.Fatal("存在普通文件时应拒绝覆盖")
 	}
 }
+
+func TestFontSettingsModalAndPersistence(t *testing.T) {
+	if got := resolveCodeFontFamily(""); got != defaultCodeFontStack {
+		t.Fatalf("resolveCodeFontFamily(\"\") = %q, want %q", got, defaultCodeFontStack)
+	}
+	if got := resolveCodeFontFamily("auto"); got != defaultCodeFontStack {
+		t.Fatalf("resolveCodeFontFamily(\"auto\") = %q, want %q", got, defaultCodeFontStack)
+	}
+	if got := resolveCodeFontFamily("monospace"); got != uiMonoFontFamily {
+		t.Fatalf("resolveCodeFontFamily(\"monospace\") = %q, want %q", got, uiMonoFontFamily)
+	}
+	if got := resolveCodeFontFamily("Fira Code"); got != "Fira Code, Menlo, PingFang SC" {
+		t.Fatalf("resolveCodeFontFamily(\"Fira Code\") = %q", got)
+	}
+	if got := resolveCodeFontFamily("Fira Code, PingFang SC"); got != "Fira Code, PingFang SC" {
+		t.Fatalf("resolveCodeFontFamily explicit stack = %q", got)
+	}
+
+	layoutFile := filepath.Join(t.TempDir(), "layout.json")
+	a := newTestWorkbench()
+	a.layoutPath = layoutFile
+	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+
+	// 默认终端与 Diff 字体配置
+	tf := a.terminalFont()
+	if tf.Family != defaultCodeFontStack || tf.Size != 13 || tf.LineHeight != defaultTermLineHeight || tf.Thicken || len(tf.Features) != 0 {
+		t.Fatalf("默认 terminalFont 异常: %+v", tf)
+	}
+	df := a.diffFont()
+	if df.Family != defaultCodeFontStack || df.Size != 12 || df.Features != "" {
+		t.Fatalf("默认 diffFont 异常: %+v", df)
+	}
+
+	tt := ui.NewTester(a.view, 1200, 760)
+	// 命令面板可搜索到字体与排版设置
+	items := a.paletteItems("font")
+	if len(items) == 0 || items[0].id != "cmd-font-settings" {
+		t.Fatalf("命令面板搜索 font 应匹配 cmd-font-settings，实际: %+v", items)
+	}
+
+	// ⌘, 打开字体设置弹窗，Esc 关闭
+	tt.Key(ui.Cmd, ui.KeyComma)
+	if !a.fontOpen {
+		t.Fatalf("⌘, 应打开字体与排版设置弹窗")
+	}
+	for _, want := range []string{"字体与排版设置", "func hivetty() => state != nil && 0O1lI"} {
+		if !tt.HasText(want) {
+			t.Errorf("字体弹窗缺少 %q，实际文本: %q", want, tt.Texts())
+		}
+	}
+	tt.Key(0, ui.KeyEscape)
+	if a.fontOpen {
+		t.Fatalf("Esc 应关闭字体弹窗")
+	}
+
+	// 自定义字体偏好并持久化往返
+	a.termFontFamily = "Fira Code"
+	a.termFontSize = 15
+	a.termLineHeight = 1.35
+	a.termLigaturesOff = true
+	a.termFontThicken = true
+
+	tf2 := a.terminalFont()
+	if tf2.Family != "Fira Code, Menlo, PingFang SC" || tf2.Size != 15 || tf2.LineHeight != 1.35 || !tf2.Thicken {
+		t.Fatalf("自定义 terminalFont 异常: %+v", tf2)
+	}
+	if len(tf2.Features) != 3 || tf2.Features[0] != "-calt" || tf2.Features[1] != "-liga" || tf2.Features[2] != "-dlig" {
+		t.Fatalf("关闭连字后 terminalFont Features 异常: %v", tf2.Features)
+	}
+	df2 := a.diffFont()
+	if df2.Size != 14 || df2.Features != "calt=0,liga=0,dlig=0" {
+		t.Fatalf("自定义 diffFont 异常: %+v", df2)
+	}
+
+	a.saveLayoutIfChanged()
+	b := newTestWorkbench()
+	b.layoutPath = layoutFile
+	b.loadLayoutState()
+	if b.termFontFamily != "Fira Code" || b.currentTermFontSize() != 15 || b.currentTermLineHeight() != 1.35 || !b.termLigaturesOff || !b.termFontThicken {
+		t.Fatalf("字体设置持久化往返不一致: family=%q size=%v lh=%v ligOff=%v thicken=%v",
+			b.termFontFamily, b.currentTermFontSize(), b.currentTermLineHeight(), b.termLigaturesOff, b.termFontThicken)
+	}
+
+	b.resetFontSettings()
+	if b.termFontFamily != "" || b.currentTermFontSize() != defaultTermFontSize || b.currentTermLineHeight() != defaultTermLineHeight || b.termLigaturesOff || b.termFontThicken {
+		t.Fatalf("resetFontSettings 后未回到默认: family=%q size=%v lh=%v ligOff=%v thicken=%v",
+			b.termFontFamily, b.currentTermFontSize(), b.currentTermLineHeight(), b.termLigaturesOff, b.termFontThicken)
+	}
+}
+
+func TestDoneStatePerPaneDotsAndResumeButton(t *testing.T) {
+	a := newTestWorkbench()
+	a.workspaces[0].AgentState = "done"
+	a.workspaces[0].Terminals[0].AgentState = "idle"
+	a.workspaces[0].Terminals[1].AgentState = "done"
+	a.workspaces[0].Terminals[1].StateReason = client.StateReason{Source: "hook", Detail: "Task completed"}
+
+	a.workspaces[1].Alive = false
+	a.workspaces[1].AgentState = "exited"
+	a.workspaces[1].AgentSessionID = "claude-sess-resume-99"
+	a.workspaces[1].Terminals[0].Alive = false
+	a.workspaces[1].Terminals[0].AgentState = "exited"
+
+	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+	attachFakeTerm(t, a, "s-1", "t-2", "build done\n")
+	attachFakeTerm(t, a, "s-2", "agent", "done\n")
+
+	tt := ui.NewTester(a.view, 1200, 760)
+	if !tt.HasText("✓ Done") {
+		t.Fatalf("侧栏应展示 done 状态 '✓ Done'，实际: %q", tt.Texts())
+	}
+
+	// 切换到已退出且带有 AgentSessionID 的工作区，应展示「↻ 续接对话」按钮
+	a.selectWorkspace("s-2")
+	tt.Frame()
+	if !tt.HasText("↻ 续接对话") {
+		t.Fatalf("已退出且带 AgentSessionID 的主终端底部应展示「↻ 续接对话」，实际: %q", tt.Texts())
+	}
+}
+
+func TestCommandPaletteKeyboardScroll(t *testing.T) {
+	a := newTestWorkbench()
+	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+	attachFakeTerm(t, a, "s-2", "agent", "waiting\n")
+
+	tt := ui.NewTester(a.view, 1200, 760)
+	tt.Key(ui.Cmd, ui.KeyP)
+	if !a.paletteOpen {
+		t.Fatalf("⌘P 应打开命令面板")
+	}
+	items := a.paletteItems("")
+	if len(items) <= 10 {
+		t.Fatalf("命令面板空查询应展示全部命令与工作区（>10），实际: %d", len(items))
+	}
+	tt.Frame()
+	if a.paletteScroll.MaxY <= 0 {
+		t.Fatalf("命令面板列表应超出可视高度，实际 MaxY=%v", a.paletteScroll.MaxY)
+	}
+	if a.paletteScroll.Y != 0 {
+		t.Fatalf("打开命令面板后初始滚动位置应为 0，实际 Y=%v", a.paletteScroll.Y)
+	}
+
+	// 连续按向下箭头 10 次，列表应自动向下滚动保持选中项可见
+	for i := 0; i < 10; i++ {
+		tt.Key(0, ui.KeyDown)
+	}
+	tt.Frame()
+	if a.paletteIdx != 10 {
+		t.Fatalf("按 10 次 Down 后索引应为 10，实际: %d", a.paletteIdx)
+	}
+	if a.paletteScroll.Y <= 0 {
+		t.Fatalf("向下导航至第 11 项后滚动条应向下移动，实际 Y=%v MaxY=%v", a.paletteScroll.Y, a.paletteScroll.MaxY)
+	}
+
+	// 继续按 Down 环绕回第 0 项，滚动条应回到顶部
+	for i := 10; i < len(items); i++ {
+		tt.Key(0, ui.KeyDown)
+	}
+	tt.Frame()
+	if a.paletteIdx != 0 {
+		t.Fatalf("继续按 Down 环绕后索引应回到 0，实际: %d", a.paletteIdx)
+	}
+	if a.paletteScroll.Y != 0 {
+		t.Fatalf("环绕回第 0 项后滚动条应回到顶部，实际 Y=%v", a.paletteScroll.Y)
+	}
+
+	// 从第 0 项按 Up 环绕到最后一项，滚动条应滚到底部附近
+	tt.Key(0, ui.KeyUp)
+	tt.Frame()
+	if a.paletteIdx != len(items)-1 {
+		t.Fatalf("从顶部按 Up 应环绕至最后一项 %d，实际: %d", len(items)-1, a.paletteIdx)
+	}
+	if a.paletteScroll.Y <= 0 {
+		t.Fatalf("环绕至最后一项后滚动条应向下滚动，实际 Y=%v MaxY=%v", a.paletteScroll.Y, a.paletteScroll.MaxY)
+	}
+
+	// 输入过滤词应重置索引与滚动位置
+	tt.Type("字体")
+	tt.Frame()
+	if a.paletteIdx != 0 || a.paletteScroll.Y != 0 {
+		t.Fatalf("输入搜索词后应重置索引和滚动位置，实际 idx=%d Y=%v", a.paletteIdx, a.paletteScroll.Y)
+	}
+}
+
+func TestOSC7501VisualsAndAttentionCycle(t *testing.T) {
+	p65 := 65
+	a := newTestWorkbench()
+	a.workspaces = append(a.workspaces,
+		client.Workspace{
+			ID:         "s-3",
+			Name:       "构建发布",
+			Kind:       "local",
+			Branch:     "main",
+			Dir:        "/tmp/build",
+			Agent:      "shell",
+			Alive:      true,
+			AgentState: "error",
+			StateReason: client.StateReason{
+				Source: "osc7501",
+				Rule:   "build/unit",
+				Detail: "单测失败",
+			},
+			Terminals: []client.WorkspaceTerminal{
+				{ID: "agent", Role: "agent", Title: "shell", Alive: true, AgentState: "idle"},
+				{ID: "t-err", Role: "shell", Title: "test", Alive: true, AgentState: "error"},
+			},
+		},
+		client.Workspace{
+			ID:             "s-4",
+			Name:           "迁移脚本",
+			Kind:           "worktree",
+			Branch:         "feat/migrate",
+			Dir:            "/tmp/migrate",
+			Agent:          "codex",
+			Alive:          true,
+			AgentState:     "working",
+			StatusProgress: &p65,
+			StateReason:    client.StateReason{Source: "osc7501", Detail: "迁移执行中"},
+			SubTasks: []client.ProgramStatus{
+				{ID: "lint", State: "done", Title: "Lint"},
+				{ID: "test", State: "working", Title: "Unit", Progress: &p65},
+			},
+			Terminals: []client.WorkspaceTerminal{
+				{ID: "agent", Role: "agent", Title: "codex", Alive: true, AgentState: "working", StatusProgress: &p65},
+			},
+		},
+	)
+	// s-2 设置为 OSC 7501 blocked(permission) 落在辅助窗格 t-perm 上，s-1 设置为 done
+	a.workspaces[0].AgentState = "done"
+	a.workspaces[0].Terminals[1].AgentState = "done"
+	a.workspaces[1].StatusKind = "permission"
+	a.workspaces[1].StateReason = client.StateReason{Source: "osc7501", Rule: "permission", Detail: "授权写文件"}
+	a.workspaces[1].Terminals = []client.WorkspaceTerminal{
+		{ID: "agent", Role: "agent", Title: "claude", Alive: true, AgentState: "idle"},
+		{ID: "t-perm", Role: "shell", Title: "perm", Alive: true, AgentState: "blocked", StatusKind: "permission"},
+	}
+
+	attachFakeTerm(t, a, "s-1", "agent", "done\n")
+	attachFakeTerm(t, a, "s-1", "t-2", "ok\n")
+	attachFakeTerm(t, a, "s-2", "agent", "idle\n")
+	attachFakeTerm(t, a, "s-2", "t-perm", "allow?\n")
+	attachFakeTerm(t, a, "s-3", "agent", "idle\n")
+	attachFakeTerm(t, a, "s-3", "t-err", "FAIL\n")
+	attachFakeTerm(t, a, "s-4", "agent", "65%\n")
+
+	tt := ui.NewTester(a.view, 1200, 760)
+	for _, want := range []string{"Permission", "Error", "Working 65%", "Lint", "Unit", "Done"} {
+		if !tt.HasText(want) {
+			t.Errorf("侧栏缺少精细状态或子任务文本 %q，实际: %q", want, tt.Texts())
+		}
+	}
+
+	// Attention Cycle（⇧⌘U）应按优先级循环：blocked(s-2/t-perm) -> error(s-3/t-err) -> done(s-1/t-2) -> 回到 s-2
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyU)
+	if a.selID != "s-2" || a.workspaceViewState(&a.workspaces[1]).activeTID() != "t-perm" {
+		t.Fatalf("第 1 次 ⇧⌘U 应切到 blocked 窗格 s-2/t-perm，实际 sel=%s tid=%s",
+			a.selID, a.workspaceViewState(&a.workspaces[1]).activeTID())
+	}
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyU)
+	if a.selID != "s-3" || a.workspaceViewState(&a.workspaces[2]).activeTID() != "t-err" {
+		t.Fatalf("第 2 次 ⇧⌘U 应切到 error 窗格 s-3/t-err，实际 sel=%s tid=%s",
+			a.selID, a.workspaceViewState(&a.workspaces[2]).activeTID())
+	}
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyU)
+	if a.selID != "s-1" || a.workspaceViewState(&a.workspaces[0]).activeTID() != "t-2" {
+		t.Fatalf("第 3 次 ⇧⌘U 应切到 done 窗格 s-1/t-2，实际 sel=%s tid=%s",
+			a.selID, a.workspaceViewState(&a.workspaces[0]).activeTID())
+	}
+
+	// 验证 pendingSplits 在 workspaceViewState 中可把新终端自动拆分到独立窗格
+	a.pendingSplits = map[string]splitDir{
+		termKey("s-4", "t-split"): splitHorizontal,
+	}
+	a.workspaces[3].Terminals = append(a.workspaces[3].Terminals, client.WorkspaceTerminal{
+		ID: "t-split", Role: "shell", Title: "split", Alive: true,
+	})
+	su4 := a.workspaceViewState(&a.workspaces[3])
+	if !su4.isSplit() || su4.findLeafByTID("t-split") == nil || len(su4.leaves()) != 2 {
+		t.Fatalf("pendingSplits 应将 t-split 自动拆分为独立窗格，实际 isSplit=%v leaves=%d", su4.isSplit(), len(su4.leaves()))
+	}
+}
+
+func TestSidebarAndSplitMinWidthClamp(t *testing.T) {
+	a := newTestWorkbench()
+	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+	attachFakeTerm(t, a, "s-1", "t-2", "build\n")
+	su := a.workspaceViewState(&a.workspaces[0])
+	su.splitLeaf(su.focusedPaneID, splitHorizontal, "t-2")
+
+	// 1. view() 应把过窄/过宽的 leftSize、centerPct 以及分屏 pct 钳制在安全边界内
+	a.leftSize = 60
+	a.centerPct = 10
+	a.diffOpen = true
+	su.root.pct = 5
+	tt := ui.NewTester(a.view, 1200, 760)
+	if a.leftSize != sidebarMinWidth {
+		t.Fatalf("leftSize=60 应被钳制到 %v，实际 %v", sidebarMinWidth, a.leftSize)
+	}
+	if a.centerPct != diffMinPct {
+		t.Fatalf("centerPct=10 应被钳制到 %v，实际 %v", diffMinPct, a.centerPct)
+	}
+	if su.root.pct != paneMinPct {
+		t.Fatalf("分屏 pct=5 应被钳制到 %v，实际 %v", paneMinPct, su.root.pct)
+	}
+
+	a.leftSize = 900
+	a.centerPct = 92
+	su.root.pct = 95
+	tt.Frame()
+	if a.leftSize != sidebarMaxWidth {
+		t.Fatalf("leftSize=900 应被钳制到 %v，实际 %v", sidebarMaxWidth, a.leftSize)
+	}
+	if a.centerPct != diffMaxPct {
+		t.Fatalf("centerPct=92 应被钳制到 %v，实际 %v", diffMaxPct, a.centerPct)
+	}
+	if su.root.pct != paneMaxPct {
+		t.Fatalf("分屏 pct=95 应被钳制到 %v，实际 %v", paneMaxPct, su.root.pct)
+	}
+
+	// 2. loadLayoutState() 读取越界持久化尺寸时也应钳制到安全下限
+	layoutFile := filepath.Join(t.TempDir(), "layout.json")
+	if err := os.WriteFile(layoutFile, []byte(`{"version":1,"left_size":75,"center_pct":12}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b := newTestWorkbench()
+	b.layoutPath = layoutFile
+	b.loadLayoutState()
+	if b.leftSize != sidebarMinWidth {
+		t.Fatalf("持久化 left_size=75 应钳制到 %v，实际 %v", sidebarMinWidth, b.leftSize)
+	}
+	if b.centerPct != diffMinPct {
+		t.Fatalf("持久化 center_pct=12 应钳制到 %v，实际 %v", diffMinPct, b.centerPct)
+	}
+}

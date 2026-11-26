@@ -24,6 +24,7 @@ type HookEvent struct {
 	State       string  `json:"state,omitempty"`
 	Detail      string  `json:"detail,omitempty"`
 	Agent       string  `json:"agent,omitempty"`
+	SessionID   string  `json:"session_id,omitempty"`
 	Notify      bool    `json:"notify,omitempty"`
 	Title       string  `json:"title,omitempty"`
 	Body        string  `json:"body,omitempty"`
@@ -72,6 +73,7 @@ func ParseClaudeHookPayload(eventArg string, stdin []byte) HookEvent {
 		Message              string `json:"message"`
 		Title                string `json:"title"`
 		LastAssistantMessage string `json:"last_assistant_message"`
+		SessionID            string `json:"session_id"`
 	}
 	if trimmed := bytes.TrimSpace(stdin); len(trimmed) > 0 {
 		_ = json.Unmarshal(trimmed, &payload)
@@ -82,7 +84,10 @@ func ParseClaudeHookPayload(eventArg string, stdin []byte) HookEvent {
 	}
 	tool := strings.TrimSpace(payload.ToolName)
 
-	ev := HookEvent{Agent: "claude"}
+	ev := HookEvent{
+		Agent:     "claude",
+		SessionID: strings.TrimSpace(payload.SessionID),
+	}
 	switch evName {
 	case "SessionStart":
 		ev.State = AgentStateIdle
@@ -134,7 +139,7 @@ func ParseClaudeHookPayload(eventArg string, stdin []byte) HookEvent {
 			ev.Body = "Claude is waiting for your input"
 		}
 	case "Stop", "SubagentStop":
-		ev.State = AgentStateIdle
+		ev.State = AgentStateDone
 		ev.Detail = "Task completed"
 		ev.Notify = true
 		ev.Title = "Claude"
@@ -165,6 +170,9 @@ func ParseCodexHookPayload(jsonArg string, stdin []byte) HookEvent {
 		LastAssistantCamel   string `json:"lastAssistantMessage"`
 		Message              string `json:"message"`
 		Title                string `json:"title"`
+		ThreadID             string `json:"thread-id"`
+		ThreadIDSnake        string `json:"thread_id"`
+		SessionID            string `json:"session_id"`
 	}
 	if raw != "" {
 		_ = json.Unmarshal([]byte(raw), &payload)
@@ -174,11 +182,18 @@ func ParseCodexHookPayload(jsonArg string, stdin []byte) HookEvent {
 	if lastMsg == "" {
 		lastMsg = payload.LastAssistantCamel
 	}
+	sid := strings.TrimSpace(payload.ThreadID)
+	if sid == "" {
+		sid = strings.TrimSpace(payload.ThreadIDSnake)
+	}
+	if sid == "" {
+		sid = strings.TrimSpace(payload.SessionID)
+	}
 
-	ev := HookEvent{Agent: "codex"}
+	ev := HookEvent{Agent: "codex", SessionID: sid}
 	switch {
 	case typ == "agent-turn-complete":
-		ev.State = AgentStateIdle
+		ev.State = AgentStateDone
 		ev.Detail = "Task completed"
 		ev.Notify = true
 		ev.Title = "Codex"
@@ -735,16 +750,17 @@ func runHookSubcommand(args []string) error {
 	if sub == "report" {
 		fs := flag.NewFlagSet("hook report", flag.ContinueOnError)
 		var (
-			addrFlag   = fs.String("addr", "", "daemon 地址（默认 HIVETTY_ADDR）")
-			widFlag    = fs.String("wid", "", "工作区 ID（默认 HIVETTY_WORKSPACE_ID）")
-			tidFlag    = fs.String("tid", "", "终端 ID（默认 HIVETTY_TERMINAL_ID）")
-			epochFlag  = fs.Int("epoch", 0, "派活 epoch（默认 HIVETTY_EPOCH）")
-			stateFlag  = fs.String("state", "", "状态：working|blocked|idle")
-			detailFlag = fs.String("detail", "", "状态详情")
-			agentFlag  = fs.String("agent", "", "agent 名")
-			notifyFlag = fs.Bool("notify", false, "是否发送通知")
-			titleFlag  = fs.String("title", "", "通知标题")
-			bodyFlag   = fs.String("body", "", "通知正文")
+			addrFlag      = fs.String("addr", "", "daemon 地址（默认 HIVETTY_ADDR）")
+			widFlag       = fs.String("wid", "", "工作区 ID（默认 HIVETTY_WORKSPACE_ID）")
+			tidFlag       = fs.String("tid", "", "终端 ID（默认 HIVETTY_TERMINAL_ID）")
+			epochFlag     = fs.Int("epoch", 0, "派活 epoch（默认 HIVETTY_EPOCH）")
+			stateFlag     = fs.String("state", "", "状态：working|blocked|done|idle")
+			detailFlag    = fs.String("detail", "", "状态详情")
+			agentFlag     = fs.String("agent", "", "agent 名")
+			sessionIDFlag = fs.String("session-id", "", "原生 agent session_id（用于续接）")
+			notifyFlag    = fs.Bool("notify", false, "是否发送通知")
+			titleFlag     = fs.String("title", "", "通知标题")
+			bodyFlag      = fs.String("body", "", "通知正文")
 		)
 		if err := fs.Parse(rest); err != nil {
 			return err
@@ -772,6 +788,7 @@ func runHookSubcommand(args []string) error {
 			State:       *stateFlag,
 			Detail:      *detailFlag,
 			Agent:       *agentFlag,
+			SessionID:   *sessionIDFlag,
 			Notify:      *notifyFlag,
 			Title:       *titleFlag,
 			Body:        *bodyFlag,

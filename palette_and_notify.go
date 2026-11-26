@@ -36,6 +36,8 @@ func (a *app) openCommandPalette() {
 	a.notifyOpen = false
 	a.paletteQuery = ""
 	a.paletteIdx = 0
+	a.paletteScroll.Y = 0
+	a.paletteNeedScroll = true
 	a.paletteOpen = true
 }
 
@@ -119,13 +121,18 @@ func (a *app) paletteItems(query string) []paletteItem {
 			run: func() { a.diffOpen = !a.diffOpen },
 		},
 		{
+			id: "cmd-font-settings", kind: "command",
+			title: "字体与排版设置…", subtitle: "调整终端与 Diff 字体 (Font)、字号、行高、连字与平滑", shortcut: "⌘,",
+			run: a.openFontModal,
+		},
+		{
 			id: "cmd-rename", kind: "command",
 			title: "重命名当前工作区…", subtitle: "固定工作区显示名称", shortcut: "⇧⌘R",
 			run: a.openRenameCurrent,
 		},
 		{
 			id: "cmd-unread", kind: "command",
-			title: "跳到最新未读工作区", subtitle: "定位最近收到通知的工作区", shortcut: "⇧⌘U",
+			title: "Attention Cycle：跳到待处理 / 未读工作区", subtitle: "按 blocked > error > 未读 > done 循环切换需要关注的工作区", shortcut: "⇧⌘U",
 			run: a.jumpToLatestUnread,
 		},
 		{
@@ -160,9 +167,6 @@ func (a *app) paletteItems(query string) []paletteItem {
 		}
 	}
 
-	if len(out) > 10 {
-		out = out[:10]
-	}
 	return out
 }
 
@@ -180,11 +184,13 @@ func (a *app) commandPaletteModal(c *ui.Context, t *ui.Theme) {
 	c.OnWindowShortcut(0, ui.KeyDown, func() {
 		if len(items) > 0 {
 			a.paletteIdx = (a.paletteIdx + 1) % len(items)
+			a.paletteNeedScroll = true
 		}
 	})
 	c.OnWindowShortcut(0, ui.KeyUp, func() {
 		if len(items) > 0 {
 			a.paletteIdx = (a.paletteIdx - 1 + len(items)) % len(items)
+			a.paletteNeedScroll = true
 		}
 	})
 
@@ -193,6 +199,8 @@ func (a *app) commandPaletteModal(c *ui.Context, t *ui.Theme) {
 			Placeholder("搜索工作区、目录、分支或命令…").AutoFocus().FillWidth()
 		if in.Changed() {
 			a.paletteIdx = 0
+			a.paletteScroll.Y = 0
+			a.paletteNeedScroll = true
 		}
 		if in.Submitted() && len(items) > 0 {
 			item := items[a.paletteIdx]
@@ -210,7 +218,7 @@ func (a *app) commandPaletteModal(c *ui.Context, t *ui.Theme) {
 			return
 		}
 
-		ui.Scroll(c.Key("pal-list")).MaxHeight(320).FillWidth().Children(func() {
+		ui.Scroll(c.Key("pal-list")).MaxHeight(320).FillWidth().TrackScroll(&a.paletteScroll).Children(func() {
 			ui.Column(c).FillWidth().Gap(4).Children(func() {
 				for i, it := range items {
 					idx := i
@@ -224,6 +232,10 @@ func (a *app) commandPaletteModal(c *ui.Context, t *ui.Theme) {
 					}
 					row := ui.Row(c.Key("pal-row-"+item.id)).FillWidth().Radius(7).Padding(8, 10, 8, 10).
 						Gap(8).AlignItems(ui.Center).Background(rowBg)
+					if selected && a.paletteNeedScroll {
+						row.ScrollIntoView()
+						a.paletteNeedScroll = false
+					}
 					row.Children(func() {
 						badge := "WS"
 						badgeCol := ui.Hex(tkAccent)
@@ -234,7 +246,7 @@ func (a *app) commandPaletteModal(c *ui.Context, t *ui.Theme) {
 						if selected {
 							badgeCol = ui.Hex(tkSelSub)
 						}
-						ui.Text(c, badge).FontSize(10).Font("monospace").TextColor(badgeCol)
+						ui.Text(c, badge).FontSize(10).FontWeight(uiWeightMedium).Font(uiMonoFontFamily).TextColor(badgeCol)
 
 						ui.Column(c).Grow(1).Gap(2).Children(func() {
 							titleCol := ui.Hex(tkText)
@@ -243,7 +255,7 @@ func (a *app) commandPaletteModal(c *ui.Context, t *ui.Theme) {
 								titleCol = ui.Hex("#FFFFFF")
 								subCol = ui.Hex(tkSelSub)
 							}
-							ui.Text(c, item.title).FontSize(13).Bold().TextColor(titleCol).SingleLine()
+							ui.Text(c, item.title).FontSize(13).FontWeight(uiWeightSemibold).TextColor(titleCol).SingleLine()
 							if item.subtitle != "" {
 								ui.Text(c, item.subtitle).FontSize(11).TextColor(subCol).SingleLine()
 							}
@@ -254,7 +266,7 @@ func (a *app) commandPaletteModal(c *ui.Context, t *ui.Theme) {
 							if selected {
 								scCol = ui.Hex(tkSelSub)
 							}
-							ui.Text(c, item.shortcut).FontSize(11).Font("monospace").TextColor(scCol)
+							ui.Text(c, item.shortcut).FontSize(11).Font(uiMonoFontFamily).FontFeatures("tnum").TextColor(scCol)
 						}
 					})
 					if row.Clicked() {
@@ -359,7 +371,7 @@ func (a *app) markAllNotificationsRead() {
 func (a *app) notifyPopoverContent(c *ui.Context, t *ui.Theme) {
 	ui.Column(c).Width(320).Padding(10).Gap(8).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "通知").FontSize(13).Bold()
+			ui.Text(c, "通知").FontSize(13).FontWeight(uiWeightSemibold)
 			ui.Spacer(c)
 			ui.Button(c.Key("np-read-all"), "全部已读").Height(22).Radius(5).FontSize(11).
 				Background(ui.Transparent).TextColor(t.TextMuted).
@@ -392,8 +404,8 @@ func (a *app) notifyPopoverContent(c *ui.Context, t *ui.Theme) {
 						ui.Text(c, "●").FontSize(8).TextColor(dotCol).Padding(3, 0, 0, 0)
 						ui.Column(c).Grow(1).Gap(2).Children(func() {
 							ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-								ui.Text(c, rec.Workspace).FontSize(12).Bold().TextColor(ui.Hex(tkText)).SingleLine().Grow(1)
-								ui.Text(c, rec.At.Format("15:04")).FontSize(10).Font("monospace").TextColor(t.TextMuted)
+								ui.Text(c, rec.Workspace).FontSize(12).FontWeight(uiWeightSemibold).TextColor(ui.Hex(tkText)).SingleLine().Grow(1)
+								ui.Text(c, rec.At.Format("15:04")).FontSize(10).Font(uiMonoFontFamily).FontFeatures("tnum").TextColor(t.TextMuted)
 							})
 							msg := rec.Body
 							if rec.Title != "" && rec.Body != "" && rec.Title != rec.Workspace {

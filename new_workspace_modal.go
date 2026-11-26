@@ -196,9 +196,9 @@ func (a *app) newWorkspaceModal(c *ui.Context, t *ui.Theme) {
 	}
 
 	ui.Column(c).Width(540).Background(ui.Hex(tkSurface)).Radius(10).Padding(24).Gap(14).Children(func() {
-		ui.Text(c, "新建 Worktree / Agent 工作区").FontSize(18).Bold()
+		ui.Text(c, "新建 Worktree / Agent 工作区").FontSize(17).FontWeight(uiWeightSemibold)
 		ui.Text(c, "日常打开本地终端直接按 ⌘N；这里可为任意 Git 仓库创建 Worktree 隔离分支或指定 Agent 工作区").
-			FontSize(12).TextColor(t.TextMuted)
+			FontSize(12).LineHeight(1.45).TextColor(t.TextMuted)
 
 		ui.Field(c, "模式", func() {
 			ui.Segmented(c.Key("ns-kind"), &a.fKind, "Worktree 隔离", "本地目录").FillEqually().Label("工作区模式")
@@ -265,7 +265,7 @@ func (a *app) newWorkspaceModal(c *ui.Context, t *ui.Theme) {
 		ui.Field(c, "初始 Prompt（可选）", func() {
 			ui.TextArea(c.Key("ns-prompt"), &a.fPrompt).
 				Placeholder("终端就绪后自动预填进输入框，不自动回车…").
-				Font("monospace").FontSize(13).Height(96)
+				Font(a.codeFontFamily()).FontSize(13).LineHeight(1.45).Height(96)
 		})
 
 		if a.fErr != "" {

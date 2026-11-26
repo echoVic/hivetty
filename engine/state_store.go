@@ -1,0 +1,442 @@
+package engine
+
+import (
+	"encoding/json"
+	"errors"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/echoVic/hivetty/engine/pty"
+)
+
+// PersistedDaemonState 描述 daemon 重启恢复所需的完整工作区与终端快照。
+type PersistedDaemonState struct {
+	Version    int                  `json:"version"`
+	SavedAt    time.Time            `json:"saved_at"`
+	Workspaces []PersistedWorkspace `json:"workspaces"`
+}
+
+// PersistedWorkspace 保存单个工作区的持久元数据。
+type PersistedWorkspace struct {
+	ID             string              `json:"id"`
+	Name           string              `json:"name"`
+	CustomName     bool                `json:"custom_name,omitempty"`
+	Kind           string              `json:"kind"`
+	Dir            string              `json:"dir"`
+	Cwd            string              `json:"cwd,omitempty"`
+	RepoRoot       string              `json:"repo_root,omitempty"`
+	Branch         string              `json:"branch,omitempty"`
+	BaseBranch     string              `json:"base_branch,omitempty"`
+	Agent          string              `json:"agent"`
+	Epoch          int                 `json:"epoch"`
+	StatusText     string              `json:"status_text,omitempty"`
+	ReviewState    string              `json:"review_state,omitempty"`
+	ReviewNote     string              `json:"review_note,omitempty"`
+	AgentSessionID string              `json:"agent_session_id,omitempty"`
+	ResumeAgent    string              `json:"resume_agent,omitempty"`
+	CreatedAt      time.Time           `json:"created_at"`
+	Terminals      []PersistedTerminal `json:"terminals,omitempty"`
+}
+
+// PersistedTerminal 保存工作区内单个终端窗格/标签页的持久元数据。
+type PersistedTerminal struct {
+	ID             string    `json:"id"`
+	Role           string    `json:"role"`
+	Title          string    `json:"title"`
+	Dir            string    `json:"dir,omitempty"`
+	AgentSessionID string    `json:"agent_session_id,omitempty"`
+	ResumeAgent    string    `json:"resume_agent,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+// DefaultDaemonStatePath 返回对应 listenAddr 的 daemon 持久化状态文件路径。
+func DefaultDaemonStatePath(listenAddr string) string {
+	dir, err := os.UserConfigDir()
+	if err != nil || strings.TrimSpace(dir) == "" {
+		return ""
+	}
+	addr := strings.TrimSpace(listenAddr)
+	addr = strings.TrimPrefix(addr, "http://")
+	addr = strings.TrimPrefix(addr, "https://")
+	addr = strings.TrimSuffix(addr, "/")
+	repl := strings.NewReplacer(":", "_", "/", "_", "\\", "_", " ", "_")
+	name := repl.Replace(addr)
+	if name == "" {
+		name = "default"
+	}
+	return filepath.Join(dir, "hivetty", "daemon-"+name+".json")
+}
+
+// SetStatePath 配置 daemon 持久化状态文件路径；传空禁用持久化。
+func (m *WorkspaceManager) SetStatePath(path string) {
+	m.mu.Lock()
+	m.statePath = strings.TrimSpace(path)
+	m.mu.Unlock()
+}
+
+// StatePath 返回当前配置的持久化状态文件路径。
+func (m *WorkspaceManager) StatePath() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.statePath
+}
+
+func (m *WorkspaceManager) snapshotState() PersistedDaemonState {
+	list := m.List()
+	out := PersistedDaemonState{
+		Version:    1,
+		SavedAt:    time.Now(),
+		Workspaces: make([]PersistedWorkspace, 0, len(list)),
+	}
+	for _, s := range list {
+		liveCwd := s.EffectiveDir()
+		s.mu.Lock()
+		pw := PersistedWorkspace{
+			ID:          s.ID,
+			Name:        s.Name,
+			CustomName:  s.customName,
+			Kind:        s.Kind,
+			Dir:         s.Dir,
+			Cwd:         liveCwd,
+			RepoRoot:    s.RepoRoot,
+			Branch:      s.Branch,
+			BaseBranch:  s.BaseBranch,
+			Agent:       s.Agent,
+			Epoch:       s.Epoch,
+			StatusText:  s.statusText,
+			ReviewState: s.ReviewState,
+			ReviewNote:  s.ReviewNote,
+			CreatedAt:   s.CreatedAt,
+		}
+		terms := append([]*WorkspaceTerminal(nil), s.terminals...)
+		for i, t := range terms {
+			tDir := ""
+			if t.PTY != nil {
+				tDir = strings.TrimSpace(t.PTY.Cwd())
+			}
+			if tDir == "" {
+				tDir = t.InitialDir
+			}
+			if tDir == "" {
+				tDir = s.Dir
+			}
+			sid := t.AgentSessionID
+			rAg := t.ResumeAgent
+			if sid == "" && t.PTY != nil {
+				if exAg, exID := ExtractAgentSessionID(stripANSI(t.PTY.Scrollback())); exID != "" {
+					sid = exID
+					rAg = exAg
+				}
+			}
+			if rAg == "" && sid != "" {
+				if SupportsNativeResume(s.Agent) {
+					rAg = s.Agent
+				} else if SupportsNativeResume(t.detectedAgent) {
+					rAg = t.detectedAgent
+				} else if SupportsNativeResume(t.hookAgent) {
+					rAg = t.hookAgent
+				}
+			}
+			if i == 0 && sid != "" {
+				pw.AgentSessionID = sid
+				pw.ResumeAgent = rAg
+			}
+			pw.Terminals = append(pw.Terminals, PersistedTerminal{
+				ID:             t.ID,
+				Role:           t.Role,
+				Title:          t.Title,
+				Dir:            tDir,
+				AgentSessionID: sid,
+				ResumeAgent:    rAg,
+				CreatedAt:      t.CreatedAt,
+			})
+		}
+		s.mu.Unlock()
+		out.Workspaces = append(out.Workspaces, pw)
+	}
+	return out
+}
+
+// SaveState 将当前全部工作区与终端元数据原子写入 statePath。
+func (m *WorkspaceManager) SaveState() error {
+	path := m.StatePath()
+	if path == "" {
+		return nil
+	}
+	snap := m.snapshotState()
+	raw, err := json.MarshalIndent(snap, "", "  ")
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+	return atomicWriteFile(path, raw, 0o600)
+}
+
+func (m *WorkspaceManager) saveStateBestEffort() {
+	if m.StatePath() == "" {
+		return
+	}
+	if err := m.SaveState(); err != nil {
+		log.Printf("hivettyd: 保存状态失败: %v", err)
+	}
+}
+
+func isDirUsable(dir string) bool {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return false
+	}
+	st, err := os.Stat(dir)
+	return err == nil && st.IsDir()
+}
+
+func (m *WorkspaceManager) resolveAgentForRestore(name string) Agent {
+	if ag, ok := m.agents[name]; ok && ag.Available() {
+		return ag
+	}
+	if ag, ok := m.agents[name]; ok && name == "demo" {
+		return ag
+	}
+	if sh, ok := m.agents["shell"]; ok {
+		return sh
+	}
+	shBin := DefaultShell()
+	return Agent{Name: "shell", Bin: shBin, Interactive: ShellInteractiveArgs(shBin)}
+}
+
+// Restore 从 statePath 读取持久化的工作区并重建存活 PTY（支持原生 Claude/Codex/OpenCode session resume）。
+func (m *WorkspaceManager) Restore() (int, error) {
+	path := m.StatePath()
+	if path == "" {
+		return 0, nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	var st PersistedDaemonState
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return 0, err
+	}
+
+	restored := 0
+	for _, pw := range st.Workspaces {
+		if strings.TrimSpace(pw.ID) == "" || !isDirUsable(pw.Dir) {
+			continue
+		}
+		m.mu.Lock()
+		_, dup := m.workspaces[pw.ID]
+		m.mu.Unlock()
+		if dup {
+			continue
+		}
+
+		wsOrch := m.orch
+		if pw.RepoRoot != "" && isDirUsable(pw.RepoRoot) {
+			if custom, oerr := New(pw.RepoRoot); oerr == nil {
+				wsOrch = custom
+			}
+		} else if root, ok := DetectMainGitRoot(pw.Dir); ok {
+			if custom, oerr := New(root); oerr == nil {
+				wsOrch = custom
+			}
+		}
+
+		kind := pw.Kind
+		if kind != WorkspaceKindLocal && kind != WorkspaceKindWorktree {
+			kind = WorkspaceKindLocal
+		}
+		ag := m.resolveAgentForRestore(pw.Agent)
+		baseArgv, baseEnv := buildInteractiveCommand(ag, pw.Name, DefaultShell())
+
+		epoch := pw.Epoch
+		if epoch < 1 {
+			epoch = 1
+		}
+		reviewState := pw.ReviewState
+		if reviewState == "" {
+			reviewState = ReviewNone
+		}
+
+		// 解析主终端持久化信息
+		var mainPT *PersistedTerminal
+		for i := range pw.Terminals {
+			if pw.Terminals[i].ID == MainTerminalID {
+				mainPT = &pw.Terminals[i]
+				break
+			}
+		}
+		mainDir := pw.Dir
+		if kind == WorkspaceKindLocal {
+			if mainPT != nil && isDirUsable(mainPT.Dir) {
+				mainDir = mainPT.Dir
+			} else if isDirUsable(pw.Cwd) {
+				mainDir = pw.Cwd
+			}
+		}
+		mainTitle := pw.Agent
+		if mainPT != nil && strings.TrimSpace(mainPT.Title) != "" {
+			mainTitle = mainPT.Title
+		}
+		mainCreated := pw.CreatedAt
+		if mainPT != nil && !mainPT.CreatedAt.IsZero() {
+			mainCreated = mainPT.CreatedAt
+		}
+		if mainCreated.IsZero() {
+			mainCreated = time.Now()
+		}
+
+		mainSID := pw.AgentSessionID
+		mainResumeAg := pw.ResumeAgent
+		if mainPT != nil {
+			if mainPT.AgentSessionID != "" {
+				mainSID = mainPT.AgentSessionID
+			}
+			if mainPT.ResumeAgent != "" {
+				mainResumeAg = mainPT.ResumeAgent
+			}
+		}
+		if mainResumeAg == "" && SupportsNativeResume(pw.Agent) {
+			mainResumeAg = pw.Agent
+		}
+
+		spawnArgv, spawnEnv := baseArgv, baseEnv
+		mainResumed := false
+		if mainSID != "" && SupportsNativeResume(mainResumeAg) {
+			if rAg, ok := m.agents[mainResumeAg]; ok && rAg.Available() {
+				spawnArgv, spawnEnv = buildResumeInteractiveCommand(rAg, pw.Name, mainSID, DefaultShell())
+				mainResumed = true
+			}
+		}
+
+		mainEnv := m.workspaceEnv(spawnEnv, pw.ID, MainTerminalID, epoch)
+		ps, err := pty.Spawn(mainDir, mainEnv, defaultCols, defaultRows, spawnArgv)
+		if err != nil {
+			log.Printf("hivettyd: 恢复工作区 %s 主终端失败: %v", pw.ID, err)
+			continue
+		}
+
+		branch := pw.Branch
+		_, initDirty := wsOrch.BranchStatus(mainDir)
+		if kind == WorkspaceKindLocal {
+			if curBr, dirty := wsOrch.BranchStatus(mainDir); curBr != "" {
+				branch = curBr
+				initDirty = dirty
+			}
+		}
+
+		mainTerm := &WorkspaceTerminal{
+			ID:             MainTerminalID,
+			Role:           "agent",
+			Title:          mainTitle,
+			InitialDir:     mainDir,
+			PTY:            ps,
+			AgentSessionID: mainSID,
+			ResumeAgent:    mainResumeAg,
+			Resumed:        mainResumed,
+			lastState:      AgentStateIdle,
+			CreatedAt:      mainCreated,
+		}
+
+		w := &Workspace{
+			ID:          pw.ID,
+			Name:        pw.Name,
+			Kind:        kind,
+			Branch:      branch,
+			BaseBranch:  pw.BaseBranch,
+			RepoRoot:    pw.RepoRoot,
+			Dir:         pw.Dir,
+			Agent:       pw.Agent,
+			CreatedAt:   pw.CreatedAt,
+			orch:        wsOrch,
+			customName:  pw.CustomName,
+			statusText:  pw.StatusText,
+			Epoch:       epoch,
+			ReviewState: reviewState,
+			ReviewNote:  pw.ReviewNote,
+			argv:        baseArgv,
+			env:         baseEnv,
+			dirBranchCache: map[string]cachedBranchEntry{
+				mainDir: {branch: branch, dirty: initDirty, at: time.Now()},
+			},
+			terminals: []*WorkspaceTerminal{mainTerm},
+		}
+
+		// 恢复辅助终端，保持原本 tid 与各自工作目录
+		for _, pt := range pw.Terminals {
+			if pt.ID == "" || pt.ID == MainTerminalID {
+				continue
+			}
+			auxDir := pw.Dir
+			if isDirUsable(pt.Dir) {
+				auxDir = pt.Dir
+			}
+			role := pt.Role
+			if role != "agent" && role != "shell" {
+				role = "shell"
+			}
+			var auxCmd, auxEnv []string
+			auxResumed := false
+			if pt.AgentSessionID != "" && SupportsNativeResume(pt.ResumeAgent) {
+				if rAg, ok := m.agents[pt.ResumeAgent]; ok && rAg.Available() {
+					auxCmd, auxEnv = buildResumeInteractiveCommand(rAg, pw.Name, pt.AgentSessionID, DefaultShell())
+					auxResumed = true
+				}
+			}
+			if len(auxCmd) == 0 {
+				if role == "agent" {
+					auxCmd = append([]string(nil), baseArgv...)
+					auxEnv = baseEnv
+				} else {
+					sh := DefaultShell()
+					auxCmd = append([]string{sh}, ShellInteractiveArgs(sh)...)
+				}
+			}
+			auxSpawnEnv := m.workspaceEnv(auxEnv, pw.ID, pt.ID, epoch)
+			auxPS, aerr := pty.Spawn(auxDir, auxSpawnEnv, defaultCols, defaultRows, auxCmd)
+			if aerr != nil {
+				log.Printf("hivettyd: 恢复终端 %s/%s 失败: %v", pw.ID, pt.ID, aerr)
+				continue
+			}
+			auxCreated := pt.CreatedAt
+			if auxCreated.IsZero() {
+				auxCreated = time.Now()
+			}
+			auxTitle := pt.Title
+			if auxTitle == "" {
+				auxTitle = role
+			}
+			w.terminals = append(w.terminals, &WorkspaceTerminal{
+				ID:             pt.ID,
+				Role:           role,
+				Title:          auxTitle,
+				InitialDir:     auxDir,
+				PTY:            auxPS,
+				AgentSessionID: pt.AgentSessionID,
+				ResumeAgent:    pt.ResumeAgent,
+				Resumed:        auxResumed,
+				lastState:      AgentStateIdle,
+				CreatedAt:      auxCreated,
+			})
+		}
+
+		m.mu.Lock()
+		m.workspaces[w.ID] = w
+		m.mu.Unlock()
+		for _, tm := range w.terminals {
+			m.watchTerminalExit(w, tm)
+		}
+		restored++
+	}
+
+	if restored > 0 {
+		m.ensureWatcher()
+	}
+	return restored, nil
+}

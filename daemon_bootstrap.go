@@ -302,7 +302,27 @@ func buildDaemonComponents(repoDir, listenAddr string) (*engine.Orchestrator, *e
 	agents := engine.DefaultAgents(base)
 	wm := engine.NewWorkspaceManager(orch, agents)
 	wm.SetDaemonAddr(listenAddr)
+	if !isGoTestDaemon() && os.Getenv("HIVETTY_NO_STATE") != "1" {
+		if stPath := engine.DefaultDaemonStatePath(listenAddr); stPath != "" {
+			wm.SetStatePath(stPath)
+			if n, rerr := wm.Restore(); rerr != nil {
+				log.Printf("hivettyd: 恢复持久化工作区失败: %v", rerr)
+			} else if n > 0 {
+				log.Printf("hivettyd: 已恢复 %d 个持久化工作区", n)
+			}
+		}
+	}
 	return orch, wm, nil
+}
+
+func isGoTestDaemon() bool {
+	if len(os.Args) > 0 && strings.HasSuffix(filepath.Base(os.Args[0]), ".test") {
+		return true
+	}
+	if exe, err := os.Executable(); err == nil && strings.HasSuffix(filepath.Base(exe), ".test") {
+		return true
+	}
+	return false
 }
 
 // runDaemonMode 以无头常驻 daemon 形态运行（供 `hivetty -daemon` 使用）。

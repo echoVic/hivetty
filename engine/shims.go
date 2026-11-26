@@ -255,5 +255,11 @@ func PrepareRuntimeShims(shimDir, hookBin string) (string, error) {
 	if err := writeFileIfChanged(filepath.Join(shimDir, "codex"), []byte(buildCodexShimScript(hookBin)), 0o755); err != nil {
 		return "", err
 	}
+	if filepath.IsAbs(hookBin) {
+		hivettyShim := "#!/bin/sh\nexec " + quoteShellArg(hookBin) + " \"$@\"\n"
+		if err := writeFileIfChanged(filepath.Join(shimDir, "hivetty"), []byte(hivettyShim), 0o755); err != nil {
+			return "", err
+		}
+	}
 	return shimDir, nil
 }

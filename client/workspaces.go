@@ -1,11 +1,14 @@
 package client
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -32,20 +35,42 @@ type DirEntry struct {
 	Dirty  bool   `json:"dirty,omitempty"`
 }
 
+// ProgramStatus 是程序通过 OSC 7501 上报的结构化状态。
+type ProgramStatus struct {
+	ID        string    `json:"id,omitempty"`
+	State     string    `json:"state"`
+	Kind      string    `json:"kind,omitempty"`
+	Progress  *int      `json:"progress,omitempty"`
+	App       string    `json:"app,omitempty"`
+	Title     string    `json:"title,omitempty"`
+	Message   string    `json:"message,omitempty"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
 // WorkspaceTerminal 是工作区内一个 PTY 终端。
 type WorkspaceTerminal struct {
-	ID        string `json:"id"`
-	Role      string `json:"role"`
-	Title     string `json:"title"`
-	Cwd       string `json:"cwd,omitempty"`
-	Branch    string `json:"branch,omitempty"`
-	Dirty     bool   `json:"dirty,omitempty"`
-	LiveTitle string `json:"live_title,omitempty"`
-	Alive     bool   `json:"alive"`
-	ExitCode  int    `json:"exit_code"`
-	Gen       int    `json:"gen"`
-	Cols      int    `json:"cols"`
-	Rows      int    `json:"rows"`
+	ID             string          `json:"id"`
+	Role           string          `json:"role"`
+	Title          string          `json:"title"`
+	Cwd            string          `json:"cwd,omitempty"`
+	Branch         string          `json:"branch,omitempty"`
+	Dirty          bool            `json:"dirty,omitempty"`
+	LiveTitle      string          `json:"live_title,omitempty"`
+	Alive          bool            `json:"alive"`
+	ExitCode       int             `json:"exit_code"`
+	Gen            int             `json:"gen"`
+	Cols           int             `json:"cols"`
+	Rows           int             `json:"rows"`
+	AgentState     string          `json:"agent_state"`
+	ActiveCmd      string          `json:"active_cmd,omitempty"`
+	DetectedAgent  string          `json:"detected_agent,omitempty"`
+	StateReason    StateReason     `json:"state_reason"`
+	StatusKind     string          `json:"status_kind,omitempty"`
+	StatusProgress *int            `json:"status_progress,omitempty"`
+	SubTasks       []ProgramStatus `json:"sub_tasks,omitempty"`
+	AgentSessionID string          `json:"agent_session_id,omitempty"`
+	ResumeAgent    string          `json:"resume_agent,omitempty"`
+	Resumed        bool            `json:"resumed,omitempty"`
 }
 
 // WorkspaceNotification 描述工作区的一条最近通知。
@@ -57,35 +82,41 @@ type WorkspaceNotification struct {
 
 // Workspace 是工作区的客户端视图。
 type Workspace struct {
-	ID            string                 `json:"id"`
-	Name          string                 `json:"name"`
-	Branch        string                 `json:"branch"`
-	BaseBranch    string                 `json:"base_branch,omitempty"`
-	RepoRoot      string                 `json:"repo_root,omitempty"`
-	Dirty         bool                   `json:"dirty,omitempty"`
-	DiffAdd       int                    `json:"diff_add,omitempty"`
-	DiffDel       int                    `json:"diff_del,omitempty"`
-	DiffFiles     int                    `json:"diff_files,omitempty"`
-	Dir           string                 `json:"dir"`
-	Cwd           string                 `json:"cwd,omitempty"`
-	DirEntries    []DirEntry             `json:"dir_entries,omitempty"`
-	Ports         []int                  `json:"ports,omitempty"`
-	StatusText    string                 `json:"status_text,omitempty"`
-	UnreadCount   int                    `json:"unread_count,omitempty"`
-	LastNotify    *WorkspaceNotification `json:"last_notify,omitempty"`
-	Agent         string                 `json:"agent"`
-	Alive         bool                   `json:"alive"`
-	ExitCode      int                    `json:"exit_code"`
-	Kind          string                 `json:"kind"`
-	Epoch         int                    `json:"epoch"`
-	AgentState    string                 `json:"agent_state"`
-	ActiveCmd     string                 `json:"active_cmd,omitempty"`
-	DetectedAgent string                 `json:"detected_agent,omitempty"`
-	StateReason   StateReason            `json:"state_reason"`
-	ReviewState   string                 `json:"review_state"`
-	ReviewNote    string                 `json:"review_note"`
-	Terminals     []WorkspaceTerminal    `json:"terminals"`
-	CreatedAt     time.Time              `json:"created_at"`
+	ID             string                 `json:"id"`
+	Name           string                 `json:"name"`
+	Branch         string                 `json:"branch"`
+	BaseBranch     string                 `json:"base_branch,omitempty"`
+	RepoRoot       string                 `json:"repo_root,omitempty"`
+	Dirty          bool                   `json:"dirty,omitempty"`
+	DiffAdd        int                    `json:"diff_add,omitempty"`
+	DiffDel        int                    `json:"diff_del,omitempty"`
+	DiffFiles      int                    `json:"diff_files,omitempty"`
+	Dir            string                 `json:"dir"`
+	Cwd            string                 `json:"cwd,omitempty"`
+	DirEntries     []DirEntry             `json:"dir_entries,omitempty"`
+	Ports          []int                  `json:"ports,omitempty"`
+	StatusText     string                 `json:"status_text,omitempty"`
+	UnreadCount    int                    `json:"unread_count,omitempty"`
+	LastNotify     *WorkspaceNotification `json:"last_notify,omitempty"`
+	Agent          string                 `json:"agent"`
+	Alive          bool                   `json:"alive"`
+	ExitCode       int                    `json:"exit_code"`
+	Kind           string                 `json:"kind"`
+	Epoch          int                    `json:"epoch"`
+	AgentState     string                 `json:"agent_state"`
+	ActiveCmd      string                 `json:"active_cmd,omitempty"`
+	DetectedAgent  string                 `json:"detected_agent,omitempty"`
+	StateReason    StateReason            `json:"state_reason"`
+	StatusKind     string                 `json:"status_kind,omitempty"`
+	StatusProgress *int                   `json:"status_progress,omitempty"`
+	SubTasks       []ProgramStatus        `json:"sub_tasks,omitempty"`
+	AgentSessionID string                 `json:"agent_session_id,omitempty"`
+	ResumeAgent    string                 `json:"resume_agent,omitempty"`
+	Resumed        bool                   `json:"resumed,omitempty"`
+	ReviewState    string                 `json:"review_state"`
+	ReviewNote     string                 `json:"review_note"`
+	Terminals      []WorkspaceTerminal    `json:"terminals"`
+	CreatedAt      time.Time              `json:"created_at"`
 }
 
 // CreateWorkspaceRequest 是创建工作区的请求体。
@@ -217,11 +248,246 @@ func (c *Client) MarkWorkspaceRead(wid string) (Workspace, error) {
 	return ws, err
 }
 
+// TerminalOutput 是终端末尾文本输出的客户端视图。
+type TerminalOutput struct {
+	WorkspaceID string `json:"workspace_id"`
+	TerminalID  string `json:"terminal_id"`
+	Text        string `json:"text"`
+	Lines       int    `json:"lines"`
+	TotalBytes  int    `json:"total_bytes"`
+	Truncated   bool   `json:"truncated,omitempty"`
+	Alive       bool   `json:"alive"`
+	ExitCode    int    `json:"exit_code"`
+	AgentState  string `json:"agent_state"`
+}
+
+// InputRequest 描述向终端注入输入或控制信号的参数。
+type InputRequest struct {
+	Data      string `json:"data,omitempty"`
+	Paste     bool   `json:"paste,omitempty"`
+	Submit    bool   `json:"submit,omitempty"`
+	Interrupt bool   `json:"interrupt,omitempty"`
+	BumpEpoch bool   `json:"bump_epoch,omitempty"`
+}
+
+// WaitRequest 描述阻塞等待终端状态或输出模式的请求体。
+type WaitRequest struct {
+	States         []string `json:"states,omitempty"`
+	Pattern        string   `json:"pattern,omitempty"`
+	TimeoutMs      int      `json:"timeout_ms,omitempty"`
+	TimeoutSeconds float64  `json:"timeout_seconds,omitempty"`
+	TailLines      int      `json:"tail_lines,omitempty"`
+}
+
+// WaitResult 是等待终端返回的结构化结果。
+type WaitResult struct {
+	Matched     bool        `json:"matched"`
+	TimedOut    bool        `json:"timed_out,omitempty"`
+	WorkspaceID string      `json:"workspace_id"`
+	TerminalID  string      `json:"terminal_id"`
+	State       string      `json:"state"`
+	StateReason StateReason `json:"state_reason"`
+	Alive       bool        `json:"alive"`
+	ExitCode    int         `json:"exit_code"`
+	Output      string      `json:"output"`
+	ElapsedMs   int64       `json:"elapsed_ms"`
+}
+
+// Event 是 daemon SSE 推送的单条实时事件。
+type Event struct {
+	ID          uint64         `json:"id"`
+	Type        string         `json:"type"`
+	WorkspaceID string         `json:"workspace_id,omitempty"`
+	TerminalID  string         `json:"terminal_id,omitempty"`
+	State       string         `json:"state,omitempty"`
+	PrevState   string         `json:"prev_state,omitempty"`
+	Detail      string         `json:"detail,omitempty"`
+	At          time.Time      `json:"at"`
+	Data        map[string]any `json:"data,omitempty"`
+}
+
 // RestartWorkspace 重启工作区主终端。
 func (c *Client) RestartWorkspace(wid string) (Workspace, error) {
+	return c.RestartWorkspaceOptions(wid, false, "")
+}
+
+// RestartWorkspaceOptions 重启工作区主终端，可选传入 resume/sessionID 原生续接对话。
+func (c *Client) RestartWorkspaceOptions(wid string, resume bool, sessionID string) (Workspace, error) {
 	var ws Workspace
-	err := c.doJSON(http.MethodPost, "/api/v1/workspaces/"+wid+"/restart", nil, &ws)
+	payload := map[string]any{
+		"resume":     resume,
+		"session_id": strings.TrimSpace(sessionID),
+	}
+	err := c.doJSON(http.MethodPost, "/api/v1/workspaces/"+wid+"/restart", payload, &ws)
 	return ws, err
+}
+
+// TerminalOutput 读取指定终端的末尾文本输出（tid 为空默认 "agent"）。
+func (c *Client) TerminalOutput(wid, tid string, lines int, raw bool) (TerminalOutput, error) {
+	if strings.TrimSpace(tid) == "" {
+		tid = "agent"
+	}
+	q := url.Values{}
+	if lines > 0 {
+		q.Set("lines", fmt.Sprintf("%d", lines))
+	}
+	if raw {
+		q.Set("raw", "1")
+	}
+	path := "/api/v1/workspaces/" + wid + "/terminals/" + tid + "/output"
+	if enc := q.Encode(); enc != "" {
+		path += "?" + enc
+	}
+	var out TerminalOutput
+	err := c.getJSON(path, &out)
+	return out, err
+}
+
+// SendInput 向指定终端注入文本/bracketed paste、回车或 Ctrl-C 中断。
+func (c *Client) SendInput(wid, tid string, req InputRequest) error {
+	if strings.TrimSpace(tid) == "" {
+		tid = "agent"
+	}
+	return c.doJSON(http.MethodPost, "/api/v1/workspaces/"+wid+"/terminals/"+tid+"/input", req, nil)
+}
+
+// WaitTerminal 阻塞等待终端进入目标状态或匹配输出正则。
+func (c *Client) WaitTerminal(ctx context.Context, wid, tid string, req WaitRequest) (WaitResult, error) {
+	if strings.TrimSpace(tid) == "" {
+		tid = "agent"
+	}
+	b, err := json.Marshal(req)
+	if err != nil {
+		return WaitResult{}, err
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		c.Base+"/api/v1/workspaces/"+wid+"/terminals/"+tid+"/wait", bytes.NewReader(b))
+	if err != nil {
+		return WaitResult{}, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	longClient := &http.Client{}
+	resp, err := longClient.Do(httpReq)
+	if err != nil {
+		return WaitResult{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(resp.Body)
+		return WaitResult{}, parseAPIError(resp.StatusCode, raw)
+	}
+	var res WaitResult
+	err = json.NewDecoder(resp.Body).Decode(&res)
+	return res, err
+}
+
+// SubscribeEvents 连接 daemon SSE /api/v1/events 流，直到 ctx 取消或连接断开。
+func (c *Client) SubscribeEvents(ctx context.Context, workspaceID string) (<-chan Event, error) {
+	path := "/api/v1/events"
+	if wid := strings.TrimSpace(workspaceID); wid != "" {
+		path += "?workspace_id=" + url.QueryEscape(wid)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.Base+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "text/event-stream")
+	streamClient := &http.Client{}
+	resp, err := streamClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		return nil, parseAPIError(resp.StatusCode, raw)
+	}
+
+	ch := make(chan Event, 32)
+	go func() {
+		defer close(ch)
+		defer resp.Body.Close()
+		sc := bufio.NewScanner(resp.Body)
+		sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+		var evName string
+		var dataLines []string
+		flush := func() bool {
+			if len(dataLines) == 0 {
+				evName = ""
+				return true
+			}
+			raw := strings.Join(dataLines, "\n")
+			name := evName
+			evName = ""
+			dataLines = dataLines[:0]
+			if name == "ready" {
+				return true
+			}
+			var ev Event
+			if json.Unmarshal([]byte(raw), &ev) == nil && ev.Type != "" {
+				select {
+				case ch <- ev:
+				case <-ctx.Done():
+					return false
+				}
+			}
+			return true
+		}
+		for sc.Scan() {
+			line := sc.Text()
+			if line == "" {
+				if !flush() {
+					return
+				}
+				continue
+			}
+			if strings.HasPrefix(line, ":") {
+				continue
+			}
+			if v, ok := strings.CutPrefix(line, "event:"); ok {
+				evName = strings.TrimSpace(v)
+			} else if v, ok := strings.CutPrefix(line, "data:"); ok {
+				dataLines = append(dataLines, strings.TrimSpace(v))
+			}
+		}
+	}()
+	return ch, nil
+}
+
+// AddTerminalRequest 描述新增终端窗格的参数。
+type AddTerminalRequest struct {
+	Role    string   `json:"role,omitempty"`
+	Title   string   `json:"title,omitempty"`
+	Dir     string   `json:"dir,omitempty"`
+	Split   string   `json:"split,omitempty"`
+	Command []string `json:"command,omitempty"`
+}
+
+// RunRequest 描述在可见终端中执行命令并可选等待的参数。
+type RunRequest struct {
+	Command        []string `json:"command,omitempty"`
+	ShellCmd       string   `json:"shell_cmd,omitempty"`
+	Title          string   `json:"title,omitempty"`
+	Dir            string   `json:"dir,omitempty"`
+	Split          string   `json:"split,omitempty"`
+	Wait           bool     `json:"wait,omitempty"`
+	TimeoutMs      int      `json:"timeout_ms,omitempty"`
+	TimeoutSeconds float64  `json:"timeout_seconds,omitempty"`
+	TailLines      int      `json:"tail_lines,omitempty"`
+}
+
+// RunResult 是 RunCommand 返回的结构化结果。
+type RunResult struct {
+	WorkspaceID string `json:"workspace_id"`
+	TerminalID  string `json:"terminal_id"`
+	Title       string `json:"title,omitempty"`
+	Split       string `json:"split,omitempty"`
+	Alive       bool   `json:"alive"`
+	Exited      bool   `json:"exited"`
+	ExitCode    int    `json:"exit_code"`
+	TimedOut    bool   `json:"timed_out,omitempty"`
+	Output      string `json:"output,omitempty"`
+	ElapsedMs   int64  `json:"elapsed_ms,omitempty"`
 }
 
 // AddTerminal 在工作区内新开一个终端。
@@ -231,13 +497,45 @@ func (c *Client) AddTerminal(wid, role, title string) (WorkspaceTerminal, error)
 
 // AddTerminalInDir 在工作区内指定目录（空则继承工作区实时目录）新开一个终端。
 func (c *Client) AddTerminalInDir(wid, role, title, dir string) (WorkspaceTerminal, error) {
+	return c.AddTerminalWithOptions(wid, AddTerminalRequest{
+		Role:  role,
+		Title: title,
+		Dir:   dir,
+	})
+}
+
+// AddTerminalWithOptions 在工作区内创建带可选分屏方向与自定义命令的新终端。
+func (c *Client) AddTerminalWithOptions(wid string, req AddTerminalRequest) (WorkspaceTerminal, error) {
 	var t WorkspaceTerminal
-	payload := map[string]string{"role": role, "title": title}
-	if d := strings.TrimSpace(dir); d != "" {
-		payload["dir"] = d
-	}
-	err := c.doJSON(http.MethodPost, "/api/v1/workspaces/"+wid+"/terminals", payload, &t)
+	err := c.doJSON(http.MethodPost, "/api/v1/workspaces/"+wid+"/terminals", req, &t)
 	return t, err
+}
+
+// RunCommand 在工作区新开可见终端（或分屏）执行命令，wait=true 时阻塞直到退出并带回输出和退出码。
+func (c *Client) RunCommand(ctx context.Context, wid string, req RunRequest) (RunResult, error) {
+	b, err := json.Marshal(req)
+	if err != nil {
+		return RunResult{}, err
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		c.Base+"/api/v1/workspaces/"+wid+"/run", bytes.NewReader(b))
+	if err != nil {
+		return RunResult{}, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	longClient := &http.Client{}
+	resp, err := longClient.Do(httpReq)
+	if err != nil {
+		return RunResult{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(resp.Body)
+		return RunResult{}, parseAPIError(resp.StatusCode, raw)
+	}
+	var res RunResult
+	err = json.NewDecoder(resp.Body).Decode(&res)
+	return res, err
 }
 
 // CloseTerminal 关闭工作区内指定的辅助终端。
