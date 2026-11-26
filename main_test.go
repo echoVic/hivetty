@@ -972,7 +972,10 @@ func TestBootstrapStartDirAndPathMerge(t *testing.T) {
 		t.Fatalf("显式 -repo 应优先于 cwd/lastDir，实际 %q", got)
 	}
 
-	merged := mergePathEntries("/usr/bin:/bin", "/opt/homebrew/bin", "/usr/bin", "/Users/test/.local/bin")
+	merged := mergePathEntries(
+		"/Users/test/.cmuxterm/cmux-cli-shims/ABC:/Applications/cmux.app/Contents/Resources/bin:/usr/bin:/bin",
+		"/opt/homebrew/bin", "/usr/bin", "/Users/test/.local/bin",
+	)
 	wantMerged := "/usr/bin:/bin:/opt/homebrew/bin:/Users/test/.local/bin"
 	if merged != wantMerged {
 		t.Fatalf("mergePathEntries = %q, want %q", merged, wantMerged)

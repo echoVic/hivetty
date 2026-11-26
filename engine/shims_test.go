@@ -110,3 +110,60 @@ func TestPrepareRuntimeShimsClaudeAndCodex(t *testing.T) {
 		t.Fatalf("无 HIVETTY_WORKSPACE_ID 应原样透传，实际 err=%v out=%q", err, string(out))
 	}
 }
+
+func TestPrepareRuntimeShimsSkipsForeignCmuxShims(t *testing.T) {
+	tmp := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(tmp); err == nil {
+		tmp = resolved
+	}
+	shimDir := filepath.Join(tmp, "shims")
+	cmuxShimDir := filepath.Join(tmp, ".cmuxterm", "cmux-cli-shims", "TESTUUID")
+	realDir := filepath.Join(tmp, "real")
+	for _, d := range []string{cmuxShimDir, realDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 在 cmux shim 目录放置会直接失败退出的假 shim，验证 Hivetty shim 会跳过它们
+	for _, bin := range []string{"claude", "codex"} {
+		if err := os.WriteFile(filepath.Join(cmuxShimDir, bin), []byte("#!/bin/sh\nexit 99\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		script := "#!/bin/sh\nprintf 'CMUX=%s|ARGS:' \"${CMUX_SURFACE_ID:-}\"\nfor a in \"$@\"; do printf '|%s' \"$a\"; done\nprintf '\\n'\n"
+		if err := os.WriteFile(filepath.Join(realDir, bin), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	hookBin := filepath.Join(tmp, "hivetty")
+	if _, err := PrepareRuntimeShims(shimDir, hookBin); err != nil {
+		t.Fatal(err)
+	}
+
+	run := func(bin string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command(filepath.Join(shimDir, bin), args...)
+		cmd.Env = []string{
+			"PATH=" + shimDir + ":" + cmuxShimDir + ":" + realDir + ":/usr/bin:/bin",
+			"HIVETTY_WORKSPACE_ID=ws-test",
+			"HIVETTY_ADDR=127.0.0.1:18082",
+			"CMUX_SURFACE_ID=stale-surface",
+			"CMUX_CLAUDE_WRAPPER_SHIM=" + filepath.Join(cmuxShimDir, "claude"),
+		}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("执行 %s 失败: %v (%s)", bin, err, string(out))
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	settingsPath := filepath.Join(shimDir, "claude-hooks.json")
+	if got := run("claude", "hello"); got != "CMUX=|ARGS:|--settings|"+settingsPath+"|hello" {
+		t.Fatalf("claude shim 应跳过 cmux shim 并清除 CMUX_SURFACE_ID，实际 %q", got)
+	}
+	wantNotify := `-c|notify=["` + hookBin + `","hook","codex"]`
+	if got := run("codex", "fix"); got != "CMUX=|ARGS:|"+wantNotify+"|fix" {
+		t.Fatalf("codex shim 应跳过 cmux shim 并清除 CMUX_SURFACE_ID，实际 %q", got)
+	}
+}

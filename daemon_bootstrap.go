@@ -34,6 +34,7 @@ func bootstrapProcessEnv() {
 		if exe, err := os.Executable(); err == nil && strings.HasSuffix(filepath.Base(exe), ".test") {
 			return
 		}
+		sanitizeInheritedTerminalEnv()
 		curPath := os.Getenv("PATH")
 		shouldProbe := isAppBundleProcess() || !pathContainsDeveloperBins(curPath)
 		shellPath := ""
@@ -137,6 +138,42 @@ func readLoginShellPath(shellBin string, timeout time.Duration) string {
 	return strings.TrimSpace(s[:end])
 }
 
+func isForeignShimPathDir(p string) bool {
+	norm := strings.TrimRight(strings.ToLower(filepath.ToSlash(strings.TrimSpace(p))), "/")
+	if norm == "" {
+		return false
+	}
+	return strings.Contains(norm, "/cmux-cli-shims") ||
+		strings.Contains(norm, "/.cmuxterm/") ||
+		strings.HasSuffix(norm, "/.cmuxterm") ||
+		strings.HasSuffix(norm, "/cmux.app/contents/resources/bin")
+}
+
+func sanitizeInheritedTerminalEnv() {
+	for _, kv := range os.Environ() {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok || k == "" {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(k, "CMUX_"), strings.HasPrefix(k, "GHOSTTY_"), strings.HasPrefix(k, "HERDR_"):
+			_ = os.Unsetenv(k)
+		case k == "TMUX" || k == "TMUX_PANE" || k == "TERM_PROGRAM_VERSION":
+			_ = os.Unsetenv(k)
+		case k == "TERMINFO":
+			low := strings.ToLower(filepath.ToSlash(v))
+			if strings.Contains(low, "cmux.app") || strings.Contains(low, "ghostty.app") {
+				_ = os.Unsetenv(k)
+			}
+		}
+	}
+	curPath := os.Getenv("PATH")
+	cleaned := mergePathEntries(curPath)
+	if cleaned != curPath {
+		_ = os.Setenv("PATH", cleaned)
+	}
+}
+
 func mergePathEntries(curPath string, extras ...string) string {
 	seen := make(map[string]struct{})
 	var out []string
@@ -147,6 +184,9 @@ func mergePathEntries(curPath string, extras ...string) string {
 		}
 		if p != "/" {
 			p = strings.TrimRight(p, string(os.PathSeparator))
+		}
+		if isForeignShimPathDir(p) {
+			return
 		}
 		if _, ok := seen[p]; ok {
 			return

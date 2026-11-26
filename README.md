@@ -1,3 +1,11 @@
+<p align="left">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="resources/logo-wordmark-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="resources/logo-wordmark.svg">
+    <img alt="Hivetty" src="resources/logo-wordmark.svg" height="56">
+  </picture>
+</p>
+
 # Hivetty
 
 **Native Go + MyGo (Ghostty VT) workspace terminal for running CLI coding agents side by side.**
@@ -105,6 +113,7 @@ hivetty/
 ├── daemon_bootstrap.go        GUI 自动拉起 / 连接 hivettyd 与内嵌回退
 ├── wsgui.go                   GUI 终端 WebSocket 连接与双向字节转发
 ├── mygo.json                  应用包配置（Hivetty / dev.hivetty.app）
+├── resources/                 品牌 Logo（logo.svg / logo-wordmark*.svg）与桌面图标（icon.svg / icon.png）
 ├── client/                    daemon Go 客户端（workspaces / agents / diff / review）
 ├── server/                    daemon HTTP + WebSocket 路由处理器
 ├── cmd/

@@ -283,3 +283,42 @@ func TestOSC7CwdTracking(t *testing.T) {
 		t.Fatalf("ST 终结解析失败，实际 %q", cwd)
 	}
 }
+
+func TestMergeEnvStripsForeignTerminalShimsAndVars(t *testing.T) {
+	base := []string{
+		"HOME=/Users/u",
+		"PATH=/Users/u/.cmuxterm/cmux-cli-shims/ABC:/Applications/cmux.app/Contents/Resources/bin:/Users/u/.local/bin:/usr/bin",
+		"CMUX_SURFACE_ID=surf-1",
+		"CMUX_CLAUDE_WRAPPER_SHIM=/Users/u/.cmuxterm/cmux-cli-shims/ABC/claude",
+		"GHOSTTY_RESOURCES_DIR=/Applications/cmux.app/Contents/Resources/ghostty",
+		"TERMINFO=/Applications/cmux.app/Contents/Resources/terminfo",
+		"TMUX=/tmp/tmux-1000/default",
+		"TERM_PROGRAM_VERSION=1.3.2",
+	}
+	extra := []string{
+		"HIVETTY_BIN_DIR=/tmp/hv-shims",
+	}
+	merged := mergeEnv(base, extra)
+	got := make(map[string]string, len(merged))
+	for _, kv := range merged {
+		k, v, ok := strings.Cut(kv, "=")
+		if ok {
+			got[k] = v
+		}
+	}
+	for _, forbidden := range []string{
+		"CMUX_SURFACE_ID", "CMUX_CLAUDE_WRAPPER_SHIM", "GHOSTTY_RESOURCES_DIR",
+		"TERMINFO", "TMUX", "TERM_PROGRAM_VERSION",
+	} {
+		if v, exists := got[forbidden]; exists {
+			t.Fatalf("mergeEnv 应剔除污染变量 %s，实际保留 %q", forbidden, v)
+		}
+	}
+	wantPath := "/tmp/hv-shims:/Users/u/.local/bin:/usr/bin"
+	if got["PATH"] != wantPath {
+		t.Fatalf("mergeEnv PATH = %q, want %q", got["PATH"], wantPath)
+	}
+	if got["TERM_PROGRAM"] != "hivetty" {
+		t.Fatalf("TERM_PROGRAM = %q, want hivetty", got["TERM_PROGRAM"])
+	}
+}

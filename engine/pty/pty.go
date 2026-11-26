@@ -96,6 +96,46 @@ func hasEnvFlag(env []string, key string) bool {
 	return false
 }
 
+// isForeignTerminalEnv 识别并隔离父终端复用器（如 cmux / ghostty / herdr / orca / tmux）
+// 继承下来的上下文变量，避免子 PTY 里的 CLI wrapper 误接入宿主终端会话。
+func isForeignTerminalEnv(k, v string) bool {
+	if strings.HasPrefix(k, "CMUX_") || strings.HasPrefix(k, "GHOSTTY_") || strings.HasPrefix(k, "HERDR_") {
+		return true
+	}
+	switch k {
+	case "ORCA_WORKTREE_ID", "ORCA_TAB_ID", "ORCA_PANE_KEY", "ORCA_AGENT_HOOK_PORT",
+		"TMUX", "TMUX_PANE", "TERM_PROGRAM_VERSION":
+		return true
+	case "TERMINFO":
+		low := strings.ToLower(filepath.ToSlash(v))
+		return strings.Contains(low, "cmux.app") || strings.Contains(low, "ghostty.app")
+	}
+	return false
+}
+
+func isForeignShimPathDir(dir string) bool {
+	norm := strings.TrimRight(strings.ToLower(filepath.ToSlash(strings.TrimSpace(dir))), "/")
+	if norm == "" {
+		return false
+	}
+	return strings.Contains(norm, "/cmux-cli-shims") ||
+		strings.Contains(norm, "/.cmuxterm/") ||
+		strings.HasSuffix(norm, "/.cmuxterm") ||
+		strings.HasSuffix(norm, "/cmux.app/contents/resources/bin")
+}
+
+func stripForeignShimPaths(pathEnv string) string {
+	parts := strings.Split(pathEnv, string(os.PathListSeparator))
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p == "" || isForeignShimPathDir(p) {
+			continue
+		}
+		out = append(out, p)
+	}
+	return strings.Join(out, string(os.PathListSeparator))
+}
+
 // mergeEnv 以 KEY=VAL 去重覆盖方式合并环境变量，并设置终端常用默认值（移除内部控制键 HIVETTY_PREPARE_ZSH）。
 func mergeEnv(base, extra []string) []string {
 	out := make([]string, 0, len(base)+len(extra)+5)
@@ -113,6 +153,13 @@ func mergeEnv(base, extra []string) []string {
 		out = append(out, kv)
 	}
 	for _, kv := range base {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok || k == "" || isForeignTerminalEnv(k, v) {
+			continue
+		}
+		if k == "PATH" {
+			kv = "PATH=" + stripForeignShimPaths(v)
+		}
 		set(kv)
 	}
 	set("TERM=xterm-256color")

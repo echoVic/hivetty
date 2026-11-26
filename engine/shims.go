@@ -52,8 +52,14 @@ find_real_bin() {
   IFS=":"
   for d in $PATH; do
     [ -z "$d" ] && d="."
+    case "$d" in
+      */cmux-cli-shims|*/cmux-cli-shims/*|*/.cmuxterm/*|*/cmux.app/Contents/Resources/bin) continue ;;
+    esac
     resolved=$(CDPATH= cd -- "$d" 2>/dev/null && pwd -P) || resolved=""
     [ "$resolved" = "$self_dir" ] && continue
+    case "$resolved" in
+      */cmux-cli-shims|*/cmux-cli-shims/*|*/.cmuxterm/*|*/cmux.app/Contents/Resources/bin) continue ;;
+    esac
     cand="$d/$target"
     if [ -x "$cand" ] && [ ! -d "$cand" ]; then
       IFS="$old_ifs"
@@ -69,6 +75,8 @@ real_bin=$(find_real_bin "claude") || {
   printf 'claude: command not found\n' >&2
   exit 127
 }
+
+unset CMUX_SURFACE_ID CMUX_WORKSPACE_ID CMUX_TAB_ID CMUX_PANEL_ID CMUX_SOCKET_PATH CMUX_CLAUDE_WRAPPER_SHIM CMUX_CLAUDE_WRAPPER_SHIM_ROOT CMUX_CODEX_WRAPPER_SHIM CMUX_CODEX_WRAPPER_SHIM_ROOT
 
 if [ "${HIVETTY_HOOKS_DISABLED:-}" = "1" ] || [ "${HIVETTY_CLAUDE_HOOKS_DISABLED:-}" = "1" ] || [ -z "${HIVETTY_WORKSPACE_ID:-}" ] || [ -z "${HIVETTY_ADDR:-}" ]; then
   exec "$real_bin" "$@"
@@ -133,8 +141,14 @@ find_real_bin() {
   IFS=":"
   for d in $PATH; do
     [ -z "$d" ] && d="."
+    case "$d" in
+      */cmux-cli-shims|*/cmux-cli-shims/*|*/.cmuxterm/*|*/cmux.app/Contents/Resources/bin) continue ;;
+    esac
     resolved=$(CDPATH= cd -- "$d" 2>/dev/null && pwd -P) || resolved=""
     [ "$resolved" = "$self_dir" ] && continue
+    case "$resolved" in
+      */cmux-cli-shims|*/cmux-cli-shims/*|*/.cmuxterm/*|*/cmux.app/Contents/Resources/bin) continue ;;
+    esac
     cand="$d/$target"
     if [ -x "$cand" ] && [ ! -d "$cand" ]; then
       IFS="$old_ifs"
@@ -150,6 +164,8 @@ real_bin=$(find_real_bin "codex") || {
   printf 'codex: command not found\n' >&2
   exit 127
 }
+
+unset CMUX_SURFACE_ID CMUX_WORKSPACE_ID CMUX_TAB_ID CMUX_PANEL_ID CMUX_SOCKET_PATH CMUX_CLAUDE_WRAPPER_SHIM CMUX_CLAUDE_WRAPPER_SHIM_ROOT CMUX_CODEX_WRAPPER_SHIM CMUX_CODEX_WRAPPER_SHIM_ROOT
 
 if [ "${HIVETTY_HOOKS_DISABLED:-}" = "1" ] || [ "${HIVETTY_CODEX_HOOKS_DISABLED:-}" = "1" ] || [ -z "${HIVETTY_WORKSPACE_ID:-}" ] || [ -z "${HIVETTY_ADDR:-}" ]; then
   exec "$real_bin" "$@"
