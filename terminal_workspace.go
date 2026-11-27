@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
@@ -39,6 +40,12 @@ type termEntry struct {
 }
 
 type splitDir int
+
+type draggedTermTab struct {
+	wid    string
+	paneID string
+	tid    string
+}
 
 const (
 	splitNone       splitDir = iota
@@ -185,6 +192,64 @@ func (su *workspaceUI) splitLeaf(leafID string, dir splitDir, newTID string) str
 	su.focusedPaneID = right.id
 	su.zoomedPaneID = ""
 	return right.id
+}
+
+func (su *workspaceUI) moveTabInPane(paneID, tid string, toIdx int) bool {
+	leaf := su.findLeaf(paneID)
+	if leaf == nil || len(leaf.tabs) <= 1 {
+		return false
+	}
+	from := slices.Index(leaf.tabs, tid)
+	if from < 0 {
+		return false
+	}
+	if toIdx < 0 {
+		toIdx = 0
+	} else if toIdx >= len(leaf.tabs) {
+		toIdx = len(leaf.tabs) - 1
+	}
+	if from == toIdx {
+		return false
+	}
+	leaf.tabs = slices.Delete(leaf.tabs, from, from+1)
+	leaf.tabs = slices.Insert(leaf.tabs, toIdx, tid)
+	leaf.activeTID = tid
+	su.focusedPaneID = leaf.id
+	return true
+}
+
+func (su *workspaceUI) moveTabToPane(fromPaneID, tid, toPaneID string, insertAt int) bool {
+	if fromPaneID == "" || toPaneID == "" || tid == "" || fromPaneID == toPaneID {
+		return false
+	}
+	src := su.findLeaf(fromPaneID)
+	dst := su.findLeaf(toPaneID)
+	if src == nil || dst == nil {
+		return false
+	}
+	idx := slices.Index(src.tabs, tid)
+	if idx < 0 {
+		return false
+	}
+	src.tabs = slices.Delete(src.tabs, idx, idx+1)
+	if src.activeTID == tid && len(src.tabs) > 0 {
+		nextIdx := min(idx, len(src.tabs)-1)
+		src.activeTID = src.tabs[nextIdx]
+	}
+	if !slices.Contains(dst.tabs, tid) {
+		if insertAt < 0 || insertAt > len(dst.tabs) {
+			dst.tabs = append(dst.tabs, tid)
+		} else {
+			dst.tabs = slices.Insert(dst.tabs, insertAt, tid)
+		}
+	}
+	dst.activeTID = tid
+	su.focusedPaneID = dst.id
+	if su.zoomedPaneID == src.id && len(src.tabs) == 0 {
+		su.zoomedPaneID = ""
+	}
+	su.prune()
+	return true
 }
 
 func (su *workspaceUI) prune() {
@@ -1468,6 +1533,9 @@ func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Workspace, 
 	if atTop {
 		row = row.DragWindow()
 	}
+	if p, over := ui.DragOver[draggedTermTab](row); over && p.wid == s.ID && p.paneID != leaf.id {
+		row.BorderWidth(0, 0, 2, 0).BorderColor(ui.Hex(tkAccent))
+	}
 	row.Children(func() {
 		if collapsedTopLeft {
 			a.titleBarQuickControls(c, t)
@@ -1517,6 +1585,13 @@ func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Workspace, 
 				if i == prevIdx {
 					tab.Background(ui.Hex(tkSurfaceSel))
 				}
+				tab.Drag(draggedTermTab{wid: s.ID, paneID: leaf.id, tid: item.ID})
+				if tab.Dragging() {
+					tab.Opacity(0.55)
+				}
+				if p, over := ui.DragOver[draggedTermTab](tab); over && p.wid == s.ID && p.tid != item.ID {
+					tab.BorderWidth(0, 0, 0, 2).BorderColor(ui.Hex(tkAccent))
+				}
 				tab.Children(func() {
 					dotCol := ui.Hex(tkTextFaint)
 					switch {
@@ -1550,6 +1625,15 @@ func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Workspace, 
 							OnClick(func() { a.closeTerminalTab(s.ID, item.ID) })
 					}
 				})
+				if p, ok := ui.Drop[draggedTermTab](tab); ok && p.wid == s.ID {
+					if p.paneID == leaf.id {
+						if su.moveTabInPane(leaf.id, p.tid, i) {
+							a.saveLayoutIfChanged()
+						}
+					} else if su.moveTabToPane(p.paneID, p.tid, leaf.id, i) {
+						a.saveLayoutIfChanged()
+					}
+				}
 			}
 		})
 		if tabs.List.Changed() && activeIdx >= 0 && activeIdx < len(leaf.tabs) {
@@ -1596,6 +1680,30 @@ func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Workspace, 
 		}
 
 		if atTop && atRight {
+			if a.webOpen || len(s.Ports) > 0 {
+				webBg := ui.Transparent
+				webFg := t.TextMuted
+				if a.webOpen {
+					webBg = ui.Hex(tkAccent).Alpha(0.18)
+					webFg = ui.Hex(tkAccent)
+				}
+				webLbl := "Web"
+				if len(s.Ports) > 0 {
+					webLbl = fmt.Sprintf(":%d", s.Ports[0])
+				}
+				ui.Button(c.Key("pane-web"), webLbl).Height(24).Radius(radiusSm).FontSize(11).FontWeight(uiWeightMedium).
+					Background(webBg).TextColor(webFg).
+					Disabled(!a.connOK).
+					Label("Web 预览").Tooltip("展开/收起内嵌 WebView 预览").
+					OnClick(func() {
+						if a.webOpen {
+							a.webOpen = false
+						} else {
+							a.openWebPreview(a.defaultWebPreviewURL())
+						}
+					})
+			}
+
 			diffBg := ui.Transparent
 			diffFg := t.TextMuted
 			if a.diffOpen {
@@ -1606,9 +1714,19 @@ func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Workspace, 
 				Background(diffBg).TextColor(diffFg).
 				Disabled(!a.connOK).
 				Tooltip("展开/收起右侧 Diff 评审抽屉 ⇧⌘G").
-				OnClick(func() { a.diffOpen = !a.diffOpen })
+				OnClick(func() {
+					a.diffOpen = !a.diffOpen
+					if a.diffOpen {
+						a.webOpen = false
+					}
+				})
 		}
 	})
+	if p, ok := ui.Drop[draggedTermTab](row); ok && p.wid == s.ID && p.paneID != leaf.id {
+		if su.moveTabToPane(p.paneID, p.tid, leaf.id, -1) {
+			a.saveLayoutIfChanged()
+		}
+	}
 }
 
 func (a *app) renderTermPane(c *ui.Context, t *ui.Theme, s *client.Workspace, su *workspaceUI, leaf *paneNode, tm *client.WorkspaceTerminal, multiPane, atTop, atLeft, atRight bool) {
@@ -1631,6 +1749,9 @@ func (a *app) renderTermPane(c *ui.Context, t *ui.Theme, s *client.Workspace, su
 		col.BorderWidth(2, 0, 0, 0).BorderColor(ui.Hex(tkNotify))
 	} else if multiPane && focused {
 		col.BorderWidth(2, 0, 0, 0).BorderColor(ui.Hex(tkAccent))
+	}
+	if p, over := ui.DragOver[draggedTermTab](col); over && p.wid == s.ID && p.paneID != leaf.id {
+		col.Border(2, ui.Hex(tkAccent))
 	}
 	if col.PressedInside() {
 		prevFocused := su.focusedPaneID
@@ -1695,6 +1816,11 @@ func (a *app) renderTermPane(c *ui.Context, t *ui.Theme, s *client.Workspace, su
 			a.termExitedBar(c, t, s, tm, entry, exitCode)
 		}
 	})
+	if p, ok := ui.Drop[draggedTermTab](col); ok && p.wid == s.ID && p.paneID != leaf.id {
+		if su.moveTabToPane(p.paneID, p.tid, leaf.id, -1) {
+			a.saveLayoutIfChanged()
+		}
+	}
 }
 
 func (a *app) termExitedBar(c *ui.Context, t *ui.Theme, s *client.Workspace, tm *client.WorkspaceTerminal, entry *termEntry, exitCode int) {
@@ -1766,6 +1892,9 @@ func (a *app) terminalFindBar(c *ui.Context, term *terminal.Terminal) {
 	}
 	prevIdx := a.termMatchIdx
 	bar := ui.FindBar(c.Key("term-find-bar"), &a.termFinding, &a.termQuery, a.termSearch.Total, &a.termMatchIdx)
+	if a.termFinding {
+		bar.Material(glass.Glass{Style: glass.Regular, Tint: ui.Hex(tkSurface).Alpha(0.82)})
+	}
 	if !a.termFinding {
 		if a.termLastQuery != "" {
 			term.EndSearch()

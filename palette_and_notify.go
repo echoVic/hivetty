@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/echoVic/hivetty/client"
@@ -118,7 +119,17 @@ func (a *app) paletteItems(query string) []paletteItem {
 		{
 			id: "cmd-diff", kind: "command",
 			title: "展开/收起 Diff 评审抽屉", subtitle: "查看当前目录或 Worktree 改动", shortcut: "⇧⌘G",
-			run: func() { a.diffOpen = !a.diffOpen },
+			run: func() {
+				a.diffOpen = !a.diffOpen
+				if a.diffOpen {
+					a.webOpen = false
+				}
+			},
+		},
+		{
+			id: "cmd-web-preview", kind: "command",
+			title: "打开内嵌 Web 预览 (Localhost)", subtitle: "在右侧 WebView 预览本地开发端口或网页", shortcut: "",
+			run: func() { a.openWebPreview(a.defaultWebPreviewURL()) },
 		},
 		{
 			id: "cmd-diff-tree", kind: "command",
@@ -207,7 +218,8 @@ func (a *app) commandPaletteModal(c *ui.Context, t *ui.Theme) {
 		}
 	})
 
-	ui.Column(c).Width(520).Background(ui.Hex(tkSurface)).Radius(radiusLg).Padding(16).Gap(10).Children(func() {
+	ui.Column(c).Width(520).Material(glass.Glass{Style: glass.Regular, Tint: ui.Hex(tkSurface).Alpha(0.78)}).
+		Border(1, t.Border).Radius(radiusLg).Padding(16).Gap(10).Children(func() {
 		in := ui.SearchField(c.Key("pal-query"), &a.paletteQuery).
 			Label("搜索工作区或命令").
 			Placeholder("搜索工作区、目录、分支或命令…").AutoFocus().FillWidth()
@@ -386,7 +398,9 @@ func (a *app) markAllNotificationsRead() {
 }
 
 func (a *app) notifyPopoverContent(c *ui.Context, t *ui.Theme) {
-	ui.Column(c).Width(320).Padding(10).Gap(8).Children(func() {
+	ui.Column(c).Width(320).Radius(radiusLg).
+		Material(glass.Glass{Style: glass.Regular, Tint: ui.Hex(tkSurface).Alpha(0.80)}).
+		Padding(10).Gap(8).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
 			ui.Text(c, "通知").FontSize(13).FontWeight(uiWeightSemibold)
 			ui.Spacer(c)

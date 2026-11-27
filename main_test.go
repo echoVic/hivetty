@@ -1824,3 +1824,107 @@ func TestFilePreviewModalMarkdownAndCode(t *testing.T) {
 		t.Fatalf("二进制文件应提示不支持文本预览，err=%q texts=%q", a.previewErr, tt.Texts())
 	}
 }
+
+func TestWebPreviewDrawerAndPortClick(t *testing.T) {
+	cases := []struct {
+		in, want string
+	}{
+		{"5173", "http://127.0.0.1:5173"},
+		{":3000", "http://127.0.0.1:3000"},
+		{"localhost:8080/docs", "http://localhost:8080/docs"},
+		{"https://example.com", "https://example.com"},
+		{"javascript:alert(1)", ""},
+		{"file:///etc/passwd", ""},
+		{"   ", ""},
+	}
+	for _, tc := range cases {
+		if got := normalizePreviewURL(tc.in); got != tc.want {
+			t.Errorf("normalizePreviewURL(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	a := newTestWorkbench()
+	a.workspaces[0].Ports = []int{3000, 5173}
+	attachFakeTerm(t, a, "s-1", "agent", "vite ready\n")
+
+	tt := ui.NewTester(a.view, 1240, 760)
+	if !tt.HasText(":3000 :5173") {
+		t.Fatalf("侧栏应保留 ':3000 :5173' 端口串文本，实际: %q", tt.Texts())
+	}
+
+	// 点击侧栏端口 :5173 应在右侧打开内嵌 WebView 预览抽屉
+	if err := tt.Click(":5173"); err != nil {
+		t.Fatalf("点击侧栏端口 :5173 失败: %v", err)
+	}
+	if !a.webOpen || a.diffOpen || a.webURL != "http://127.0.0.1:5173" {
+		t.Fatalf("点击 :5173 应打开 Web 预览抽屉，实际 webOpen=%v diffOpen=%v url=%q", a.webOpen, a.diffOpen, a.webURL)
+	}
+	if !tt.HasText("Web 预览") {
+		t.Fatalf("右侧应展示 Web 预览抽屉，实际: %q", tt.Texts())
+	}
+
+	// ⇧⌘G 切换到 Diff 抽屉时应互斥收起 Web 预览
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyG)
+	if !a.diffOpen || a.webOpen {
+		t.Fatalf("打开 Diff 时应互斥关闭 Web 预览，实际 diffOpen=%v webOpen=%v", a.diffOpen, a.webOpen)
+	}
+
+	// 点击顶栏 Web 预览按钮应重新打开 Web 预览并收起 Diff
+	if err := tt.Click("Web 预览"); err != nil {
+		t.Fatalf("点击顶栏 Web 预览按钮失败: %v", err)
+	}
+	if !a.webOpen || a.diffOpen {
+		t.Fatalf("点击 Web 预览按钮应重开 Web 预览并关闭 Diff，实际 webOpen=%v diffOpen=%v", a.webOpen, a.diffOpen)
+	}
+}
+
+func TestTabDragMoveWithinAndAcrossPanes(t *testing.T) {
+	su := &workspaceUI{
+		root: &paneNode{
+			id:  "p1",
+			pct: 50,
+			tabs: []string{
+				"agent", "t-2",
+			},
+			activeTID: "agent",
+		},
+		focusedPaneID: "p1",
+		paneSeq:       1,
+	}
+	p2ID := su.splitLeaf("p1", splitHorizontal, "t-3")
+	ls := su.leaves()
+	if len(ls) != 2 || p2ID == "" {
+		t.Fatalf("期望 2 个分屏窗格，实际 %d", len(ls))
+	}
+	p1ID := ls[0].id
+
+	// 1. 同一窗格内拖拽重排：把 t-2 移到首位
+	if !su.moveTabInPane(p1ID, "t-2", 0) {
+		t.Fatalf("moveTabInPane 应返回 true")
+	}
+	if !slices.Equal(su.findLeaf(p1ID).tabs, []string{"t-2", "agent"}) || su.findLeaf(p1ID).activeTID != "t-2" {
+		t.Fatalf("窗格内重排结果异常: tabs=%v active=%q", su.findLeaf(p1ID).tabs, su.findLeaf(p1ID).activeTID)
+	}
+
+	// 2. 跨窗格拖放：把 p1 的 t-2 拖入 p2 首位
+	if !su.moveTabToPane(p1ID, "t-2", p2ID, 0) {
+		t.Fatalf("moveTabToPane(t-2 -> p2) 应返回 true")
+	}
+	if !slices.Equal(su.findLeaf(p1ID).tabs, []string{"agent"}) {
+		t.Fatalf("移出后 p1 应剩 [agent]，实际 %v", su.findLeaf(p1ID).tabs)
+	}
+	if !slices.Equal(su.findLeaf(p2ID).tabs, []string{"t-2", "t-3"}) || su.focusedPaneID != p2ID || su.findLeaf(p2ID).activeTID != "t-2" {
+		t.Fatalf("移入后 p2 状态异常: tabs=%v focus=%q active=%q", su.findLeaf(p2ID).tabs, su.focusedPaneID, su.findLeaf(p2ID).activeTID)
+	}
+
+	// 3. 把 p1 最后一个 tab (agent) 也拖入 p2 末尾 -> p1 被 prune 自动收起，不再分屏
+	if !su.moveTabToPane(p1ID, "agent", p2ID, -1) {
+		t.Fatalf("moveTabToPane(agent -> p2) 应返回 true")
+	}
+	if su.isSplit() {
+		t.Fatalf("源窗格最后一个 Tab 移出后应自动折叠分屏")
+	}
+	if !slices.Equal(su.focusedLeaf().tabs, []string{"t-2", "t-3", "agent"}) || su.focusedLeaf().activeTID != "agent" {
+		t.Fatalf("合并后窗格 Tab 状态异常: tabs=%v active=%q", su.focusedLeaf().tabs, su.focusedLeaf().activeTID)
+	}
+}

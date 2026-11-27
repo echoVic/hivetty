@@ -220,6 +220,13 @@ type app struct {
 	previewEditor  *editor.State
 	previewMDOpts  markdown.Options
 
+	// 内嵌 WebView 本地端口预览抽屉
+	webOpen     bool
+	webURL      string
+	webURLInput string
+	webView     *mygo.WebView
+	webErr      string
+
 	// 新建 Worktree / Agent 工作区弹窗（⇧⌘N）
 	createOpen     bool
 	fKind          int
@@ -1260,21 +1267,29 @@ var (
 	svgChevronDown = svgIcon(`<path d="M4 6l4 4 4-4"/>`)
 	svgTree        = svgIcon(`<path d="M3 4h10M5.5 8h7.5M5.5 12h7.5M3 4v8"/>`)
 	svgPreview     = svgIcon(`<path d="M2 8s2.5-4 6-4 6 4 6 4-2.5 4-6 4-6-4-6-4z"/><circle cx="8" cy="8" r="1.8"/>`)
+	svgGlobe       = svgIcon(`<circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2a9 9 0 0 1 0 12M8 2a9 9 0 0 0 0 12"/>`)
+	svgChevronLeft = svgIcon(`<path d="M10 4L6 8l4 4"/>`)
+	svgChevronRight = svgIcon(`<path d="M6 4l4 4-4 4"/>`)
+	svgExternal    = svgIcon(`<path d="M9.5 2.5h4v4M13.5 2.5L7.5 8.5M12 9v3.5a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1H7"/>`)
 
-	iconSidebar     = uiIcon{sf: "sidebar.left", svg: svgSidebar}
-	iconPlus        = uiIcon{sf: "plus", svg: svgPlus}
-	iconBell        = uiIcon{sf: "bell", svg: svgBell}
-	iconBellBadge   = uiIcon{sf: "bell.badge", svg: svgBell}
-	iconSplitRight  = uiIcon{sf: "rectangle.split.2x1", svg: svgSplitRight}
-	iconSplitDown   = uiIcon{sf: "rectangle.split.1x2", svg: svgSplitDown}
-	iconClose       = uiIcon{sf: "xmark", svg: svgClose}
-	iconRefresh     = uiIcon{sf: "arrow.clockwise", svg: svgRefresh}
-	iconFolder      = uiIcon{sf: "folder.fill", svg: svgFolder}
-	iconDocText     = uiIcon{sf: "doc.text", svg: svgDocText}
-	iconChevronUp   = uiIcon{sf: "chevron.up", svg: svgChevronUp}
-	iconChevronDown = uiIcon{sf: "chevron.down", svg: svgChevronDown}
-	iconTree        = uiIcon{sf: "list.bullet.indent", svg: svgTree}
-	iconPreview     = uiIcon{sf: "eye", svg: svgPreview}
+	iconSidebar      = uiIcon{sf: "sidebar.left", svg: svgSidebar}
+	iconPlus         = uiIcon{sf: "plus", svg: svgPlus}
+	iconBell         = uiIcon{sf: "bell", svg: svgBell}
+	iconBellBadge    = uiIcon{sf: "bell.badge", svg: svgBell}
+	iconSplitRight   = uiIcon{sf: "rectangle.split.2x1", svg: svgSplitRight}
+	iconSplitDown    = uiIcon{sf: "rectangle.split.1x2", svg: svgSplitDown}
+	iconClose        = uiIcon{sf: "xmark", svg: svgClose}
+	iconRefresh      = uiIcon{sf: "arrow.clockwise", svg: svgRefresh}
+	iconFolder       = uiIcon{sf: "folder.fill", svg: svgFolder}
+	iconDocText      = uiIcon{sf: "doc.text", svg: svgDocText}
+	iconChevronUp    = uiIcon{sf: "chevron.up", svg: svgChevronUp}
+	iconChevronDown  = uiIcon{sf: "chevron.down", svg: svgChevronDown}
+	iconTree         = uiIcon{sf: "list.bullet.indent", svg: svgTree}
+	iconPreview      = uiIcon{sf: "eye", svg: svgPreview}
+	iconGlobe        = uiIcon{sf: "globe", svg: svgGlobe}
+	iconChevronLeft  = uiIcon{sf: "chevron.left", svg: svgChevronLeft}
+	iconChevronRight = uiIcon{sf: "chevron.right", svg: svgChevronRight}
+	iconExternal     = uiIcon{sf: "arrow.up.right.square", svg: svgExternal}
 )
 
 func renderUIIcon(c *ui.Context, ic uiIcon, size float32, col ui.Color) {
@@ -1401,6 +1416,9 @@ func (a *app) registerShortcuts(c *ui.Context) {
 	})
 	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyG, func() {
 		a.diffOpen = !a.diffOpen
+		if a.diffOpen {
+			a.webOpen = false
+		}
 	})
 	c.OnWindowShortcut(ui.Cmd, ui.KeyN, func() {
 		a.quickNewWorkspace()
@@ -1899,9 +1917,9 @@ func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, s *client.Workspace) {
 				}
 			}
 
-			// 末行：监听端口，独占一行
+			// 末行：监听端口，独占一行，可点击直接在右侧内嵌 WebView 预览
 			if portsStr != "" {
-				ui.Text(c, portsStr).FontSize(11).Font(uiMonoFontFamily).FontFeatures("tnum").TextColor(portCol).SingleLine()
+				a.sidebarPortsRow(c, s, portsStr, portCol)
 			}
 		})
 	})
@@ -1909,6 +1927,35 @@ func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, s *client.Workspace) {
 	if card.RowClicked() {
 		a.selectWorkspace(s.ID)
 	}
+}
+
+func (a *app) sidebarPortsRow(c *ui.Context, s *client.Workspace, portsStr string, portCol ui.Color) {
+	wid := s.ID
+	limit := min(3, len(s.Ports))
+	ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Label(portsStr).Children(func() {
+		for i := 0; i < limit; i++ {
+			port := s.Ports[i]
+			lbl := fmt.Sprintf(":%d", port)
+			targetURL := fmt.Sprintf("http://127.0.0.1:%d", port)
+			btn := ui.ButtonBase(c.Key(fmt.Sprintf("sb-port-%s-%d", wid, port))).
+				Height(16).Padding(0, 4, 0, 4).Radius(radiusXs).AlignItems(ui.Center).
+				Label(lbl).Tooltip("内嵌 WebView 预览 " + targetURL)
+			if btn.Hovered() {
+				btn.Background(ui.Hex(tkSurfaceHov))
+			}
+			btn.Children(func() {
+				ui.Text(c, lbl).FontSize(11).Font(uiMonoFontFamily).FontFeatures("tnum").TextColor(portCol).SingleLine()
+			})
+			if btn.Clicked() {
+				a.selectWorkspace(wid)
+				a.openWebPreview(targetURL)
+			}
+		}
+		if len(s.Ports) > limit {
+			ui.Textf(c, "+%d", len(s.Ports)-limit).FontSize(10).Font(uiMonoFontFamily).
+				FontFeatures("tnum").TextColor(portCol).SingleLine()
+		}
+	})
 }
 
 func (a *app) sidebarDiffBadge(c *ui.Context, s *client.Workspace, sel bool) {
@@ -1962,11 +2009,15 @@ func (a *app) mainArea(c *ui.Context, t *ui.Theme) {
 		return
 	}
 
-	if a.diffOpen {
+	if a.diffOpen || a.webOpen {
 		a.centerPct = clampDiffPct(a.centerPct)
+		rightFn := func() { a.diffDrawer(c, t, s) }
+		if a.webOpen && !a.diffOpen {
+			rightFn = func() { a.webPreviewDrawer(c, t, s) }
+		}
 		sp := ui.SplitPercent(c.Key("center-diff-split"), &a.centerPct,
 			func() { a.terminalWorkspace(c, t, s) },
-			func() { a.diffDrawer(c, t, s) },
+			rightFn,
 		).SplitReset(diffDefaultPct).Fill()
 		if sp.Changed() {
 			a.centerPct = clampDiffPct(a.centerPct)
@@ -2221,7 +2272,12 @@ func main() {
 					})
 				}},
 				{Label: "切换 Diff 评审抽屉", Accelerator: "CmdOrCtrl+Shift+G", Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.update(func() { a.diffOpen = !a.diffOpen })
+					a.update(func() {
+						a.diffOpen = !a.diffOpen
+						if a.diffOpen {
+							a.webOpen = false
+						}
+					})
 				}},
 				mygo.Separator(),
 				{Label: "字体与排版设置…", Accelerator: "CmdOrCtrl+,", Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -2262,6 +2318,9 @@ func main() {
 			a.saveLayoutIfChanged()
 			if a.cancel != nil {
 				a.cancel()
+			}
+			if a.webView != nil && !a.webView.IsDestroyed() {
+				a.webView.Destroy()
 			}
 			for k := range a.termViews {
 				a.closeTermEntry(k)
