@@ -19,7 +19,8 @@
 - **Workspace 工作区模型**：每个工作区绑定任意本地目录或独立 Git Worktree（支持跨多个 Git 仓库、`⇧⌘N` 创建时自由选择基线分支 `base_branch`），内置主终端与可无限递归分屏/多 Tab 的辅助终端（`⌘D` / `⇧⌘D` / `⌘T` / `⇧⌘Enter`），左侧侧栏以高对比中性炭灰选中态呈现工作区目录、Git 分支与脏状态、Diff 计数、监听端口及 Agent 状态。
 - **开箱零配置 Hooks 与原生 OSC 7501 协议**：`hivettyd` 启动时自动在用户缓存目录生成无侵入的 PATH Shims 与 Hooks 包装（支持 Claude Code / Codex），并原生支持 **OSC 7501 Program Status 协议**（`working` 进度条、`blocked` 分类、`sub-tasks` 子任务状态与能力探测），配合桌面通知与 `⇧⌘U` 一键跳往待处理工作区。
 - **持久化 Daemon 与无损重连（`libghostty-vt`）**：终端 PTY 由 `hivettyd` 托管，服务端通过无头 `libghostty-vt`（[engine/vtscreen](engine/vtscreen)）维护真实虚拟屏幕状态；GUI 退出或重启后下发精确尺寸 + 完整 VT 快照并用 `ResizeByConn` 同步，配合自动 Session ID 提取与 `--resume` 续接，断线/重启均不花屏、不丢会话。
-- **按需 Git Worktree + Diff 评审流**：点击侧栏 Diff 计数或按 `⇧⌘G` 打开右侧 Diff 抽屉查看改动，支持逐文件浏览、行内批注回传（Send Back）、合并回对应基线分支与合并后一键归档清理。
+- **按需 Git Worktree + `.hivetty.json` 生命周期初始化 + Diff 评审流**：按 `⇧⌘N` 可选基线分支创建 Worktree 隔离工作区，自动按仓库 `.hivetty.json` / `.hivetty.local.json` 执行 `symlink`（如 `.env`）、`copy` 与异步 `setup` 初始化脚本；点击侧栏 Diff 计数或按 `⇧⌘G` 打开右侧 Diff 抽屉查看改动，支持逐文件浏览、行内批注回传（Send Back）、合并回对应基线分支与合并后一键归档清理。
+- **剪贴板贴图 / Finder 文件直传终端**：在终端按 `⌘V` 粘贴截图图片时自动落盘为 `/tmp/hivetty-paste/paste-*.png` 并填入安全引用路径（自动清理 24 小时前旧图），粘贴或拖入 Finder 文件直接转为 shell 安全引用路径，方便向 Claude Code / Codex / OpenCode 发送 UI 截图与附件。
 - **Rex 风格控制面 CLI + Stdio MCP Server**：除 `hivettyctl` 外，已内置 `hivetty ls / split / run / capture / send / wait`（支持环境变量 `HIVETTY_WORKSPACE_ID` 上下文自感知与 `--json`）以及标准 JSON-RPC 2.0 `hivetty mcp` 服务端，便于 Coding Agent 之间直接派活、读屏与协作。
 
 ## 快速开始
@@ -117,11 +118,26 @@ hivettyctl workspaces archive <wid>                 # 归档/关闭工作区
 | POST | `/api/v1/workspaces/{wid}/merge` | 合并分支回基线分支 |
 | POST | `/api/v1/hook` | 接收 `hivettyctl hook` 上报的 Agent 状态事件 |
 
+### Worktree 生命周期初始化（`.hivetty.json` / `.hivetty.local.json`）
+
+在 Git 仓库根目录放置 `.hivetty.json`（及可选个人覆盖 `.hivetty.local.json`），新建 Worktree 时会自动在启动终端前执行 `symlink` / `copy`（不覆盖已有文件、校验路径不越权），随后在后台按序执行 `setup` 命令并在侧栏显示进度：
+
+```json
+{
+  "worktree": {
+    "symlink": [".env", ".env.local"],
+    "copy": [".vscode/settings.json"],
+    "setup": ["pnpm install --frozen-lockfile"]
+  }
+}
+```
+
 ## 目录结构
 
 ```
 hivetty/
 ├── main.go                    MyGo 原生 GUI：侧栏工作区列表 / 快捷键 / 菜单 / 窗口入口
+├── paste_image.go             剪贴板 PNG 落盘与 Finder 文件路径粘贴（OnPaste）
 ├── design_tokens.go           设计语言 v2 集中式语义色板与几何/字号 Token
 ├── font.go                    系统字体栈（SF Mono / Menlo）、行高与字体设置弹窗（⌘,）
 ├── terminal_workspace.go      递归分屏树、多 Tab 终端渲染、退出恢复栏、OSC 通知处理

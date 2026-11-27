@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -205,6 +206,8 @@ type Workspace struct {
 	hookAt    time.Time
 	hookInfo  string
 	hookAgent string
+
+	setupCancel context.CancelFunc
 }
 
 // WorkspaceManager 管理工作区的生命周期。
@@ -424,6 +427,10 @@ func (m *WorkspaceManager) Create(req CreateWorkspaceRequest) (*Workspace, error
 	if reqDir != "" {
 		reqDir = filepath.Clean(reqDir)
 	}
+	var (
+		wtHookCfg *WorktreeHookConfig
+		wtHookErr error
+	)
 	switch kind {
 	case WorkspaceKindLocal:
 		if reqDir != "" {
@@ -499,6 +506,15 @@ func (m *WorkspaceManager) Create(req CreateWorkspaceRequest) (*Workspace, error
 		}
 		dir = tasks[0].Dir
 		branch = tasks[0].Branch
+
+		wtHookCfg, wtHookErr = LoadWorktreeHookConfig(repoRoot)
+		if wtHookCfg != nil {
+			if _, warnings := ApplyWorktreeFiles(repoRoot, dir, wtHookCfg); len(warnings) > 0 {
+				for _, warn := range warnings {
+					log.Printf("workspace %s worktree hook 警告: %s", id, warn)
+				}
+			}
+		}
 	}
 
 	name := strings.TrimSpace(req.Name)
@@ -554,6 +570,57 @@ func (m *WorkspaceManager) Create(req CreateWorkspaceRequest) (*Workspace, error
 		Data:        map[string]any{"name": w.Name, "agent": w.Agent, "kind": w.Kind, "dir": w.Dir},
 	})
 
+	if wtHookErr != nil {
+		_, _ = m.Notify(w.ID, ".hivetty.json 解析失败", wtHookErr.Error())
+	} else if wtHookCfg != nil && len(wtHookCfg.Setup) > 0 {
+		setupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		w.mu.Lock()
+		w.setupCancel = cancel
+		w.mu.Unlock()
+
+		cmds := append([]string(nil), wtHookCfg.Setup...)
+		go func() {
+			defer cancel()
+			err := RunWorktreeSetup(setupCtx, repoRoot, dir, w.ID, branch, baseBranch, cmds, func(step, total int, cmdStr string) {
+				status := fmt.Sprintf("setup (%d/%d): %s", step, total, cmdStr)
+				w.mu.Lock()
+				w.statusText = status
+				w.mu.Unlock()
+				m.PublishEvent(Event{
+					Type:        EventWorkspaceUpdated,
+					WorkspaceID: w.ID,
+					At:          time.Now(),
+					Data:        map[string]any{"status_text": status},
+				})
+			})
+			w.mu.Lock()
+			w.setupCancel = nil
+			wasSetup := strings.HasPrefix(w.statusText, "setup (")
+			if err == nil {
+				if wasSetup {
+					w.statusText = ""
+				}
+			} else if !errors.Is(setupCtx.Err(), context.Canceled) {
+				if wasSetup || w.statusText == "" {
+					w.statusText = "setup failed"
+				}
+			}
+			curStatus := w.statusText
+			w.mu.Unlock()
+
+			if err == nil {
+				m.PublishEvent(Event{
+					Type:        EventWorkspaceUpdated,
+					WorkspaceID: w.ID,
+					At:          time.Now(),
+					Data:        map[string]any{"status_text": curStatus},
+				})
+			} else if !errors.Is(setupCtx.Err(), context.Canceled) {
+				_, _ = m.Notify(w.ID, "Worktree setup 失败", err.Error())
+			}
+		}()
+	}
+
 	// 预填 prompt：等终端就绪（首次输出后连续静默）再 bracketed paste，不自动回车。
 	if req.Prompt != "" {
 		go func() {
@@ -608,9 +675,20 @@ func (m *WorkspaceManager) CloseAll() {
 	m.stopWatcher()
 	m.saveStateBestEffort()
 	for _, w := range m.List() {
+		w.cancelSetup()
 		for _, t := range w.Terminals() {
 			_ = t.PTY.StopGraceful(300 * time.Millisecond)
 		}
+	}
+}
+
+func (s *Workspace) cancelSetup() {
+	s.mu.Lock()
+	cancel := s.setupCancel
+	s.setupCancel = nil
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
 }
 
@@ -1547,6 +1625,7 @@ func (m *WorkspaceManager) Archive(wid string) error {
 	for _, t := range s.Terminals() {
 		_ = t.PTY.StopGraceful(time.Second)
 	}
+	s.cancelSetup()
 	if s.Kind == WorkspaceKindWorktree {
 		if err := wsOrch.RemoveWorktree(s.Dir); err != nil {
 			return err

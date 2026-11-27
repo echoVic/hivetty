@@ -13,6 +13,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/echoVic/hivetty/client"
@@ -512,6 +513,13 @@ func (a *app) dialTermEntry(e *termEntry, wsDir string) {
 					go func() { _ = conn.ClearScreen() }()
 				}
 				return false
+			},
+			OnPaste: func(d transfer.Data) bool {
+				return handleTerminalPaste(d, func(s string) {
+					if cur := a.termViews[key]; cur != nil && cur.term != nil {
+						cur.term.Paste(s)
+					}
+				})
 			},
 			OnTitle: func(title string) {
 				title = strings.TrimSpace(title)
