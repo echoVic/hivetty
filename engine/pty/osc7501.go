@@ -12,16 +12,16 @@ import (
 const OSC7501CapabilityReply = "\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\"
 
 const (
-	maxOSC7501RawLen        = 4087 // ESC ] 7501 ; (7) + body + ST (2) <= 4096
-	maxOSC7501IDLen         = 128
-	maxOSC7501IDSegments    = 8
-	maxOSC7501SegmentLen    = 32
-	maxOSC7501AppLen        = 32
-	maxOSC7501TitleEncoded  = 256
-	maxOSC7501TitleDecoded  = 192
-	maxOSC7501MsgEncoded    = 2732
-	maxOSC7501MsgDecoded    = 2048
-	maxOSC7501SubTasks      = 64
+	maxOSC7501RawLen       = 4087 // ESC ] 7501 ; (7) + body + ST (2) <= 4096
+	maxOSC7501IDLen        = 128
+	maxOSC7501IDSegments   = 8
+	maxOSC7501SegmentLen   = 32
+	maxOSC7501AppLen       = 32
+	maxOSC7501TitleEncoded = 256
+	maxOSC7501TitleDecoded = 192
+	maxOSC7501MsgEncoded   = 2732
+	maxOSC7501MsgDecoded   = 2048
+	maxOSC7501SubTasks     = 64
 )
 
 // ProgramStatus 表示程序通过 OSC 7501（Program Status Protocol）主动上报的语义状态。
@@ -107,16 +107,16 @@ func parseOSC7501(raw string, now time.Time) (status ProgramStatus, isClear bool
 	}
 
 	var (
-		stateVal   string
-		hasState   bool
-		kindVal    string
-		hasKind    bool
-		progress   int
-		hasProg    bool
-		idVal      string
-		appVal     string
-		titleVal   string
-		msgVal     string
+		stateVal string
+		hasState bool
+		kindVal  string
+		hasKind  bool
+		progress int
+		hasProg  bool
+		idVal    string
+		appVal   string
+		titleVal string
+		msgVal   string
 	)
 
 	for _, part := range strings.Split(raw, ":") {

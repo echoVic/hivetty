@@ -203,7 +203,7 @@ func TestSplitDiffByFile(t *testing.T) {
 
 func TestDiffPath(t *testing.T) {
 	cases := map[string]string{
-		"diff --git a/main.go b/main.go":                    "main.go",
+		"diff --git a/main.go b/main.go":                   "main.go",
 		`diff --git "a/space dir/x.go" "b/space dir/x.go"`: "space dir/x.go",
 	}
 	for h, want := range cases {

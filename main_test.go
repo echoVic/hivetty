@@ -67,7 +67,7 @@ func newTestWorkbench() *app {
 		},
 		selID:         "s-1",
 		termViews:     map[string]*termEntry{},
-		workspaceUIs:    map[string]*workspaceUI{},
+		workspaceUIs:  map[string]*workspaceUI{},
 		diffMap:       map[string]*client.Diff{},
 		diffFile:      map[string]string{},
 		diffLoad:      map[string]bool{},
@@ -404,11 +404,11 @@ func TestStatusLabel(t *testing.T) {
 
 func TestCleanLinkPath(t *testing.T) {
 	cases := map[string]string{
-		"engine/workspace.go:42:3":  "engine/workspace.go",
-		"main.go:120":             "main.go",
-		"app.ts(12,3)":            "app.ts",
-		"app.go#L12C3":            "app.go",
-		"/abs/path/to/file.md:10": "/abs/path/to/file.md",
+		"engine/workspace.go:42:3": "engine/workspace.go",
+		"main.go:120":              "main.go",
+		"app.ts(12,3)":             "app.ts",
+		"app.go#L12C3":             "app.go",
+		"/abs/path/to/file.md:10":  "/abs/path/to/file.md",
 	}
 	for in, want := range cases {
 		if got := cleanLinkPath(in); got != want {

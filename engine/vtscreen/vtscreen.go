@@ -63,7 +63,7 @@ func New(cols, rows int) (pty.ScreenEmulator, error) {
 	return &vtScreen{term: term}, nil
 }
 
-func (s *vtScreen) Write(p []byte)      { s.term.Feed(p) }
+func (s *vtScreen) Write(p []byte)        { s.term.Feed(p) }
 func (s *vtScreen) Resize(cols, rows int) { s.term.Resize(cols, rows) }
 func (s *vtScreen) Snapshot() []byte      { return s.term.Snapshot() }
 func (s *vtScreen) ClearScreen() bool     { return s.term.ClearScreen() }

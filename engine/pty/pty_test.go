@@ -320,18 +320,18 @@ func TestOSC7501ParsingLimitsAndCapabilityQuery(t *testing.T) {
 	// 2. 无效字段与越界长度必须整条丢弃
 	invalids := []string{
 		"",
-		"app=claude",                          // 缺少 state
-		"state=bogus",                         // 非法 state
-		"state=blocked:kind=weird",            // 非法 kind
-		"state=working:progress=101",          // 越界进度
-		"state=working:progress=-1",           // 负进度
+		"app=claude",                           // 缺少 state
+		"state=bogus",                          // 非法 state
+		"state=blocked:kind=weird",             // 非法 kind
+		"state=working:progress=101",           // 越界进度
+		"state=working:progress=-1",            // 负进度
 		"state=working:id=bad/seg/with spaces", // id 含非法字符
-		"state=working:id=a/b/c/d/e/f/g/h/i",  // id 超过 8 层
-		"state=working:app=invalid app!",      // app 含非法字符
-		"state=working:title=***notbase64***", // title 非法 base64
+		"state=working:id=a/b/c/d/e/f/g/h/i",   // id 超过 8 层
+		"state=working:app=invalid app!",       // app 含非法字符
+		"state=working:title=***notbase64***",  // title 非法 base64
 		"state=working:title=" + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("a"), 200)), // title 解码超 192B
-		"state=working:msg=" + strings.Repeat("A", 2800),                                         // msg 编码超 2732B
-		strings.Repeat("x", maxOSC7501RawLen+1),                                                  // 总长超限
+		"state=working:msg=" + strings.Repeat("A", 2800),                                           // msg 编码超 2732B
+		strings.Repeat("x", maxOSC7501RawLen+1),                                                    // 总长超限
 	}
 	for _, raw := range invalids {
 		if _, _, _, valid := parseOSC7501(raw, now); valid {

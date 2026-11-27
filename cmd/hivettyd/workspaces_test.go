@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/echoVic/hivetty/engine"
 	"github.com/echoVic/hivetty/server"
-	"github.com/coder/websocket"
 )
 
 func mustJSON(v any) []byte { return server.MustJSON(v) }

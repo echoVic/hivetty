@@ -19,18 +19,18 @@ import (
 
 // TerminalJSON 是工作区内一个终端的对外视图。
 type TerminalJSON struct {
-	ID             string             `json:"id"`
-	Role           string             `json:"role"`
-	Title          string             `json:"title"`
-	Cwd            string             `json:"cwd,omitempty"`
-	Branch         string             `json:"branch,omitempty"`
-	Dirty          bool               `json:"dirty,omitempty"`
-	LiveTitle      string             `json:"live_title,omitempty"`
-	Alive          bool               `json:"alive"`
-	ExitCode       int                `json:"exit_code"`
-	Gen            int                `json:"gen"` // 主终端每次重启 +1，客户端据此重连
-	Cols           int                `json:"cols"`
-	Rows           int                `json:"rows"`
+	ID             string                 `json:"id"`
+	Role           string                 `json:"role"`
+	Title          string                 `json:"title"`
+	Cwd            string                 `json:"cwd,omitempty"`
+	Branch         string                 `json:"branch,omitempty"`
+	Dirty          bool                   `json:"dirty,omitempty"`
+	LiveTitle      string                 `json:"live_title,omitempty"`
+	Alive          bool                   `json:"alive"`
+	ExitCode       int                    `json:"exit_code"`
+	Gen            int                    `json:"gen"` // 主终端每次重启 +1，客户端据此重连
+	Cols           int                    `json:"cols"`
+	Rows           int                    `json:"rows"`
 	AgentState     string                 `json:"agent_state"`
 	ActiveCmd      string                 `json:"active_cmd,omitempty"`
 	DetectedAgent  string                 `json:"detected_agent,omitempty"`

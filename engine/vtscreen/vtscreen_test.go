@@ -10,7 +10,7 @@ import (
 
 type testConn struct{}
 
-func (testConn) Read(_ []byte) (int, error) { select {} }
+func (testConn) Read(_ []byte) (int, error)  { select {} }
 func (testConn) Write(p []byte) (int, error) { return len(p), nil }
 func (testConn) Close() error                { return nil }
 
