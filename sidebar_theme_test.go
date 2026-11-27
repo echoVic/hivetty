@@ -136,3 +136,38 @@ func TestNewWorkspaceModalSheetRedesign(t *testing.T) {
 		t.Fatalf("点击芯片后 fAgent 应解析为 claude，实际 %q", a.fAgent)
 	}
 }
+
+func TestMultiRepoGroupingClickSelectsWorkspace(t *testing.T) {
+	a := newTestWorkbench()
+	a.sidebarGrouped = true
+	a.collapsedRepos = map[string]bool{}
+	a.workspaces = []client.Workspace{
+		{ID: "w1", Name: "hivetty-main", Kind: "local", RepoRoot: "/tmp/work/hivetty", Dir: "/tmp/work/hivetty", Branch: "main", Agent: "claude", Alive: true},
+		{ID: "w2", Name: "flux-fix", Kind: "worktree", RepoRoot: "/tmp/work/flux-gui", Dir: "/tmp/work/wt-flux", Branch: "feat/fix", Agent: "codex", Alive: true},
+		{ID: "w3", Name: "hivetty-wt", Kind: "worktree", RepoRoot: "/tmp/work/hivetty", Dir: "/tmp/work/wt-hivetty", Branch: "feat/theme", Agent: "shell", Alive: true},
+	}
+	a.selID = "w1"
+	attachFakeTerm(t, a, "w1", "agent", "ready\n")
+
+	tt := ui.NewTester(a.view, 1100, 700)
+	if err := tt.Click("flux-fix"); err != nil {
+		t.Fatalf("点击未选中分组工作区 flux-fix 失败: %v", err)
+	}
+	if a.selID != "w2" {
+		t.Fatalf("点击 flux-fix 后 selID 应切换为 w2，实际 %q", a.selID)
+	}
+
+	if err := tt.Click("feat/theme"); err != nil {
+		t.Fatalf("点击分组工作区分支名 feat/theme 失败: %v", err)
+	}
+	if a.selID != "w3" {
+		t.Fatalf("点击 feat/theme 后 selID 应切换为 w3，实际 %q", a.selID)
+	}
+
+	if err := tt.Click("hivetty-main"); err != nil {
+		t.Fatalf("切换回 hivetty-main 失败: %v", err)
+	}
+	if a.selID != "w1" {
+		t.Fatalf("点击 hivetty-main 后 selID 应切换回 w1，实际 %q", a.selID)
+	}
+}

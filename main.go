@@ -1646,7 +1646,7 @@ func (a *app) sidebar(c *ui.Context, t *ui.Theme) {
 							ui.Column(c).FillWidth().Gap(2).Children(func() {
 								for _, idx := range group.indices {
 									ws := &a.workspaces[idx]
-									a.renderWorkspaceCard(c, t, ws, ws.ID == a.selID, false)
+									a.renderWorkspaceCard(c, t, ws, ws.ID == a.selID, false, false)
 								}
 							})
 						}
@@ -1744,10 +1744,10 @@ func cmuxStateMeta(st, kind string, progress *int) (sym, label string, col ui.Co
 }
 
 func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, s *client.Workspace) {
-	a.renderWorkspaceCard(row.Context, t, s, row.Selected(), row.Hovered())
+	a.renderWorkspaceCard(row.Context, t, s, row.Selected(), row.Hovered(), true)
 }
 
-func (a *app) renderWorkspaceCard(c *ui.Context, t *ui.Theme, s *client.Workspace, sel, hovered bool) {
+func (a *app) renderWorkspaceCard(c *ui.Context, t *ui.Theme, s *client.Workspace, sel, hovered, inList bool) {
 	pal := a.palette()
 	unread := s.UnreadCount > 0 && !sel
 	if a.connOK && !a.skipDial && (s.Kind == "worktree" || strings.TrimSpace(s.Branch) != "") {
@@ -1858,11 +1858,16 @@ func (a *app) renderWorkspaceCard(c *ui.Context, t *ui.Theme, s *client.Workspac
 				if title == "" {
 					title = s.Branch
 				}
-				titleDraft := title
-				ed := ui.EditableText(c.Key("sb-title-"+s.ID), &titleDraft).
-					FontSize(13).FontWeight(uiWeightSemibold).TextColor(titleCol).Grow(1)
-				if ed.Changed() {
-					a.renameWorkspaceInline(s.ID, titleDraft)
+				if inList || sel {
+					titleDraft := title
+					ed := ui.EditableText(c.Key("sb-title-"+s.ID), &titleDraft).
+						FontSize(13).FontWeight(uiWeightSemibold).TextColor(titleCol).Grow(1)
+					if ed.Changed() {
+						a.renameWorkspaceInline(s.ID, titleDraft)
+					}
+				} else {
+					ui.Text(c, title).FontSize(13).FontWeight(uiWeightSemibold).
+						TextColor(titleCol).SingleLine().Grow(1)
 				}
 
 				if s.UnreadCount > 0 {
@@ -1995,7 +2000,11 @@ func (a *app) renderWorkspaceCard(c *ui.Context, t *ui.Theme, s *client.Workspac
 		})
 	})
 
-	if card.RowClicked() {
+	if inList {
+		if card.RowClicked() {
+			a.selectWorkspace(s.ID)
+		}
+	} else if card.Clicked() {
 		a.selectWorkspace(s.ID)
 	}
 }
