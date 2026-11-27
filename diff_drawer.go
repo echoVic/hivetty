@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -25,26 +26,27 @@ type diffComment struct {
 	Editing  bool
 }
 
-// parsedFileDiff 保存 editor.DiffState 与 buffer 行号 -> 真实 1-based 文件行号的映射。
+// parsedFileDiff 保存 editor.DiffState、原始 FilePatch 与 buffer 行号 -> 真实 1-based 文件行号的映射。
 type parsedFileDiff struct {
 	state        *editor.DiffState
+	patch        editor.FilePatch
 	oldLines     []int
 	newLines     []int
 	minimapScale float64
 }
 
-// diffTheme 构建与 Parallel Deck 深色工作台一致的 Diff 编辑器主题。
-func diffTheme(t *ui.Theme) *editor.Theme {
+// diffTheme 构建与当前深浅色工作台一致的 Diff 编辑器主题。
+func diffTheme(t *ui.Theme, pal themePalette) *editor.Theme {
 	et := editor.DefaultTheme(t)
-	et.Background = ui.Hex(tkTerminalBg)
-	et.Text = ui.Hex(tkText)
-	et.Added = ui.Hex(tkSuccess)
-	et.Deleted = ui.Hex(tkDanger)
-	et.Modified = ui.Hex(tkAccent)
-	et.ActiveLine = ui.Hex(tkSurface)
-	et.LineNumber = ui.Hex(tkMuted)
-	et.ActiveLineNumber = ui.Hex(tkText)
-	et.Selection = ui.Hex(tkAccent).Alpha(0.22)
+	et.Background = ui.Hex(pal.TerminalBg)
+	et.Text = ui.Hex(pal.Text)
+	et.Added = ui.Hex(pal.Success)
+	et.Deleted = ui.Hex(pal.Danger)
+	et.Modified = ui.Hex(pal.Accent)
+	et.ActiveLine = ui.Hex(pal.Surface)
+	et.LineNumber = ui.Hex(pal.Muted)
+	et.ActiveLineNumber = ui.Hex(pal.Text)
+	et.Selection = ui.Hex(pal.Accent).Alpha(0.22)
 	return et
 }
 
@@ -156,7 +158,7 @@ func parseFileDiff(path, content string) *parsedFileDiff {
 		KeepScrollbars: true,
 	}
 	st.SetPatch(merged)
-	return &parsedFileDiff{state: st, oldLines: oldLines, newLines: newLines}
+	return &parsedFileDiff{state: st, patch: merged, oldLines: oldLines, newLines: newLines}
 }
 
 func (pd *parsedFileDiff) fileLine(side editor.DiffSide, bufLine int) int {
@@ -240,6 +242,7 @@ func (a *app) savedComments(sid string) []*diffComment {
 // diffDrawer 渲染右侧轻量 Orca Diff 评审抽屉（⇧⌘G 开合）：
 // 统计工具栏 + 文件列表/DiffView + 行内批注 + 批注回流终端栏 + Worktree 裁决条。
 func (a *app) diffDrawer(c *ui.Context, t *ui.Theme, s *client.Workspace) {
+	pal := a.palette()
 	curDir := liveWorkspaceDir(s)
 	if a.diffCwd == nil {
 		a.diffCwd = map[string]string{}
@@ -251,7 +254,7 @@ func (a *app) diffDrawer(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 	a.loadDiff(s.ID)
 	d := a.diffMap[s.ID]
 
-	ui.Column(c).FillHeight().Background(ui.Hex(tkSurface)).
+	ui.Column(c).FillHeight().Background(ui.Hex(pal.Surface)).
 		BorderWidth(0, 0, 0, 1).BorderColor(t.Border).Children(func() {
 		// 抽屉头（与左侧栏及顶部终端标签栏 38px 齐平）
 		ui.Row(c).FillWidth().Height(titleBarHeight).Padding(0, 10, 0, 12).Gap(6).AlignItems(ui.Center).
@@ -353,7 +356,7 @@ func (a *app) diffDrawer(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 			st.Wrap = a.diffWrap
 			st.Font = a.diffFont()
 			st.LineHeight = 1.5
-			st.Theme = diffTheme(t)
+			st.Theme = diffTheme(t, pal)
 			a.wireDiffAnnotations(s.ID, curFile.Path, pd)
 		}
 
@@ -365,8 +368,8 @@ func (a *app) diffDrawer(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 			treeBg := ui.Transparent
 			treeFg := t.TextMuted
 			if a.diffTreeView {
-				treeBg = ui.Hex(tkAccent).Alpha(0.16)
-				treeFg = ui.Hex(tkAccent)
+				treeBg = ui.Hex(pal.Accent).Alpha(0.16)
+				treeFg = ui.Hex(pal.Accent)
 			}
 			iconButton(c, "diff-tree-toggle", iconTree, 13, 22, 22, "切换树形目录", "切换文件树 / 平铺列表",
 				treeFg, treeBg, false, func() {
@@ -451,6 +454,11 @@ func (a *app) diffDrawer(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 			a.sendBackBar(c, t, s, saved)
 		}
 
+		// Git 快捷提交 & PR 操作条（当前目录处于 git 仓库且有改动或非默认分支时展示）
+		if s.RepoRoot != "" || (d != nil && len(d.Files) > 0) || s.Kind == "worktree" {
+			a.diffGitActionBar(c, t, s, d != nil && len(d.Files) > 0)
+		}
+
 		// Worktree 裁决条（仅 worktree 工作区显示）
 		if s.Kind == "worktree" {
 			a.reviewFooter(c, t, s)
@@ -458,15 +466,56 @@ func (a *app) diffDrawer(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 	})
 }
 
+func (a *app) diffGitActionBar(c *ui.Context, t *ui.Theme, s *client.Workspace, hasDiff bool) {
+	pal := a.palette()
+	pr := a.prMap[s.ID]
+	ui.Row(c).FillWidth().Padding(6, 10, 6, 10).Gap(6).AlignItems(ui.Center).
+		Background(ui.Hex(pal.SidebarBg)).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
+		if hasDiff {
+			in := ui.TextInput(c.Key("diff-commit-msg"), &a.diffCommitMsg).
+				Placeholder("提交说明 (Commit)…").Grow(1)
+			if in.Submitted() && strings.TrimSpace(a.diffCommitMsg) != "" {
+				a.commitWorkspaceAction(s)
+			}
+			ui.Button(c.Key("diff-commit-btn"), "提交").Height(26).Radius(radiusSm).FontSize(11).
+				Disabled(strings.TrimSpace(a.diffCommitMsg) == "").
+				Tooltip("git add -A && git commit").
+				OnClick(func() { a.commitWorkspaceAction(s) })
+		} else {
+			ui.Text(c, "工作区干净 · "+s.Branch).FontSize(11).Font(uiMonoFontFamily).TextColor(t.TextMuted).SingleLine().Grow(1)
+		}
+
+		if pr != nil && pr.URL != "" {
+			prLbl := fmt.Sprintf("PR #%d", pr.Number)
+			if pr.State != "" && pr.State != "OPEN" {
+				prLbl += " · " + pr.State
+			}
+			ui.Button(c.Key("diff-open-pr"), prLbl).Height(26).Radius(radiusSm).FontSize(11).
+				Background(ui.Hex(pal.Accent).Alpha(0.14)).TextColor(ui.Hex(pal.Accent)).
+				Tooltip(pr.Title + " — 在浏览器打开 PR").
+				OnClick(func() {
+					if !a.skipDial {
+						_ = mygo.Shell.OpenExternal(pr.URL)
+					}
+				})
+		} else if s.Branch != "" && s.Branch != "main" && s.Branch != "master" && s.Branch != "HEAD" {
+			ui.Button(c.Key("diff-create-pr"), "提 PR…").Height(26).Radius(radiusSm).FontSize(11).
+				Tooltip("推送分支并调用 gh pr create 创建 Pull Request").
+				OnClick(func() { a.openPRModal(s) })
+		}
+	})
+}
+
 func (a *app) wireDiffAnnotations(sid, file string, pd *parsedFileDiff) {
+	pal := a.palette()
 	st := pd.state
 	st.HunkActions = true
 	st.RenderHunkActions = func(hc *ui.Context, bar ui.Element, act *editor.DiffHunkActions) {
 		th := hc.Theme()
 		bar.Gap(4).Padding(2, 4, 2, 4).Radius(radiusSm).
-			Background(ui.Hex(tkSurface)).Border(1, th.Border).Children(func() {
+			Background(ui.Hex(pal.Surface)).Border(1, th.Border).Children(func() {
 			commentBtn := ui.ButtonBase(hc.Key("hunk-comment")).Height(20).Padding(0, 6, 0, 6).Radius(radiusXs).
-				Background(ui.Hex(tkSurfaceHov)).TextColor(ui.Hex(tkText)).
+				Background(ui.Hex(pal.SurfaceHov)).TextColor(ui.Hex(pal.Text)).
 				Label("批注此块").Tooltip("在此改动块添加行内评审意见")
 			commentBtn.Children(func() { ui.Text(hc, "批注").FontSize(10).FontWeight(uiWeightMedium) })
 			if commentBtn.Clicked() {
@@ -479,8 +528,16 @@ func (a *app) wireDiffAnnotations(sid, file string, pd *parsedFileDiff) {
 				a.addCommentAt(sid, file, pd, editor.DiffLineRange{Side: side, Start: line, End: line})
 			}
 
+			revertBtn := ui.ButtonBase(hc.Key("hunk-revert")).Height(20).Padding(0, 6, 0, 6).Radius(radiusXs).
+				Background(ui.Hex(pal.Danger).Alpha(0.14)).TextColor(ui.Hex(pal.Danger)).
+				Label("还原此块").Tooltip("执行 git apply -R 将此改动块真实还原到工作区")
+			revertBtn.Children(func() { ui.Text(hc, "↩ 还原").FontSize(10).FontWeight(uiWeightMedium) })
+			if revertBtn.Clicked() {
+				a.revertDiffHunkAction(sid, file, pd, act.Index)
+			}
+
 			keepBtn := ui.ButtonBase(hc.Key("hunk-keep")).Height(20).Padding(0, 6, 0, 6).Radius(radiusXs).
-				Background(ui.Hex(tkAccent).Alpha(0.18)).TextColor(ui.Hex(tkAccent)).
+				Background(ui.Hex(pal.Accent).Alpha(0.18)).TextColor(ui.Hex(pal.Accent)).
 				Label("标记已审").Tooltip("将此改动块标记为已审（保留新代码并折叠）")
 			keepBtn.Children(func() { ui.Text(hc, "✓ 已审").FontSize(10).FontWeight(uiWeightMedium) })
 			if keepBtn.Clicked() {
@@ -515,7 +572,7 @@ func (a *app) wireDiffAnnotations(sid, file string, pd *parsedFileDiff) {
 		}
 		t := ac.Theme()
 		ui.Column(ac.Key("ann-"+cm.ID)).Fill().Padding(6, 10, 6, 10).Gap(4).
-			Background(ui.Hex(tkSurfaceHov)).Border(1, ui.Hex(tkAccent).Alpha(0.5)).Radius(radiusSm).
+			Background(ui.Hex(pal.SurfaceHov)).Border(1, ui.Hex(pal.Accent).Alpha(0.5)).Radius(radiusSm).
 			Children(func() {
 				if cm.Editing {
 					in := ui.TextInput(ac.Key("ann-in-"+cm.ID), &cm.Draft).
@@ -554,8 +611,8 @@ func (a *app) wireDiffAnnotations(sid, file string, pd *parsedFileDiff) {
 				ui.Row(ac).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 					ui.Textf(ac, "L%d", cm.FileLine).FontSize(10).FontWeight(uiWeightMedium).
 						Font(uiMonoFontFamily).FontFeatures("tnum").
-						TextColor(ui.Hex(tkAccent)).Padding(1, 5, 1, 5).Radius(radiusXs).
-						Background(ui.Hex(tkAccent).Alpha(0.15))
+						TextColor(ui.Hex(pal.Accent)).Padding(1, 5, 1, 5).Radius(radiusXs).
+						Background(ui.Hex(pal.Accent).Alpha(0.15))
 					ui.Spacer(ac)
 					ui.Button(ac.Key("ann-edit-"+cm.ID), "编辑").Height(20).Radius(radiusXs).FontSize(10).
 						OnClick(func() {
@@ -563,7 +620,7 @@ func (a *app) wireDiffAnnotations(sid, file string, pd *parsedFileDiff) {
 							cm.Editing = true
 						})
 					ui.Button(ac.Key("ann-del-"+cm.ID), "删除").Height(20).Radius(radiusXs).FontSize(10).
-						TextColor(ui.Hex(tkDanger)).
+						TextColor(ui.Hex(pal.Danger)).
 						OnClick(func() {
 							a.deleteComment(sid, cm.ID)
 						})
@@ -588,9 +645,10 @@ func filterDiffFiles(files []client.DiffFile, query string) []client.DiffFile {
 }
 
 func (a *app) diffMinimap(c *ui.Context, t *ui.Theme, key string, pd *parsedFileDiff) {
+	pal := a.palette()
 	st := pd.state
 	mini := ui.Box(c.Key("diff-minimap-"+key)).Width(18).FillHeight().Shrink(0).
-		Background(ui.Hex(tkSidebarBg)).BorderWidth(0, 0, 0, 1).BorderColor(t.Border)
+		Background(ui.Hex(pal.SidebarBg)).BorderWidth(0, 0, 0, 1).BorderColor(t.Border)
 	mini.Draw(func(p *ui.Painter, r ui.Rect) {
 		var total float64 = 1
 		if st.New != nil {
@@ -603,14 +661,14 @@ func (a *app) diffMinimap(c *ui.Context, t *ui.Theme, key string, pd *parsedFile
 		pd.minimapScale = scale
 		at := func(y float64) float32 { return r.Y + float32(y*scale) }
 		for _, h := range st.Hunks() {
-			col := ui.Hex(tkAccent).Alpha(0.85)
+			col := ui.Hex(pal.Accent).Alpha(0.85)
 			var topY, botY float64
 			if h.OldEnd == h.OldStart {
-				col = ui.Hex(tkSuccess).Alpha(0.85)
+				col = ui.Hex(pal.Success).Alpha(0.85)
 				topY = st.LineTop(editor.DiffNew, h.NewStart)
 				botY = st.LineTop(editor.DiffNew, max(h.NewEnd, h.NewStart+1))
 			} else if h.NewEnd == h.NewStart {
-				col = ui.Hex(tkDanger).Alpha(0.85)
+				col = ui.Hex(pal.Danger).Alpha(0.85)
 				topY = st.LineTop(editor.DiffOld, h.OldStart)
 				botY = st.LineTop(editor.DiffOld, h.OldEnd)
 			} else {
@@ -629,8 +687,8 @@ func (a *app) diffMinimap(c *ui.Context, t *ui.Theme, key string, pd *parsedFile
 				W: r.W,
 				H: max(float32(vh*scale), 8),
 			}
-			p.Fill(viewRect, ui.Hex(tkText).Alpha(0.08), 0)
-			p.Stroke(viewRect, ui.Hex(tkMuted).Alpha(0.55), 0, 1)
+			p.Fill(viewRect, ui.Hex(pal.Text).Alpha(0.08), 0)
+			p.Stroke(viewRect, ui.Hex(pal.Muted).Alpha(0.55), 0, 1)
 		}
 	})
 	mini.HandleInput(func(ev ui.InputEvent) bool {
@@ -798,25 +856,26 @@ func (a *app) diffFileStrip(c *ui.Context, t *ui.Theme, sid string, files []clie
 		FillWidth().Height(maxH).Gap(2).Padding(4, 8, 4, 8).
 		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).
 		Rows(func(row ui.ListRow) {
+			pal := a.palette()
 			f := files[row.Index]
 			sel := row.Selected()
-			bg := ui.Hex(tkBg)
-			fg := ui.Hex(tkText)
+			bg := ui.Hex(pal.Bg)
+			fg := ui.Hex(pal.Text)
 			if sel {
-				bg = ui.Hex(tkSurfaceSel)
+				bg = ui.Hex(pal.SurfaceSel)
 			} else if row.Hovered() {
-				bg = ui.Hex(tkSurfaceHov)
+				bg = ui.Hex(pal.SurfaceHov)
 			}
 			item := ui.Row(row.Context).FillWidth().Radius(t.Radius).Padding(4, 8, 4, 8).Gap(6).
 				AlignItems(ui.Center).Background(bg).Tooltip(f.Path)
 			if sel {
-				item = item.Border(1, ui.Hex(tkAccent).Alpha(0.6))
+				item = item.Border(1, ui.Hex(pal.Accent).Alpha(0.6))
 			}
 			item.Children(func() {
 				ui.Textf(row.Context, "+%d", f.Add).FontSize(11).FontWeight(uiWeightMedium).
-					Font(uiMonoFontFamily).FontFeatures("tnum").TextColor(ui.Hex(tkSuccess))
+					Font(uiMonoFontFamily).FontFeatures("tnum").TextColor(ui.Hex(pal.Success))
 				ui.Textf(row.Context, "−%d", f.Del).FontSize(11).FontWeight(uiWeightMedium).
-					Font(uiMonoFontFamily).FontFeatures("tnum").TextColor(ui.Hex(tkDanger))
+					Font(uiMonoFontFamily).FontFeatures("tnum").TextColor(ui.Hex(pal.Danger))
 				ui.Text(row.Context, shortPath(f.Path)).FontSize(11).Font(a.codeFontFamily()).TextColor(fg).SingleLine().Grow(1)
 			})
 		})
@@ -878,9 +937,10 @@ func (a *app) diffFileOutline(c *ui.Context, t *ui.Theme, sid string, files []cl
 	}
 
 	treeTheme := *t
-	treeTheme.Accent = ui.Hex(tkSurfaceSel)
-	treeTheme.AccentText = ui.Hex(tkSelTitle)
-	treeTheme.InactiveAccent = ui.Hex(tkSurfaceHov)
+	pal := a.palette()
+	treeTheme.Accent = ui.Hex(pal.SurfaceSel)
+	treeTheme.AccentText = ui.Hex(pal.SelTitle)
+	treeTheme.InactiveAccent = ui.Hex(pal.SurfaceHov)
 
 	ui.Themed(c.Key("diff-tree-theme"), &treeTheme).FillWidth().Background(ui.Transparent).Children(func() {
 		out := ui.Outline(c.Key("diff-file-tree"), &a.diffOutline, tree.Roots,
@@ -888,12 +948,12 @@ func (a *app) diffFileOutline(c *ui.Context, t *ui.Theme, sid string, files []cl
 			func(k string) {
 				if f, ok := tree.Files[k]; ok {
 					sel := f.Path == a.diffFile[sid]
-					fg := ui.Hex(tkText)
+					fg := ui.Hex(pal.Text)
 					icCol := treeTheme.TextMuted
 					fw := uiWeightRegular
 					if sel {
-						fg = ui.Hex(tkSelTitle)
-						icCol = ui.Hex(tkAccent)
+						fg = ui.Hex(pal.SelTitle)
+						icCol = ui.Hex(pal.Accent)
 						fw = uiWeightSemibold
 					}
 					ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Tooltip(f.Path).Children(func() {
@@ -901,9 +961,9 @@ func (a *app) diffFileOutline(c *ui.Context, t *ui.Theme, sid string, files []cl
 						ui.Text(c, tree.Labels[k]).FontSize(11).Font(a.codeFontFamily()).FontWeight(fw).
 							TextColor(fg).SingleLine().Grow(1)
 						ui.Textf(c, "+%d", f.Add).FontSize(10).FontWeight(uiWeightMedium).
-							Font(uiMonoFontFamily).FontFeatures("tnum").TextColor(ui.Hex(tkSuccess))
+							Font(uiMonoFontFamily).FontFeatures("tnum").TextColor(ui.Hex(pal.Success))
 						ui.Textf(c, "−%d", f.Del).FontSize(10).FontWeight(uiWeightMedium).
-							Font(uiMonoFontFamily).FontFeatures("tnum").TextColor(ui.Hex(tkDanger))
+							Font(uiMonoFontFamily).FontFeatures("tnum").TextColor(ui.Hex(pal.Danger))
 					})
 					return
 				}
@@ -912,9 +972,9 @@ func (a *app) diffFileOutline(c *ui.Context, t *ui.Theme, sid string, files []cl
 				dirIc := treeTheme.TextMuted
 				dirCount := treeTheme.TextMuted
 				if dirSel {
-					dirFg = ui.Hex(tkSelTitle)
-					dirIc = ui.Hex(tkSelSub)
-					dirCount = ui.Hex(tkSelSub)
+					dirFg = ui.Hex(pal.SelTitle)
+					dirIc = ui.Hex(pal.SelSub)
+					dirCount = ui.Hex(pal.SelSub)
 				}
 				ds := tree.DirStats[k]
 				ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
@@ -937,26 +997,28 @@ func (a *app) diffFileOutline(c *ui.Context, t *ui.Theme, sid string, files []cl
 }
 
 func (a *app) diffFallbackView(c *ui.Context, t *ui.Theme, f client.DiffFile) {
+	pal := a.palette()
 	ui.Scroll(c.Key("diff-fallback-"+f.Path)).Grow(1).FillWidth().
-		Background(ui.Hex(tkTerminalBg)).Padding(10, 8, 10, 8).Children(func() {
+		Background(ui.Hex(pal.TerminalBg)).Padding(10, 8, 10, 8).Children(func() {
 		if strings.TrimSpace(f.Content) == "" {
 			ui.Text(c, "该文件无文本 diff（可能是空文件或二进制文件）").FontSize(12).TextColor(t.TextMuted)
 			return
 		}
 		for _, ln := range strings.Split(f.Content, "\n") {
 			ui.Row(c).Gap(6).Children(func() {
-				ui.Text(c, diffSign(ln)).FontSize(12).LineHeight(1.45).Font(a.codeFontFamily()).TextColor(diffLineColor(t, ln))
-				ui.Text(c, ln).FontSize(12).LineHeight(1.45).Font(a.codeFontFamily()).TextColor(diffLineColor(t, ln))
+				ui.Text(c, diffSign(ln)).FontSize(12).LineHeight(1.45).Font(a.codeFontFamily()).TextColor(diffLineColor(t, pal, ln))
+				ui.Text(c, ln).FontSize(12).LineHeight(1.45).Font(a.codeFontFamily()).TextColor(diffLineColor(t, pal, ln))
 			})
 		}
 	})
 }
 
 func (a *app) sendBackBar(c *ui.Context, t *ui.Theme, s *client.Workspace, saved []*diffComment) {
+	pal := a.palette()
 	ui.Column(c).FillWidth().Padding(8, 10, 8, 10).Gap(6).
-		Background(ui.Hex(tkSurfaceHov)).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
+		Background(ui.Hex(pal.SurfaceHov)).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
 		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Textf(c, "%d 条批注待回传", len(saved)).FontSize(12).FontWeight(uiWeightSemibold).TextColor(ui.Hex(tkAccent))
+			ui.Textf(c, "%d 条批注待回传", len(saved)).FontSize(12).FontWeight(uiWeightSemibold).TextColor(ui.Hex(pal.Accent))
 			ui.Spacer(c)
 			ui.Button(c.Key("sb-clear"), "清空").Height(24).Radius(radiusSm).FontSize(11).
 				OnClick(func() {
@@ -1011,14 +1073,15 @@ func workspaceBaseBranch(s *client.Workspace) string {
 }
 
 func (a *app) reviewFooter(c *ui.Context, t *ui.Theme, s *client.Workspace) {
+	pal := a.palette()
 	base := workspaceBaseBranch(s)
 	ui.Row(c).FillWidth().Height(44).Padding(0, 10, 0, 10).Gap(6).AlignItems(ui.Center).
 		BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
 		if s.ReviewState == "merged" {
-			ui.Textf(c, "✔ 已合并回 %s", base).FontSize(12).FontWeight(uiWeightSemibold).TextColor(ui.Hex(tkSuccess))
+			ui.Textf(c, "✔ 已合并回 %s", base).FontSize(12).FontWeight(uiWeightSemibold).TextColor(ui.Hex(pal.Success))
 			ui.Spacer(c)
 			ui.Button(c.Key("rv-archive"), "归档并清理 Worktree").Height(28).Radius(radiusSm).FontSize(12).
-				TextColor(ui.Hex(tkDanger)).
+				TextColor(ui.Hex(pal.Danger)).
 				Tooltip("关闭工作区终端并删除此 Worktree").
 				OnClick(func() { a.archiveWorkspace(s.ID) })
 			return
@@ -1103,19 +1166,19 @@ func diffSign(ln string) string {
 	}
 }
 
-func diffLineColor(t *ui.Theme, ln string) ui.Color {
+func diffLineColor(t *ui.Theme, pal themePalette, ln string) ui.Color {
 	switch {
 	case strings.HasPrefix(ln, "@@"):
-		return ui.Hex(tkAccent)
+		return ui.Hex(pal.Accent)
 	case strings.HasPrefix(ln, "diff --git "),
 		strings.HasPrefix(ln, "index "),
 		strings.HasPrefix(ln, "+++ "),
 		strings.HasPrefix(ln, "--- "):
 		return t.TextMuted
 	case strings.HasPrefix(ln, "+"):
-		return ui.Hex(tkSuccess)
+		return ui.Hex(pal.Success)
 	case strings.HasPrefix(ln, "-"):
-		return ui.Hex(tkDanger)
+		return ui.Hex(pal.Danger)
 	default:
 		return t.Text
 	}

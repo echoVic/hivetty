@@ -241,22 +241,22 @@ func agentMonogram(name, display string) string {
 	return string(rs)
 }
 
-func agentSettingsAccent(name string) ui.Color {
+func agentSettingsAccentFor(pal themePalette, name string) ui.Color {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "claude":
-		return ui.Hex(tkAgentClaude)
+		return ui.Hex(pal.AgentClaude)
 	case "codex":
-		return ui.Hex(tkAgentCodex)
+		return ui.Hex(pal.AgentCodex)
 	case "opencode", "kimi", "qwen":
-		return ui.Hex(tkAgentOpenCode)
+		return ui.Hex(pal.AgentOpenCode)
 	case "gemini", "copilot", "agy":
-		return ui.Hex(tkPort)
+		return ui.Hex(pal.Port)
 	case "grok", "amp", "hermes":
-		return ui.Hex(tkWarn)
+		return ui.Hex(pal.Warn)
 	case "aider", "goose", "cline":
-		return ui.Hex(tkSuccess)
+		return ui.Hex(pal.Success)
 	default:
-		return ui.Hex(tkAgentDefault)
+		return ui.Hex(pal.AgentDefault)
 	}
 }
 
@@ -348,6 +348,7 @@ func slicesContains(list []string, target string) bool {
 }
 
 func (a *app) agentSettingsTab(c *ui.Context, t *ui.Theme) {
+	pal := a.palette()
 	if !a.agentScanned && !a.agentScanning {
 		a.scanAgentsAsync()
 	}
@@ -389,7 +390,7 @@ func (a *app) agentSettingsTab(c *ui.Context, t *ui.Theme) {
 
 			if len(installed) == 0 {
 				ui.Row(c).FillWidth().Padding(12).Radius(radiusMd).
-					Background(ui.Hex(tkTerminalBg)).Border(1, t.Border).Children(func() {
+					Background(ui.Hex(pal.TerminalBg)).Border(1, t.Border).Children(func() {
 					ui.Text(c, "暂未检测到主流 CLI Agent，可从下方列表一键安装 Claude Code / Codex / Gemini CLI 等工具").
 						FontSize(12).TextColor(t.TextMuted)
 				})
@@ -421,11 +422,12 @@ func (a *app) agentSettingsTab(c *ui.Context, t *ui.Theme) {
 }
 
 func (a *app) renderInstalledAgentRow(c *ui.Context, t *ui.Theme, item engine.AgentScanResult) {
+	pal := a.palette()
 	enabled := a.isAgentEnabled(item.Name)
-	accent := agentSettingsAccent(item.Name)
-	rowBg := ui.Hex(tkTerminalBg)
+	accent := agentSettingsAccentFor(pal, item.Name)
+	rowBg := ui.Hex(pal.TerminalBg)
 	if !enabled {
-		rowBg = ui.Hex(tkBg)
+		rowBg = ui.Hex(pal.Bg)
 	}
 
 	ui.Row(c.Key("as-inst-"+item.Name)).FillWidth().Padding(10, 12, 10, 12).Gap(10).AlignItems(ui.Center).
@@ -445,11 +447,11 @@ func (a *app) renderInstalledAgentRow(c *ui.Context, t *ui.Theme, item engine.Ag
 				}
 				ui.Text(c, ver).FontSize(11).Font(uiMonoFontFamily).TextColor(t.TextMuted).SingleLine()
 				if item.SupportsHooks {
-					ui.Text(c, "Hooks").FontSize(10).FontWeight(uiWeightMedium).TextColor(ui.Hex(tkAccent)).
-						Padding(1, 5, 1, 5).Radius(radiusXs).Background(ui.Hex(tkAccent).Alpha(0.12))
+					ui.Text(c, "Hooks").FontSize(10).FontWeight(uiWeightMedium).TextColor(ui.Hex(pal.Accent)).
+						Padding(1, 5, 1, 5).Radius(radiusXs).Background(ui.Hex(pal.Accent).Alpha(0.12))
 				}
 			})
-			statusCol := ui.Hex(tkSuccess)
+			statusCol := ui.Hex(pal.Success)
 			statusTxt := "● 已接入 · 新开工作区可用"
 			if !enabled {
 				statusCol = t.TextMuted
@@ -482,10 +484,11 @@ func (a *app) renderInstalledAgentRow(c *ui.Context, t *ui.Theme, item engine.Ag
 }
 
 func (a *app) renderUninstalledAgentRow(c *ui.Context, t *ui.Theme, item engine.AgentScanResult) {
+	pal := a.palette()
 	ui.Row(c.Key("as-miss-"+item.Name)).FillWidth().Padding(9, 12, 9, 12).Gap(10).AlignItems(ui.Center).
-		Background(ui.Hex(tkBg).Alpha(0.7)).Border(1, t.Border).Radius(radiusMd).Children(func() {
+		Background(ui.Hex(pal.Bg).Alpha(0.7)).Border(1, t.Border).Radius(radiusMd).Children(func() {
 		ui.Box(c).Size(28, 28).Radius(radiusSm).Center().
-			Background(ui.Hex(tkSurfaceHov)).Border(1, t.Border).Children(func() {
+			Background(ui.Hex(pal.SurfaceHov)).Border(1, t.Border).Children(func() {
 			ui.Text(c, agentMonogram(item.Name, item.DisplayName)).FontSize(11).
 				FontWeight(uiWeightMedium).Font(uiMonoFontFamily).TextColor(t.TextMuted)
 		})

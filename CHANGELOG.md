@@ -2,6 +2,19 @@
 
 All notable changes to Hivetty will be documented in this file.
 
+## [0.2.0] - 2026-11-27
+
+### Added
+
+- **工作区会话快照与 `--resume` 一键恢复（Session Restore）**：持久化每个工作区的目录、仓库根、分支、分屏拓扑（含标签顺序与聚焦窗格）以及捕获到的 Agent SessionID；即使整机或 daemon 重启，也可通过空态主按钮、命令面板或菜单一键重建工作区及分屏，并对 Claude Code / Codex / Gemini CLI 等工作区自动以 `--resume` 续接对话。
+- **Diff 抽屉真·块级还原与 Git / PR 集成**：每个改动块新增「`↩ 还原`」按钮（经由 daemon 调用 `git apply -R` 将单 Hunk 真实还原回工作区，兼容老版本 daemon 时本地安全回退）；抽屉底栏支持直接填写 Commit Message 一键提交，或弹出单层 Sheet 表单调用本机 `gh pr create` 自动推送分支并创建 Pull Request；侧栏卡片实时异步显示可点击的 `PR #N` 状态徽标。
+- **多仓库侧栏折叠分组**：工作区栏顶部新增按仓库分组切换按钮与菜单/命令面板入口，在同时开启多个仓库（如 `flux-gui` + `hivetty`）时支持按仓库聚合并记住折叠状态，也可随时切回平铺拖拽排序视图。
+- **浅色主题 / 跟随系统外观**：基于 `design_tokens.go` 新增完整语义化亮色 Token 与双主题调色板（`darkPalette` / `lightPalette`），支持设置弹窗、菜单、命令面板实时切换「深色 / 浅色 / 跟随系统」，同步刷新窗口、`ui.Theme`、`editor.DiffView`、Markdown 快览、品牌图标及所有终端 PTY 配色。
+
+### Changed
+
+- **无双层套壳弹窗（macOS Sheet 风格）与新建工作区弹窗重构**：将所有弹窗统一迁移至基于 `ui.DialogBase` 的轻量单层 `sheetModal`，彻底移除 `ui.Modal` 导致的双层边框重叠；重设计新建 Worktree / Agent 弹窗，采用顶栏模式切换、内联 Git 状态徽章、可点击 Agent Pill 芯片与三列分支命名行，信息密度与视觉层次显著提升。
+
 ## [0.1.0] - 2026-11-27
 
 ### Added

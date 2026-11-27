@@ -367,13 +367,15 @@ func (m *WorkspaceManager) RescanAgents() []AgentInfo {
 
 // CreateWorkspaceRequest 是创建工作区的入参。
 type CreateWorkspaceRequest struct {
-	Name       string
-	Agent      string
-	Branch     string
-	BaseBranch string // worktree 基础分支（空则自动探测仓库默认主分支）
-	Prompt     string
-	Kind       string // "local" | "worktree"；空则 shell 为 local，其余为 worktree
-	Dir        string // 可选工作目录（local 与 worktree 均支持直接指定任意项目路径，空则回退 repoDir）
+	Name            string
+	Agent           string
+	Branch          string
+	BaseBranch      string // worktree 基础分支（空则自动探测仓库默认主分支）
+	Prompt          string
+	Kind            string // "local" | "worktree"；空则 shell 为 local，其余为 worktree
+	Dir             string // 可选工作目录（local 与 worktree 均支持直接指定任意项目路径，空则回退 repoDir）
+	ResumeSessionID string // 可选：恢复已有会话时原生 --resume 注入
+	ResumeAgent     string // 可选：指定 resume 使用的 agent
 }
 
 const (
@@ -537,26 +539,40 @@ func (m *WorkspaceManager) Create(req CreateWorkspaceRequest) (*Workspace, error
 				baseBranch = "main"
 			}
 		}
-		branch = req.Branch
-		if branch == "" {
-			branch = "feat/" + id
+		// 若 reqDir 本身已经是一个独立 git worktree 目录（含 .git 文件且目录不同于主仓库），直接复用而非重新 worktree add（供会话恢复使用）。
+		reusedWorktree := false
+		if reqDir != "" && repoRoot != "" && filepath.Clean(reqDir) != filepath.Clean(repoRoot) {
+			if st, gErr := os.Stat(filepath.Join(reqDir, ".git")); gErr == nil && !st.IsDir() {
+				reusedWorktree = true
+				dir = reqDir
+				branch = strings.TrimSpace(wsOrch.CurrentBranch(dir))
+				if branch == "" {
+					branch = strings.TrimSpace(req.Branch)
+				}
+			}
 		}
-		taskName := strings.TrimSpace(req.Name)
-		if taskName == "" {
-			taskName = req.Agent + " workspace"
-		}
-		tasks, err := wsOrch.CreateWorktrees([]TaskSpec{{ID: id, Name: taskName, Branch: branch, BaseBranch: baseBranch}})
-		if err != nil {
-			return nil, err
-		}
-		dir = tasks[0].Dir
-		branch = tasks[0].Branch
+		if !reusedWorktree {
+			branch = req.Branch
+			if branch == "" {
+				branch = "feat/" + id
+			}
+			taskName := strings.TrimSpace(req.Name)
+			if taskName == "" {
+				taskName = req.Agent + " workspace"
+			}
+			tasks, err := wsOrch.CreateWorktrees([]TaskSpec{{ID: id, Name: taskName, Branch: branch, BaseBranch: baseBranch}})
+			if err != nil {
+				return nil, err
+			}
+			dir = tasks[0].Dir
+			branch = tasks[0].Branch
 
-		wtHookCfg, wtHookErr = LoadWorktreeHookConfig(repoRoot)
-		if wtHookCfg != nil {
-			if _, warnings := ApplyWorktreeFiles(repoRoot, dir, wtHookCfg); len(warnings) > 0 {
-				for _, warn := range warnings {
-					log.Printf("workspace %s worktree hook 警告: %s", id, warn)
+			wtHookCfg, wtHookErr = LoadWorktreeHookConfig(repoRoot)
+			if wtHookCfg != nil {
+				if _, warnings := ApplyWorktreeFiles(repoRoot, dir, wtHookCfg); len(warnings) > 0 {
+					for _, warn := range warnings {
+						log.Printf("workspace %s worktree hook 警告: %s", id, warn)
+					}
 				}
 			}
 		}
@@ -573,12 +589,29 @@ func (m *WorkspaceManager) Create(req CreateWorkspaceRequest) (*Workspace, error
 		}
 	}
 
-	// 交互模式：用 Agent.Interactive（claude/codex/opencode 默认空，直接跑 bin；KeepShell 时退出后回落交互式 Shell）。
+	// 交互模式：用 Agent.Interactive（claude/codex/opencode 默认空，直接跑 bin；KeepShell 时退出后回落交互式 Shell）；
+	// 若指定了 ResumeSessionID 且支持原生 --resume，则直接以续接命令启动。
 	argv, env := buildInteractiveCommand(ag, name, DefaultShell())
+	var initSessionID, initResumeAgent string
+	var initResumed bool
+	if sid := strings.TrimSpace(req.ResumeSessionID); sid != "" {
+		rAgName := strings.TrimSpace(req.ResumeAgent)
+		if rAgName == "" {
+			rAgName = ag.Name
+		}
+		if SupportsNativeResume(rAgName) {
+			if rAg, ok := m.lookupAgent(rAgName); ok && rAg.Available() {
+				argv, env = buildResumeInteractiveCommand(rAg, name, sid, DefaultShell())
+				initSessionID = sid
+				initResumeAgent = rAgName
+				initResumed = true
+			}
+		}
+	}
 	spawnEnv := m.workspaceEnv(env, id, MainTerminalID, 1)
 	ps, err := pty.Spawn(dir, spawnEnv, defaultCols, defaultRows, argv)
 	if err != nil {
-		if kind == WorkspaceKindWorktree {
+		if kind == WorkspaceKindWorktree && reqDir == "" {
 			_ = wsOrch.RemoveWorktree(dir)
 		}
 		return nil, fmt.Errorf("启动 agent PTY: %w", err)
@@ -596,7 +629,9 @@ func (m *WorkspaceManager) Create(req CreateWorkspaceRequest) (*Workspace, error
 			dir: {branch: branch, dirty: initDirty, at: now},
 		},
 		terminals: []*WorkspaceTerminal{{
-			ID: MainTerminalID, Role: "agent", Title: req.Agent, InitialDir: dir, PTY: ps, lastState: AgentStateIdle, CreatedAt: now,
+			ID: MainTerminalID, Role: "agent", Title: req.Agent, InitialDir: dir, PTY: ps,
+			AgentSessionID: initSessionID, ResumeAgent: initResumeAgent, Resumed: initResumed,
+			lastState: AgentStateIdle, CreatedAt: now,
 		}},
 	}
 	m.mu.Lock()
@@ -1927,6 +1962,18 @@ func (m *WorkspaceManager) Merge(wid string) (string, error) {
 		At:          time.Now(),
 	})
 	return out, nil
+}
+
+// InvalidateDiffStat 清除工作区的 diff 统计缓存（供还原 hunk 或 git commit 后立即刷新侧栏徽章）。
+func (w *Workspace) InvalidateDiffStat() {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	w.cachedDiffStat = DiffStat{}
+	w.cachedDiffAt = time.Time{}
+	w.dirBranchCache = nil
+	w.mu.Unlock()
 }
 
 // Hook 处理 agent 上报的状态；返回 false 表示 epoch 过期被丢弃。

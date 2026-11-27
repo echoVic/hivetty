@@ -90,59 +90,15 @@ func clampPanePct(v float32) float32 {
 }
 
 func parallelTheme() *ui.Theme {
-	t := ui.DarkTheme()
-	t.Background = ui.Hex(tkBg)
-	t.Surface = ui.Hex(tkSurface)
-	t.SurfaceHover = ui.Hex(tkSurfaceHov)
-	t.SurfacePressed = ui.Hex(tkBorder)
-	t.Border = ui.Hex(tkBorder)
-	t.Text = ui.Hex(tkText)
-	t.TextMuted = ui.Hex(tkMuted)
-	t.Accent = ui.Hex(tkAccent)
-	t.AccentHover = ui.Hex(tkAccentHover)
-	t.AccentPressed = ui.Hex(tkAccentPress)
-	t.AccentText = ui.Hex(tkAccentText)
-	t.Danger = ui.Hex(tkDanger)
-	t.Warning = ui.Hex(tkWarn)
-	t.Success = ui.Hex(tkSuccess)
-	t.Selection = ui.Hex(tkAccent).Alpha(0.15)
-	t.Focus = ui.Hex(tkAccent)
-	t.Radius = radiusMd
-	t.FontSize = fontSizeEmphasis
-	return t
+	return parallelThemeFor(true)
 }
 
 func parallelTerminalTheme() *terminal.Theme {
-	tt := terminal.DarkTheme()
-	tt.Background = ui.Hex(tkTerminalBg)
-	tt.Foreground = ui.Hex(tkText)
-	tt.Cursor = ui.Hex(tkAccent)
-	tt.CursorText = ui.Hex(tkAccentText)
-	tt.Selection = ui.Hex(tkAccent).Alpha(0.28)
-	tt.Palette = [16]ui.Color{
-		ui.Hex(tkAnsi0), ui.Hex(tkAnsi1), ui.Hex(tkAnsi2), ui.Hex(tkAnsi3),
-		ui.Hex(tkAnsi4), ui.Hex(tkAnsi5), ui.Hex(tkAnsi6), ui.Hex(tkAnsi7),
-		ui.Hex(tkAnsi8), ui.Hex(tkAnsi9), ui.Hex(tkAnsi10), ui.Hex(tkAnsi11),
-		ui.Hex(tkAnsi12), ui.Hex(tkAnsi13), ui.Hex(tkAnsi14), ui.Hex(tkAnsi15),
-	}
-	return tt
+	return parallelTerminalThemeFor(true)
 }
 
 func agentBadgeColor(name string) ui.Color {
-	switch name {
-	case "claude":
-		return ui.Hex(tkAgentClaude)
-	case "codex":
-		return ui.Hex(tkAgentCodex)
-	case "opencode":
-		return ui.Hex(tkAgentOpenCode)
-	case "shell":
-		return ui.Hex(tkAgentShell)
-	case "demo":
-		return ui.Hex(tkAgentDemo)
-	default:
-		return ui.Hex(tkAgentDefault)
-	}
+	return agentBadgeColorFor(darkPalette, name)
 }
 
 func filterVisibleAgents(ags []client.Agent) []client.Agent {
@@ -308,6 +264,25 @@ type app struct {
 	agentsShowUninstalled bool
 	disabledAgents        map[string]bool
 
+	// 会话恢复、多仓库分组、外观主题与快捷提交/PR
+	restoringSession bool
+	savedSessions    []persistedSessionWorkspace
+	sidebarGrouped   bool
+	collapsedRepos   map[string]bool
+	themeMode        string
+	activeDark       bool
+	diffCommitMsg    string
+	prModalOpen      bool
+	prModalWID       string
+	prTitle          string
+	prBase           string
+	prBody           string
+	prErr            string
+	prSubmitting     bool
+	prMap            map[string]*client.PRStatus
+	prCheckedAt      map[string]time.Time
+	prChecking       map[string]bool
+
 	win    *mygo.Window
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -341,20 +316,7 @@ func (a *app) clearConfirm() {
 // ── 状态表达 ──
 
 func stateColor(st string) ui.Color {
-	switch st {
-	case "working":
-		return ui.Hex(tkAccent) // 进行中 = 品牌薄荷
-	case "blocked":
-		return ui.Hex(tkWarn) // 等待你处理 = 品牌蜂蜜
-	case "done":
-		return ui.Hex(tkSuccess) // 完成 = 绿
-	case "error":
-		return ui.Hex(tkDanger)
-	case "exited":
-		return ui.Hex(tkMuted)
-	default:
-		return ui.Hex(tkMuted)
-	}
+	return stateColorFor(darkPalette, st)
 }
 
 func stateSymbol(st string) string {
@@ -396,16 +358,7 @@ func statusLabel(st string) string {
 }
 
 func reviewMini(v string) (string, ui.Color) {
-	switch v {
-	case "approved":
-		return "✔", ui.Hex(tkSuccess)
-	case "rejected":
-		return "✘", ui.Hex(tkDanger)
-	case "merged":
-		return "⇥", ui.Hex(tkText)
-	default:
-		return "", ui.Hex(tkMuted)
-	}
+	return reviewMiniFor(darkPalette, v)
 }
 
 func (a *app) findWorkspace(sid string) *client.Workspace {
@@ -991,17 +944,26 @@ func (a *app) openRenameCurrent() {
 }
 
 func (a *app) renameModal(c *ui.Context, t *ui.Theme) {
-	ui.Column(c).Width(420).Background(ui.Hex(tkSurface)).Radius(radiusLg).Padding(22).Gap(12).Children(func() {
-		ui.Text(c, "重命名工作区").FontSize(16).FontWeight(uiWeightSemibold)
-		in := ui.TextInput(c.Key("rn-name"), &a.renameName).
-			Placeholder("输入工作区名称…").AutoFocus().FillWidth()
-		if in.Submitted() {
-			a.submitRename()
-		}
-		if a.renameErr != "" {
-			ui.Text(c, a.renameErr).FontSize(12).TextColor(ui.Hex(tkDanger))
-		}
-		ui.Row(c).FillWidth().Gap(8).Justify(ui.End).Children(func() {
+	pal := a.palette()
+	a.sheetModal(c, &a.renameOpen, 420, func(_ ui.Element) {
+		ui.Row(c).FillWidth().Padding(14, 18, 12, 18).Gap(8).AlignItems(ui.Center).
+			BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
+			ui.Text(c, "重命名工作区").FontSize(15).FontWeight(uiWeightSemibold).Grow(1)
+			iconButton(c, "rn-close", iconClose, 12, 24, 24, "关闭", "关闭 (Esc)",
+				t.TextMuted, ui.Transparent, false, func() { a.renameOpen = false })
+		})
+		ui.Column(c).FillWidth().Padding(14, 18, 14, 18).Gap(10).Children(func() {
+			in := ui.TextInput(c.Key("rn-name"), &a.renameName).
+				Placeholder("输入工作区名称…").AutoFocus().FillWidth()
+			if in.Submitted() {
+				a.submitRename()
+			}
+			if a.renameErr != "" {
+				ui.Text(c, a.renameErr).FontSize(12).TextColor(ui.Hex(pal.Danger))
+			}
+		})
+		ui.Row(c).FillWidth().Padding(10, 18, 12, 18).Gap(8).Justify(ui.End).
+			Background(ui.Hex(pal.SidebarBg)).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
 			ui.Button(c.Key("rn-cancel"), "取消").OnClick(func() {
 				a.renameOpen = false
 			})
@@ -1265,10 +1227,20 @@ func (a *app) refreshAll() {
 //go:embed resources/logo-dark.svg
 var brandMarkSVG []byte
 
-var brandMark = ui.MustParseSVG(brandMarkSVG)
+//go:embed resources/logo.svg
+var brandMarkLightSVG []byte
+
+var (
+	brandMark      = ui.MustParseSVG(brandMarkSVG)
+	brandMarkLight = ui.MustParseSVG(brandMarkLightSVG)
+)
 
 func logoMark(c *ui.Context, size float32) {
-	ui.Image(c, brandMark).Size(size, size)
+	img := brandMark
+	if t := c.Theme(); t != nil && !t.Dark {
+		img = brandMarkLight
+	}
+	ui.Image(c, img).Size(size, size)
 }
 
 func svgIcon(shapes string) *ui.SVG {
@@ -1289,6 +1261,7 @@ var (
 	svgClose        = svgIcon(`<path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/>`)
 	svgRefresh      = svgIcon(`<path d="M13 8a5 5 0 1 1-1.46-3.54L13 6"/><path d="M13 2.5V6H9.5"/>`)
 	svgFolder       = svgIcon(`<path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.5 1.5h4.5A1.5 1.5 0 0 1 14 6v5.5A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5z"/>`)
+	svgGroup        = svgIcon(`<rect x="2" y="2.5" width="12" height="4" rx="1"/><rect x="2" y="9.5" width="12" height="4" rx="1"/>`)
 	svgDocText      = svgIcon(`<path d="M4 2.5h5.5L12.5 5.5v8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1z"/><path d="M9.5 2.5v3h3"/><path d="M5.5 8.5h5M5.5 11h3.5"/>`)
 	svgChevronUp    = svgIcon(`<path d="M4 10l4-4 4 4"/>`)
 	svgChevronDown  = svgIcon(`<path d="M4 6l4 4 4-4"/>`)
@@ -1309,6 +1282,7 @@ var (
 	iconClose        = uiIcon{sf: "xmark", svg: svgClose}
 	iconRefresh      = uiIcon{sf: "arrow.clockwise", svg: svgRefresh}
 	iconFolder       = uiIcon{sf: "folder.fill", svg: svgFolder}
+	iconGroup        = uiIcon{sf: "square.stack.3d.up", svg: svgGroup}
 	iconDocText      = uiIcon{sf: "doc.text", svg: svgDocText}
 	iconChevronUp    = uiIcon{sf: "chevron.up", svg: svgChevronUp}
 	iconChevronDown  = uiIcon{sf: "chevron.down", svg: svgChevronDown}
@@ -1333,7 +1307,9 @@ func iconButton(c *ui.Context, key string, ic uiIcon, iconSize, w, h float32, la
 	if bg != ui.Transparent {
 		btn.Background(bg)
 	} else if !disabled && btn.Hovered() {
-		btn.Background(ui.Hex(tkSurfaceHov))
+		if th := c.Theme(); th != nil {
+			btn.Background(th.SurfaceHover)
+		}
 	}
 	btn.Children(func() { renderUIIcon(c, ic, iconSize, fg) })
 	if btn.Clicked() {
@@ -1345,7 +1321,8 @@ func iconButton(c *ui.Context, key string, ic uiIcon, iconSize, w, h float32, la
 // ── 主视图 ──
 
 func (a *app) view(c *ui.Context) {
-	t := parallelTheme()
+	isDark := a.resolveDarkMode(c)
+	t := parallelThemeFor(isDark)
 	c.SetTheme(t)
 
 	a.leftSize = clampSidebarWidth(a.leftSize)
@@ -1381,11 +1358,24 @@ func (a *app) view(c *ui.Context) {
 		a.rightColumn(c, t)
 	}
 
-	ui.Modal(c, &a.createOpen, func() { a.newWorkspaceModal(c, t) })
-	ui.Modal(c, &a.renameOpen, func() { a.renameModal(c, t) })
-	ui.Modal(c, &a.paletteOpen, func() { a.commandPaletteModal(c, t) })
-	ui.Modal(c, &a.fontOpen, func() { a.fontSettingsModal(c, t) })
-	ui.Modal(c, &a.previewOpen, func() { a.filePreviewModal(c, t) })
+	if a.createOpen {
+		a.sheetModal(c, &a.createOpen, 540, func(_ ui.Element) { a.newWorkspaceModal(c, t) })
+	}
+	if a.renameOpen {
+		a.renameModal(c, t)
+	}
+	if a.paletteOpen {
+		a.commandPaletteModal(c, t)
+	}
+	if a.fontOpen {
+		a.fontSettingsModal(c, t)
+	}
+	if a.previewOpen {
+		a.filePreviewModal(c, t)
+	}
+	if a.prModalOpen {
+		a.prCreateModal(c, t)
+	}
 
 	switch ui.AlertDialog(c, &a.dirtyArchiveOpen,
 		"Worktree 有未提交改动，无法归档",
@@ -1516,17 +1506,29 @@ func (a *app) registerShortcuts(c *ui.Context) {
 }
 
 func (a *app) titleBarQuickControls(c *ui.Context, t *ui.Theme) {
+	pal := a.palette()
 	sbBg := ui.Transparent
 	sbFg := t.TextMuted
 	if a.sidebarOpen {
-		sbBg = ui.Hex(tkSurfaceHov)
-		sbFg = ui.Hex(tkText)
+		sbBg = ui.Hex(pal.SurfaceHov)
+		sbFg = ui.Hex(pal.Text)
 	}
 	iconButton(c, "tb-sidebar", iconSidebar, 14, 26, 26, "切换工作区栏", "展开/收起工作区栏 ⌘B",
 		sbFg, sbBg, false, func() {
 			a.sidebarOpen = !a.sidebarOpen
 			a.saveLayoutIfChanged()
 		})
+
+	if a.sidebarOpen {
+		grpBg := ui.Transparent
+		grpFg := t.TextMuted
+		if a.sidebarGrouped {
+			grpBg = ui.Hex(pal.SurfaceHov)
+			grpFg = ui.Hex(pal.Accent)
+		}
+		iconButton(c, "tb-repo-group", iconGroup, 13, 26, 26, "按仓库分组", "切换侧栏平铺 / 按仓库分组",
+			grpFg, grpBg, false, a.toggleSidebarGrouped)
+	}
 
 	iconButton(c, "tb-new", iconPlus, 14, 26, 26, "新建工作区", "秒开新终端工作区 ⌘N",
 		t.TextMuted, ui.Transparent, !a.connOK, a.quickNewWorkspace)
@@ -1538,10 +1540,10 @@ func (a *app) titleBarQuickControls(c *ui.Context, t *ui.Theme) {
 			t.TextMuted, ui.Transparent, false, func() { a.notifyOpen = !a.notifyOpen })
 	} else {
 		bellBtn := ui.ButtonBase(c.Key("tb-unread")).Height(26).Padding(0, 8, 0, 7).Gap(4).Radius(radiusSm).Center().
-			Background(ui.Hex(tkNotifyBg)).TextColor(ui.Hex(tkNotify)).
+			Background(ui.Hex(pal.NotifyBg)).TextColor(ui.Hex(pal.Notify)).
 			Label(fmt.Sprintf("🔔 %d", unread)).Tooltip("查看通知历史（⇧⌘U 跳到未读）")
 		bellBtn.Children(func() {
-			renderUIIcon(c, iconBellBadge, 13, ui.Hex(tkNotify))
+			renderUIIcon(c, iconBellBadge, 13, ui.Hex(pal.Notify))
 			ui.Textf(c, "%d", unread).FontSize(11).FontWeight(uiWeightSemibold).FontFeatures("tnum")
 		})
 		if bellBtn.Clicked() {
@@ -1555,8 +1557,9 @@ func (a *app) titleBarQuickControls(c *ui.Context, t *ui.Theme) {
 }
 
 func (a *app) rightColumn(c *ui.Context, t *ui.Theme) {
+	pal := a.palette()
 	cur := a.selWorkspace()
-	ui.Column(c).Fill().Background(ui.Hex(tkBg)).Children(func() {
+	ui.Column(c).Fill().Background(ui.Hex(pal.Bg)).Children(func() {
 		// 非终端状态且侧栏收起时，保留透明顶栏用于避让红绿灯、拖拽窗口和展开侧栏；
 		// 进入终端后顶部高度全部交给终端标签栏（38px，与左侧栏红绿灯行齐平）。
 		if (!a.connOK || cur == nil) && !a.sidebarOpen {
@@ -1579,15 +1582,16 @@ func (a *app) rightColumn(c *ui.Context, t *ui.Theme) {
 }
 
 func (a *app) sidebar(c *ui.Context, t *ui.Theme) {
+	pal := a.palette()
 	bar := c.TitleBar()
 	leftPad := float32(10)
 	if bar.Left > 0 {
 		leftPad = bar.Left + 8
 	}
 
-	ui.Column(c).FillHeight().Background(ui.Hex(tkSidebarBg)).
+	ui.Column(c).FillHeight().Background(ui.Hex(pal.SidebarBg)).
 		BorderWidth(0, 1, 0, 0).BorderColor(t.Border).Children(func() {
-		// 统一窗口顶部左半边：红绿灯安全区 + 3 个极简图标按钮（◧ ＋ 🔔）
+		// 统一窗口顶部左半边：红绿灯安全区 + 极简图标按钮
 		ui.Row(c).FillWidth().Height(titleBarHeight).Shrink(0).
 			Padding(0, 8, 0, leftPad).Gap(4).AlignItems(ui.Center).
 			DragWindow().Children(func() {
@@ -1604,7 +1608,50 @@ func (a *app) sidebar(c *ui.Context, t *ui.Theme) {
 					ui.Text(c, "暂无工作区").FontSize(13).TextColor(t.TextMuted)
 					ui.Button(c.Key("sb-empty-new"), "＋ 新建工作区").Height(28).
 						Disabled(!a.connOK).OnClick(a.quickNewWorkspace)
+					if len(a.savedSessions) > 0 {
+						ui.Button(c.Key("sb-empty-restore"), fmt.Sprintf("↺ 恢复上次会话 (%d)", len(a.savedSessions))).Height(28).
+							Disabled(!a.connOK || a.restoringSession).OnClick(a.restoreSavedSessionAction)
+					}
 				}
+			})
+		} else if a.sidebarGrouped {
+			groups := groupWorkspacesByRepo(a.workspaces)
+			ui.Scroll(c.Key("workspace-grouped-list")).Grow(1).FillWidth().Padding(4, 8, 4, 8).Children(func() {
+				ui.Column(c).FillWidth().Gap(6).Children(func() {
+					for _, g := range groups {
+						group := g
+						collapsed := a.collapsedRepos[group.key]
+						chev := iconChevronDown
+						if collapsed {
+							chev = iconChevronRight
+						}
+						hdr := ui.ButtonBase(c.Key("sb-repo-hdr-"+group.key)).
+							FillWidth().Height(24).Padding(0, 6, 0, 6).Gap(5).Radius(radiusSm).
+							AlignItems(ui.Center).Label(group.label).Tooltip(group.key)
+						if hdr.Hovered() {
+							hdr.Background(ui.Hex(pal.SurfaceHov))
+						}
+						hdr.Children(func() {
+							renderUIIcon(c, chev, 10, t.TextMuted)
+							renderUIIcon(c, iconFolder, 12, ui.Hex(pal.Branch))
+							ui.Text(c, group.label).FontSize(11).FontWeight(uiWeightSemibold).
+								TextColor(t.TextMuted).SingleLine().Grow(1)
+							ui.Textf(c, "%d", len(group.indices)).FontSize(10).Font(uiMonoFontFamily).
+								FontFeatures("tnum").TextColor(ui.Hex(pal.TextFaint)).Shrink(0)
+						})
+						if hdr.Clicked() {
+							a.toggleRepoCollapsed(group.key)
+						}
+						if !collapsed {
+							ui.Column(c).FillWidth().Gap(2).Children(func() {
+								for _, idx := range group.indices {
+									ws := &a.workspaces[idx]
+									a.renderWorkspaceCard(c, t, ws, ws.ID == a.selID, false)
+								}
+							})
+						}
+					}
+				})
 			})
 		} else {
 			a.selRow = -1
@@ -1673,13 +1720,13 @@ func (a *app) sidebar(c *ui.Context, t *ui.Theme) {
 			}
 			ui.Spacer(c)
 
-			dotCol := ui.Hex(tkDanger)
+			dotCol := ui.Hex(pal.Danger)
 			dotTip := a.errMsg
 			if a.connecting {
-				dotCol = ui.Hex(tkWarn)
+				dotCol = ui.Hex(pal.Warn)
 				dotTip = "正在连接 daemon…"
 			} else if a.connOK {
-				dotCol = ui.Hex(tkSuccess)
+				dotCol = ui.Hex(pal.Success)
 				dotTip = a.cli.Base + " · " + a.repoDir
 			}
 			ui.Text(c, "●").FontSize(9).TextColor(dotCol).Tooltip(dotTip)
@@ -1693,50 +1740,20 @@ func (a *app) sidebar(c *ui.Context, t *ui.Theme) {
 }
 
 func cmuxStateMeta(st, kind string, progress *int) (sym, label string, col ui.Color) {
-	switch st {
-	case "blocked":
-		col = ui.Hex(tkWarn) // 品牌蜂蜜 = 等你处理
-		switch kind {
-		case "permission":
-			return "🔐", "Permission", col
-		case "question":
-			return "❓", "Question", col
-		case "auth":
-			return "🔑", "Auth", col
-		default:
-			return "⏳", "Waiting", col
-		}
-	case "error":
-		return "✕", "Error", ui.Hex(tkDanger)
-	case "working":
-		col = ui.Hex(tkAccent) // 正在发生 = 品牌薄荷
-		if progress != nil {
-			return "✳", fmt.Sprintf("Working %d%%", *progress), col
-		}
-		return "✳", "Working", col
-	case "done":
-		return "✓", "Done", ui.Hex(tkSuccess)
-	case "exited":
-		return "○", "Exited", ui.Hex(tkMuted)
-	default:
-		return "●", "Idle", ui.Hex(tkMuted)
-	}
+	return cmuxStateMetaFor(darkPalette, st, kind, progress)
 }
 
 func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, s *client.Workspace) {
-	c := row.Context
-	sel := row.Selected()
-	unread := s.UnreadCount > 0 && !sel
+	a.renderWorkspaceCard(row.Context, t, s, row.Selected(), row.Hovered())
+}
 
-	bg := ui.Transparent
-	switch {
-	case sel:
-		bg = ui.Hex(tkSurfaceSel)
-	case s.AgentState == "blocked":
-		bg = ui.Hex(tkHoneyBg)
-	case row.Hovered():
-		bg = ui.Hex(tkSurfaceHov)
+func (a *app) renderWorkspaceCard(c *ui.Context, t *ui.Theme, s *client.Workspace, sel, hovered bool) {
+	pal := a.palette()
+	unread := s.UnreadCount > 0 && !sel
+	if a.connOK && !a.skipDial && (s.Kind == "worktree" || strings.TrimSpace(s.Branch) != "") {
+		a.refreshPRStatusAsync(s)
 	}
+
 	tip := s.StateReason.Detail
 	if s.StateReason.Source != "" {
 		tip = fmt.Sprintf("[%s] %s", s.StateReason.Source, tip)
@@ -1745,12 +1762,23 @@ func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, s *client.Workspace) {
 		tip += " (" + s.StateReason.Rule + ")"
 	}
 
-	card := ui.Row(c).FillWidth().Radius(t.Radius).Background(bg).Padding(10, 12, 10, 12).Tooltip(tip)
+	card := ui.Row(c.Key("sb-card-"+s.ID)).FillWidth().Radius(t.Radius).Padding(10, 12, 10, 12).Tooltip(tip)
+	isHover := hovered || card.Hovered()
+	bg := ui.Transparent
 	switch {
 	case sel:
-		card = card.Border(1, ui.Hex(tkSelTrack))
+		bg = ui.Hex(pal.SurfaceSel)
 	case s.AgentState == "blocked":
-		card = card.BorderWidth(0, 0, 0, 2).BorderColor(ui.Hex(tkHoney))
+		bg = ui.Hex(pal.HoneyBg)
+	case isHover:
+		bg = ui.Hex(pal.SurfaceHov)
+	}
+	card = card.Background(bg)
+	switch {
+	case sel:
+		card = card.Border(1, ui.Hex(pal.SelTrack))
+	case s.AgentState == "blocked":
+		card = card.BorderWidth(0, 0, 0, 2).BorderColor(ui.Hex(pal.Honey))
 	}
 	_ = unread
 	card.PopoverMenu(func(m *ui.Menu) {
@@ -1785,13 +1813,13 @@ func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, s *client.Workspace) {
 		}
 	})
 
-	titleCol := ui.Hex(tkText)
-	subCol := ui.Hex(tkMuted)
-	branchCol := ui.Hex(tkBranch)
+	titleCol := ui.Hex(pal.Text)
+	subCol := ui.Hex(pal.Muted)
+	branchCol := ui.Hex(pal.Branch)
 	if sel {
-		titleCol = ui.Hex(tkSelTitle)
-		subCol = ui.Hex(tkSelSub)
-		branchCol = ui.Hex(tkSelBranch)
+		titleCol = ui.Hex(pal.SelTitle)
+		subCol = ui.Hex(pal.SelSub)
+		branchCol = ui.Hex(pal.SelBranch)
 	}
 	portCol := subCol
 	notifyCol := subCol
@@ -1820,6 +1848,7 @@ func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, s *client.Workspace) {
 		dirs = dirs[:4]
 	}
 	portsStr := formatPortsCompact(s.Ports)
+	pr := a.prMap[s.ID]
 
 	card.Children(func() {
 		ui.Column(c).Gap(4).Grow(1).Children(func() {
@@ -1838,16 +1867,16 @@ func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, s *client.Workspace) {
 
 				if s.UnreadCount > 0 {
 					ui.Badge(c, fmt.Sprintf("● %d", s.UnreadCount)).
-						Background(ui.Hex(tkNotifyBg)).TextColor(ui.Hex(tkNotify)).
+						Background(ui.Hex(pal.NotifyBg)).TextColor(ui.Hex(pal.Notify)).
 						FontWeight(uiWeightSemibold).FontFeatures("tnum")
 				} else if len(s.Terminals) > 1 {
 					ui.Textf(c, "×%d", len(s.Terminals)).FontSize(10).FontWeight(uiWeightMedium).
 						Font(uiMonoFontFamily).FontFeatures("tnum").TextColor(subCol)
 				}
-				if symRV, colRV := reviewMini(s.ReviewState); symRV != "" {
+				if symRV, colRV := reviewMiniFor(pal, s.ReviewState); symRV != "" {
 					ui.Text(c, symRV).FontSize(11).TextColor(colRV)
 				}
-				if row.Hovered() {
+				if isHover {
 					archTip := "关闭工作区"
 					if s.Kind == "worktree" {
 						archTip = "归档并清理 Worktree"
@@ -1863,7 +1892,7 @@ func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, s *client.Workspace) {
 			}
 
 			// 第 3 行：语义状态（🔐 Permission / ✕ Error / ✳ Working 65% / ✓ Done / ● Idle）+ 中性 Agent 徽标 + Hook/7501/进程摘要
-			sym, stLabel, stCol := cmuxStateMeta(s.AgentState, s.StatusKind, s.StatusProgress)
+			sym, stLabel, stCol := cmuxStateMetaFor(pal, s.AgentState, s.StatusKind, s.StatusProgress)
 			if sel && (s.AgentState == "" || s.AgentState == "idle" || s.AgentState == "exited") {
 				stCol = subCol
 			}
@@ -1893,9 +1922,9 @@ func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, s *client.Workspace) {
 			if s.StatusProgress != nil && (s.AgentState == "working" || s.AgentState == "blocked") {
 				pct := max(0, min(100, *s.StatusProgress))
 				fillCol := stCol
-				trackCol := ui.Hex(tkBorder)
+				trackCol := ui.Hex(pal.Border)
 				if sel {
-					trackCol = ui.Hex(tkSelTrack)
+					trackCol = ui.Hex(pal.SelTrack)
 				}
 				ui.Row(c).FillWidth().Height(2).Radius(1).Background(trackCol).Children(func() {
 					if pct > 0 {
@@ -1913,7 +1942,7 @@ func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, s *client.Workspace) {
 				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 					for i := 0; i < limit; i++ {
 						sub := s.SubTasks[i]
-						_, _, subCol := cmuxStateMeta(sub.State, sub.Kind, sub.Progress)
+						_, _, subCol := cmuxStateMetaFor(pal, sub.State, sub.Kind, sub.Progress)
 						lbl := sub.Title
 						if lbl == "" {
 							lbl = sub.ID
@@ -1930,17 +1959,24 @@ func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, s *client.Workspace) {
 				})
 			}
 
-			// 第 4..N 行：每个活跃窗格的分支（含 dirty * + 首行中性 Diff 计数）与完整路径
+			// 第 4..N 行：每个活跃窗格的分支（含 dirty * + PR 徽标 + Diff 计数）与完整路径
 			for idx, ent := range dirs {
 				if ent.Branch != "" {
 					br := ent.Branch
 					if ent.Dirty {
 						br += "*"
 					}
-					if idx == 0 && (s.DiffAdd > 0 || s.DiffDel > 0 || s.DiffFiles > 0) {
+					hasDiff := idx == 0 && (s.DiffAdd > 0 || s.DiffDel > 0 || s.DiffFiles > 0)
+					hasPR := idx == 0 && pr != nil && pr.Number > 0
+					if hasDiff || hasPR {
 						ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 							ui.Text(c, br).FontSize(11).Font(uiMonoFontFamily).TextColor(branchCol).SingleLine().Grow(1)
-							a.sidebarDiffBadge(c, s, sel)
+							if hasPR {
+								a.sidebarPRBadge(c, s.ID, pr, sel)
+							}
+							if hasDiff {
+								a.sidebarDiffBadge(c, s, sel)
+							}
 						})
 					} else {
 						ui.Text(c, br).FontSize(11).Font(uiMonoFontFamily).TextColor(branchCol).SingleLine()
@@ -1964,7 +2000,43 @@ func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, s *client.Workspace) {
 	}
 }
 
+func (a *app) sidebarPRBadge(c *ui.Context, wid string, pr *client.PRStatus, sel bool) {
+	if pr == nil || pr.Number <= 0 {
+		return
+	}
+	pal := a.palette()
+	prCol := ui.Hex(pal.Muted)
+	switch strings.ToUpper(strings.TrimSpace(pr.State)) {
+	case "OPEN":
+		if pr.IsDraft {
+			prCol = ui.Hex(pal.Warn)
+		} else {
+			prCol = ui.Hex(pal.Success)
+		}
+	case "MERGED":
+		prCol = ui.Hex(pal.Accent)
+	}
+	if sel {
+		prCol = ui.Hex(pal.SelTitle)
+	}
+	lbl := fmt.Sprintf("PR #%d", pr.Number)
+	tip := fmt.Sprintf("%s (%s)", pr.Title, pr.State)
+	if pr.URL != "" {
+		tip += " · 点击在浏览器打开"
+	}
+	btn := ui.ButtonBase(c.Key("sb-pr-"+wid)).Height(16).Shrink(0).Padding(0, 5, 0, 5).Radius(radiusXs).
+		Background(prCol.Alpha(0.14)).AlignItems(ui.Center).Label(lbl).Tooltip(tip)
+	btn.Children(func() {
+		ui.Text(c, lbl).FontSize(10).FontWeight(uiWeightMedium).
+			Font(uiMonoFontFamily).FontFeatures("tnum").TextColor(prCol)
+	})
+	if btn.Clicked() && !a.skipDial && pr.URL != "" {
+		_ = mygo.Shell.OpenExternal(pr.URL)
+	}
+}
+
 func (a *app) sidebarPortsRow(c *ui.Context, s *client.Workspace, portsStr string, portCol ui.Color) {
+	pal := a.palette()
 	wid := s.ID
 	limit := min(3, len(s.Ports))
 	ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Label(portsStr).Children(func() {
@@ -1976,7 +2048,7 @@ func (a *app) sidebarPortsRow(c *ui.Context, s *client.Workspace, portsStr strin
 				Height(16).Padding(0, 4, 0, 4).Radius(radiusXs).AlignItems(ui.Center).
 				Label(lbl).Tooltip("内嵌 WebView 预览 " + targetURL)
 			if btn.Hovered() {
-				btn.Background(ui.Hex(tkSurfaceHov))
+				btn.Background(ui.Hex(pal.SurfaceHov))
 			}
 			btn.Children(func() {
 				ui.Text(c, lbl).FontSize(11).Font(uiMonoFontFamily).FontFeatures("tnum").TextColor(portCol).SingleLine()
@@ -1994,10 +2066,11 @@ func (a *app) sidebarPortsRow(c *ui.Context, s *client.Workspace, portsStr strin
 }
 
 func (a *app) sidebarDiffBadge(c *ui.Context, s *client.Workspace, sel bool) {
+	pal := a.palette()
 	wid := s.ID
-	txtCol := ui.Hex(tkMuted)
+	txtCol := ui.Hex(pal.Muted)
 	if sel {
-		txtCol = ui.Hex(tkSelSub)
+		txtCol = ui.Hex(pal.SelSub)
 	}
 	label := fmt.Sprintf("%d 文件", s.DiffFiles)
 	if s.DiffAdd > 0 || s.DiffDel > 0 {
@@ -2037,7 +2110,18 @@ func (a *app) mainArea(c *ui.Context, t *ui.Theme) {
 			ui.Text(c, "还没有活跃工作区").FontSize(15).FontWeight(uiWeightSemibold)
 			ui.Text(c, "按 ⌘N 秒开终端工作区，或按 ⇧⌘N 新建 Worktree / Agent 工作区").FontSize(12).TextColor(t.TextMuted)
 			ui.Row(c).Gap(8).Children(func() {
-				ui.PrimaryButton(c.Key("empty-new-ws"), "＋ 新建工作区").OnClick(a.quickNewWorkspace)
+				if len(a.savedSessions) > 0 {
+					restoreLbl := fmt.Sprintf("↺ 恢复上次会话 (%d 个工作区)", len(a.savedSessions))
+					if a.restoringSession {
+						restoreLbl = "正在恢复会话…"
+					}
+					ui.PrimaryButton(c.Key("empty-restore-session"), restoreLbl).
+						Disabled(a.restoringSession).
+						OnClick(a.restoreSavedSessionAction)
+					ui.Button(c.Key("empty-new-ws"), "＋ 新建工作区").OnClick(a.quickNewWorkspace)
+				} else {
+					ui.PrimaryButton(c.Key("empty-new-ws"), "＋ 新建工作区").OnClick(a.quickNewWorkspace)
+				}
 				ui.Button(c.Key("empty-new-wt"), "新建 Worktree / Agent…").OnClick(a.openCreate)
 			})
 		})
@@ -2064,13 +2148,14 @@ func (a *app) mainArea(c *ui.Context, t *ui.Theme) {
 }
 
 func (a *app) errorState(c *ui.Context, t *ui.Theme) {
+	pal := a.palette()
 	ui.Column(c).Fill().Center().Gap(12).Children(func() {
-		ui.Text(c, "✘ 无法连接 daemon").FontSize(16).FontWeight(uiWeightSemibold).TextColor(ui.Hex(tkDanger))
+		ui.Text(c, "✘ 无法连接 daemon").FontSize(16).FontWeight(uiWeightSemibold).TextColor(ui.Hex(pal.Danger))
 		if a.errMsg != "" {
 			ui.Text(c, a.errMsg).FontSize(12).TextColor(t.TextMuted)
 		}
 		ui.Text(c, "hivetty -daemon -addr "+a.listenAddr).
-			FontSize(12).Font(a.codeFontFamily()).Background(ui.Hex(tkSurface)).Radius(radiusSm).Padding(6, 10, 6, 10)
+			FontSize(12).Font(a.codeFontFamily()).Background(ui.Hex(pal.Surface)).Radius(radiusSm).Padding(6, 10, 6, 10)
 		ui.PrimaryButton(c.Key("err-reconnect"), "重连").OnClick(a.connect)
 	})
 }
@@ -2200,8 +2285,15 @@ func main() {
 		pendingSplits:         map[string]splitDir{},
 		agentsShowUninstalled: true,
 		disabledAgents:        map[string]bool{},
+		themeMode:             themeModeDark,
+		activeDark:            true,
+		collapsedRepos:        map[string]bool{},
+		prMap:                 map[string]*client.PRStatus{},
+		prCheckedAt:           map[string]time.Time{},
+		prChecking:            map[string]bool{},
 	}
 	a.loadLayoutState()
+	mygo.Theme.SetSource(themeSourceFor(a.themeMode))
 
 	configureNativeUpdater()
 
@@ -2303,6 +2395,12 @@ func main() {
 				{Label: "刷新", Accelerator: "CmdOrCtrl+R", Click: func(*mygo.MenuItem, *mygo.Window) {
 					a.update(a.refreshAll)
 				}},
+				{Label: "恢复上次工作区会话…", Click: func(*mygo.MenuItem, *mygo.Window) {
+					a.update(a.restoreSavedSessionAction)
+				}},
+				{Label: "保存工作区会话快照", Click: func(*mygo.MenuItem, *mygo.Window) {
+					a.update(a.saveSessionSnapshotAction)
+				}},
 				mygo.Separator(),
 				{Label: "安装 / 更新 Claude Code Hook", Click: func(*mygo.MenuItem, *mygo.Window) {
 					a.update(a.installClaudeHooksAction)
@@ -2327,6 +2425,12 @@ func main() {
 						a.sidebarOpen = !a.sidebarOpen
 						a.saveLayoutIfChanged()
 					})
+				}},
+				{Label: "切换侧栏多仓库分组", Click: func(*mygo.MenuItem, *mygo.Window) {
+					a.update(a.toggleSidebarGrouped)
+				}},
+				{Label: "切换外观主题（深色 / 浅色 / 跟随系统）", Click: func(*mygo.MenuItem, *mygo.Window) {
+					a.update(a.cycleThemeMode)
 				}},
 				{Label: "切换 Diff 评审抽屉", Accelerator: "CmdOrCtrl+Shift+G", Click: func(*mygo.MenuItem, *mygo.Window) {
 					a.update(func() {
@@ -2360,7 +2464,7 @@ func main() {
 			Height:               defaultWindowHeight,
 			MinWidth:             880,
 			MinHeight:            560,
-			BackgroundColor:      tkBg,
+			BackgroundColor:      paletteFor(a.activeDark).Bg,
 			TitleBarStyle:        mygo.TitleBarHiddenInset,
 			TitleBarHeight:       titleBarHeight,
 			TrafficLightPosition: &mygo.Point{X: 12, Y: 12},

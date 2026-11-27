@@ -232,6 +232,15 @@ func (m *WorkspaceManager) Restore() (int, error) {
 		}
 		m.mu.Lock()
 		_, dup := m.workspaces[pw.ID]
+		if !dup && pw.Kind == WorkspaceKindWorktree {
+			cleanDir := filepath.Clean(pw.Dir)
+			for _, live := range m.workspaces {
+				if live.Kind == WorkspaceKindWorktree && filepath.Clean(live.Dir) == cleanDir {
+					dup = true
+					break
+				}
+			}
+		}
 		m.mu.Unlock()
 		if dup {
 			continue

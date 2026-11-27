@@ -158,13 +158,15 @@ func AddWorkspaceRoutes(mux *http.ServeMux, wm *engine.WorkspaceManager) {
 	const prefix = "/api/v1/workspaces"
 	mux.HandleFunc("POST "+prefix, func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			Name       string `json:"name"`
-			Agent      string `json:"agent"`
-			Branch     string `json:"branch"`
-			BaseBranch string `json:"base_branch"`
-			Prompt     string `json:"prompt"`
-			Kind       string `json:"kind"`
-			Dir        string `json:"dir"`
+			Name            string `json:"name"`
+			Agent           string `json:"agent"`
+			Branch          string `json:"branch"`
+			BaseBranch      string `json:"base_branch"`
+			Prompt          string `json:"prompt"`
+			Kind            string `json:"kind"`
+			Dir             string `json:"dir"`
+			ResumeSessionID string `json:"resume_session_id"`
+			ResumeAgent     string `json:"resume_agent"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("body 必须为 JSON: %w", err))
@@ -203,6 +205,7 @@ func AddWorkspaceRoutes(mux *http.ServeMux, wm *engine.WorkspaceManager) {
 		}
 		ws, err := wm.Create(engine.CreateWorkspaceRequest{
 			Name: body.Name, Agent: body.Agent, Branch: body.Branch, BaseBranch: body.BaseBranch, Prompt: body.Prompt, Kind: body.Kind, Dir: body.Dir,
+			ResumeSessionID: body.ResumeSessionID, ResumeAgent: body.ResumeAgent,
 		})
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
@@ -682,6 +685,117 @@ func AddWorkspaceRoutes(mux *http.ServeMux, wm *engine.WorkspaceManager) {
 			base = "main"
 		}
 		writeJSON(w, map[string]string{"merged": ws.Branch, "base_branch": base, "output": out})
+	})
+
+	mux.HandleFunc("POST "+prefix+"/{wid}/diff/revert-hunk", func(w http.ResponseWriter, r *http.Request) {
+		ws, ok := workspace(w, r)
+		if !ok {
+			return
+		}
+		var body struct {
+			Patch string `json:"patch"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("body 必须为 JSON: %w", err))
+			return
+		}
+		dir := ws.EffectiveDir()
+		if err := engine.RevertDiffHunk(dir, body.Patch); err != nil {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
+		ws.InvalidateDiffStat()
+		writeJSON(w, ToWorkspaceJSON(ws))
+	})
+
+	mux.HandleFunc("POST "+prefix+"/{wid}/git/commit", func(w http.ResponseWriter, r *http.Request) {
+		ws, ok := workspace(w, r)
+		if !ok {
+			return
+		}
+		var body struct {
+			Message string `json:"message"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("body 必须为 JSON: %w", err))
+			return
+		}
+		hash, err := engine.CommitWorkspaceChanges(ws.EffectiveDir(), body.Message)
+		if err != nil {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
+		ws.InvalidateDiffStat()
+		writeJSON(w, map[string]any{
+			"hash":      hash,
+			"workspace": ToWorkspaceJSON(ws),
+		})
+	})
+
+	mux.HandleFunc("GET "+prefix+"/{wid}/git/pr", func(w http.ResponseWriter, r *http.Request) {
+		ws, ok := workspace(w, r)
+		if !ok {
+			return
+		}
+		info := ws.Info()
+		pr, err := engine.QueryPRStatus(r.Context(), info.Dir, info.Branch)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, map[string]any{"pr": pr})
+	})
+
+	mux.HandleFunc("POST "+prefix+"/{wid}/git/pr", func(w http.ResponseWriter, r *http.Request) {
+		ws, ok := workspace(w, r)
+		if !ok {
+			return
+		}
+		var body struct {
+			Title      string `json:"title"`
+			Body       string `json:"body"`
+			BaseBranch string `json:"base_branch"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("body 必须为 JSON: %w", err))
+			return
+		}
+		info := ws.Info()
+		base := strings.TrimSpace(body.BaseBranch)
+		if base == "" {
+			base = info.BaseBranch
+		}
+		pr, err := engine.CreatePullRequest(r.Context(), info.Dir, body.Title, body.Body, base)
+		if err != nil {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
+		writeJSON(w, map[string]any{"pr": pr})
+	})
+
+	mux.HandleFunc("POST /api/v1/state/save", func(w http.ResponseWriter, r *http.Request) {
+		if err := wm.SaveState(); err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("POST /api/v1/state/restore", func(w http.ResponseWriter, r *http.Request) {
+		n, err := wm.Restore()
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		wsList := wm.List()
+		out := make([]WorkspaceJSON, 0, len(wsList))
+		for _, ws := range wsList {
+			out = append(out, ToWorkspaceJSON(ws))
+		}
+		writeJSON(w, map[string]any{
+			"restored":   n,
+			"workspaces": out,
+		})
 	})
 }
 

@@ -47,28 +47,28 @@ func isPreviewableFile(p string) bool {
 	return false
 }
 
-func markdownTheme(t *ui.Theme, codeFont string) *markdown.Theme {
+func markdownTheme(t *ui.Theme, pal themePalette, codeFont string) *markdown.Theme {
 	mt := markdown.DefaultTheme(t)
 	mt.Font = t.Font
 	mt.FontSize = 14
 	mt.CodeFont = codeFont
 	mt.LineHeight = 1.55
 	mt.CodeLineHeight = 1.45
-	mt.Text = ui.Hex(tkText)
-	mt.Muted = ui.Hex(tkMuted)
-	mt.Link = ui.Hex(tkAccent)
-	mt.Strong = ui.Hex(tkText)
-	mt.Code = ui.Hex(tkText)
-	mt.CodeBackground = ui.Hex(tkSurface)
-	mt.CodeBlockBackground = ui.Hex(tkSurface)
-	mt.CodeBlockBorder = ui.Hex(tkBorder)
-	mt.CodeColors = diffTheme(t)
-	mt.QuoteBar = ui.Hex(tkAccent)
-	mt.QuoteText = ui.Hex(tkMuted)
-	mt.Rule = ui.Hex(tkBorder)
-	mt.TableBorder = ui.Hex(tkBorder)
-	mt.TableHeader = ui.Hex(tkSurface)
-	mt.Checkbox = ui.Hex(tkAccent)
+	mt.Text = ui.Hex(pal.Text)
+	mt.Muted = ui.Hex(pal.Muted)
+	mt.Link = ui.Hex(pal.Accent)
+	mt.Strong = ui.Hex(pal.TextStrong)
+	mt.Code = ui.Hex(pal.Text)
+	mt.CodeBackground = ui.Hex(pal.SurfaceHov)
+	mt.CodeBlockBackground = ui.Hex(pal.Surface)
+	mt.CodeBlockBorder = ui.Hex(pal.Border)
+	mt.CodeColors = diffTheme(t, pal)
+	mt.QuoteBar = ui.Hex(pal.Accent)
+	mt.QuoteText = ui.Hex(pal.Muted)
+	mt.Rule = ui.Hex(pal.Border)
+	mt.TableBorder = ui.Hex(pal.Border)
+	mt.TableHeader = ui.Hex(pal.Surface)
+	mt.Checkbox = ui.Hex(pal.Accent)
 	return mt
 }
 
@@ -208,16 +208,17 @@ func (a *app) openFileDialogForPreview() {
 }
 
 func (a *app) filePreviewModal(c *ui.Context, t *ui.Theme) {
+	pal := a.palette()
 	winW, winH := c.Size()
 	modalW := clampFloat32(winW*0.78, 560, 960)
 	modalH := clampFloat32(winH*0.80, 420, 740)
 
-	ui.Column(c).Size(modalW, modalH).Background(ui.Hex(tkSurface)).Radius(radiusLg).
-		Border(1, t.Border).Clip().Children(func() {
+	a.sheetModal(c, &a.previewOpen, modalW, func(panel ui.Element) {
+		panel.Height(modalH)
 		// 顶部标题与操作栏
 		ui.Row(c).FillWidth().Height(42).Padding(0, 12, 0, 14).Gap(8).AlignItems(ui.Center).
 			BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
-			renderUIIcon(c, iconDocText, 14, ui.Hex(tkAccent))
+			renderUIIcon(c, iconDocText, 14, ui.Hex(pal.Accent))
 			title := a.previewTitle
 			if title == "" {
 				title = "文件预览"
@@ -283,9 +284,9 @@ func (a *app) filePreviewModal(c *ui.Context, t *ui.Theme) {
 		}
 
 		if a.previewIsMD && a.previewMDMode == 0 {
-			a.previewMDOpts.Theme = markdownTheme(t, a.codeFontFamily())
+			a.previewMDOpts.Theme = markdownTheme(t, pal, a.codeFontFamily())
 			ui.Scroll(c.Key("pv-md-scroll")).Grow(1).FillWidth().
-				Background(ui.Hex(tkTerminalBg)).Padding(18, 24, 24, 24).Children(func() {
+				Background(ui.Hex(pal.TerminalBg)).Padding(18, 24, 24, 24).Children(func() {
 				markdown.View(c, a.previewContent, &a.previewMDOpts).FillWidth()
 			})
 			return
@@ -294,7 +295,7 @@ func (a *app) filePreviewModal(c *ui.Context, t *ui.Theme) {
 		if a.previewEditor != nil {
 			a.previewEditor.Font = a.diffFont()
 			a.previewEditor.LineHeight = 1.5
-			a.previewEditor.Theme = diffTheme(t)
+			a.previewEditor.Theme = diffTheme(t, pal)
 			a.previewEditor.SoftWrap = a.previewWrap
 			editor.View(c.Key("pv-code-"+a.previewPath), a.previewEditor).Grow(1).FillWidth()
 		}

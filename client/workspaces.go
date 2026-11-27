@@ -121,13 +121,25 @@ type Workspace struct {
 
 // CreateWorkspaceRequest 是创建工作区的请求体。
 type CreateWorkspaceRequest struct {
-	Name       string `json:"name,omitempty"`
-	Agent      string `json:"agent"`
-	Branch     string `json:"branch,omitempty"`
-	BaseBranch string `json:"base_branch,omitempty"`
-	Prompt     string `json:"prompt,omitempty"`
-	Kind       string `json:"kind,omitempty"`
-	Dir        string `json:"dir,omitempty"`
+	Name            string `json:"name,omitempty"`
+	Agent           string `json:"agent"`
+	Branch          string `json:"branch,omitempty"`
+	BaseBranch      string `json:"base_branch,omitempty"`
+	Prompt          string `json:"prompt,omitempty"`
+	Kind            string `json:"kind,omitempty"`
+	Dir             string `json:"dir,omitempty"`
+	ResumeSessionID string `json:"resume_session_id,omitempty"`
+	ResumeAgent     string `json:"resume_agent,omitempty"`
+}
+
+// PRStatus 描述工作区分支关联的 Pull Request 状态。
+type PRStatus struct {
+	Number         int    `json:"number"`
+	URL            string `json:"url"`
+	State          string `json:"state"`
+	IsDraft        bool   `json:"is_draft,omitempty"`
+	Title          string `json:"title,omitempty"`
+	ReviewDecision string `json:"review_decision,omitempty"`
 }
 
 // SendBackComment 是评审时挂在 diff 某行上的批注。
@@ -582,6 +594,62 @@ func (c *Client) MergeWorkspace(wid string) (string, error) {
 		return "", err
 	}
 	return m.Output, nil
+}
+
+// RevertDiffHunk 将单个 hunk patch 真实反向应用（git apply -R）到工作区文件。
+func (c *Client) RevertDiffHunk(wid, patch string) (Workspace, error) {
+	var ws Workspace
+	err := c.doJSON(http.MethodPost, "/api/v1/workspaces/"+wid+"/diff/revert-hunk", map[string]string{"patch": patch}, &ws)
+	return ws, err
+}
+
+// CommitWorkspace 暂存并提交工作区中的全部本地改动，返回提交短 hash。
+func (c *Client) CommitWorkspace(wid, message string) (string, Workspace, error) {
+	var resp struct {
+		Hash      string    `json:"hash"`
+		Workspace Workspace `json:"workspace"`
+	}
+	err := c.doJSON(http.MethodPost, "/api/v1/workspaces/"+wid+"/git/commit", map[string]string{"message": message}, &resp)
+	return resp.Hash, resp.Workspace, err
+}
+
+// WorkspacePRStatus 查询工作区当前分支的 Pull Request 状态。
+func (c *Client) WorkspacePRStatus(wid string) (*PRStatus, error) {
+	var resp struct {
+		PR *PRStatus `json:"pr"`
+	}
+	if err := c.getJSON("/api/v1/workspaces/"+wid+"/git/pr", &resp); err != nil {
+		return nil, err
+	}
+	return resp.PR, nil
+}
+
+// CreatePullRequest 推送分支并创建 GitHub Pull Request。
+func (c *Client) CreatePullRequest(wid, title, body, baseBranch string) (*PRStatus, error) {
+	var resp struct {
+		PR *PRStatus `json:"pr"`
+	}
+	err := c.doJSON(http.MethodPost, "/api/v1/workspaces/"+wid+"/git/pr", map[string]string{
+		"title":       title,
+		"body":        body,
+		"base_branch": baseBranch,
+	}, &resp)
+	return resp.PR, err
+}
+
+// SaveState 触发 daemon 立即持久化工作区会话状态。
+func (c *Client) SaveState() error {
+	return c.doJSON(http.MethodPost, "/api/v1/state/save", nil, nil)
+}
+
+// RestoreState 触发 daemon 从持久化状态文件恢复尚未运行的工作区。
+func (c *Client) RestoreState() (int, []Workspace, error) {
+	var resp struct {
+		Restored   int         `json:"restored"`
+		Workspaces []Workspace `json:"workspaces"`
+	}
+	err := c.doJSON(http.MethodPost, "/api/v1/state/restore", nil, &resp)
+	return resp.Restored, resp.Workspaces, err
 }
 
 func (c *Client) doJSON(method, path string, body any, out any) error {

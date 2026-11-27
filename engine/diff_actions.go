@@ -1,0 +1,224 @@
+package engine
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// PRStatus 描述当前分支关联的 GitHub Pull Request 状态。
+type PRStatus struct {
+	Number         int    `json:"number"`
+	URL            string `json:"url"`
+	State          string `json:"state"`
+	IsDraft        bool   `json:"is_draft,omitempty"`
+	Title          string `json:"title,omitempty"`
+	ReviewDecision string `json:"review_decision,omitempty"`
+}
+
+var (
+	prURLRe       = regexp.MustCompile(`https://github\.com/[^\s]+/pull/(\d+)`)
+	patchNewPath  = regexp.MustCompile(`(?m)^\+\+\+ b/(.+)$`)
+	patchNullFrom = regexp.MustCompile(`(?m)^--- /dev/null$`)
+)
+
+// RevertDiffHunk 将单个 unified diff patch（或 hunk）真实反向应用（git apply -R）到工作区文件。
+// 若目标文件为尚未被 git 跟踪的新建文件，则安全校验路径后直接移除该文件。
+func RevertDiffHunk(dir, patchText string) error {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return fmt.Errorf("工作目录不能为空")
+	}
+	if strings.TrimSpace(patchText) == "" {
+		return fmt.Errorf("patch 内容不能为空")
+	}
+	if !strings.HasSuffix(patchText, "\n") {
+		patchText += "\n"
+	}
+
+	if patchNullFrom.MatchString(patchText) {
+		if m := patchNewPath.FindStringSubmatch(patchText); len(m) == 2 {
+			rel := filepath.Clean(strings.TrimSpace(m[1]))
+			if rel != "" && rel != "." && !filepath.IsAbs(rel) && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != ".." {
+				lsCmd := exec.Command("git", "-C", dir, "ls-files", "--error-unmatch", "--", rel)
+				if lsCmd.Run() != nil {
+					target := filepath.Join(dir, rel)
+					if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
+						return fmt.Errorf("移除新建文件失败: %w", err)
+					}
+					return nil
+				}
+			}
+		}
+	}
+
+	runApply := func(extra ...string) (string, error) {
+		args := append([]string{"-C", dir, "apply", "--reverse", "--whitespace=nowarn"}, extra...)
+		args = append(args, "-")
+		cmd := exec.Command("git", args...)
+		cmd.Stdin = strings.NewReader(patchText)
+		var out bytes.Buffer
+		cmd.Stdout = &out
+		cmd.Stderr = &out
+		err := cmd.Run()
+		return strings.TrimSpace(out.String()), err
+	}
+
+	if outStr, err := runApply(); err != nil {
+		if outStr2, err2 := runApply("--unidiff-zero"); err2 != nil {
+			detail := outStr2
+			if detail == "" {
+				detail = outStr
+			}
+			if detail != "" {
+				return fmt.Errorf("还原改动块失败: %s", detail)
+			}
+			return fmt.Errorf("还原改动块失败: %w", err2)
+		}
+	}
+	return nil
+}
+
+// CommitWorkspaceChanges 暂存并提交工作区中的全部本地改动，返回提交短 hash。
+func CommitWorkspaceChanges(dir, message string) (string, error) {
+	dir = strings.TrimSpace(dir)
+	msg := strings.TrimSpace(message)
+	if dir == "" {
+		return "", fmt.Errorf("工作目录不能为空")
+	}
+	if msg == "" {
+		return "", fmt.Errorf("提交说明不能为空")
+	}
+
+	addCmd := exec.Command("git", "-C", dir, "add", "-A")
+	if out, err := addCmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("git add 失败: %s", strings.TrimSpace(string(out)))
+	}
+
+	diffCheck := exec.Command("git", "-C", dir, "diff", "--cached", "--quiet")
+	if err := diffCheck.Run(); err == nil {
+		return "", fmt.Errorf("当前没有可提交的改动")
+	}
+
+	commitCmd := exec.Command("git", "-C", dir, "commit", "-m", msg)
+	if out, err := commitCmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("git commit 失败: %s", strings.TrimSpace(string(out)))
+	}
+
+	revCmd := exec.Command("git", "-C", dir, "rev-parse", "--short", "HEAD")
+	revOut, err := revCmd.Output()
+	if err != nil {
+		return "", nil
+	}
+	return strings.TrimSpace(string(revOut)), nil
+}
+
+// QueryPRStatus 查询当前分支关联的 GitHub Pull Request 状态；无 PR 或未安装 gh 时返回 (nil, nil)。
+func QueryPRStatus(ctx context.Context, dir, branch string) (*PRStatus, error) {
+	dir = strings.TrimSpace(dir)
+	branch = strings.TrimSpace(branch)
+	if dir == "" || branch == "" || branch == "main" || branch == "master" || branch == "HEAD" {
+		return nil, nil
+	}
+	if _, err := exec.LookPath("gh"); err != nil {
+		return nil, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	qCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(qCtx, "gh", "pr", "view", branch, "--json", "number,url,state,isDraft,title,reviewDecision")
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return nil, nil
+	}
+	var raw struct {
+		Number         int    `json:"number"`
+		URL            string `json:"url"`
+		State          string `json:"state"`
+		IsDraft        bool   `json:"isDraft"`
+		Title          string `json:"title"`
+		ReviewDecision string `json:"reviewDecision"`
+	}
+	if err := json.Unmarshal(out, &raw); err != nil || raw.Number == 0 {
+		return nil, nil
+	}
+	return &PRStatus{
+		Number:         raw.Number,
+		URL:            raw.URL,
+		State:          raw.State,
+		IsDraft:        raw.IsDraft,
+		Title:          raw.Title,
+		ReviewDecision: raw.ReviewDecision,
+	}, nil
+}
+
+// CreatePullRequest 推送当前分支到 origin 并调用 gh pr create 创建 Pull Request。
+func CreatePullRequest(ctx context.Context, dir, title, body, baseBranch string) (*PRStatus, error) {
+	dir = strings.TrimSpace(dir)
+	title = strings.TrimSpace(title)
+	body = strings.TrimSpace(body)
+	baseBranch = strings.TrimSpace(baseBranch)
+	if dir == "" {
+		return nil, fmt.Errorf("工作目录不能为空")
+	}
+	if title == "" {
+		return nil, fmt.Errorf("PR 标题不能为空")
+	}
+	if _, err := exec.LookPath("gh"); err != nil {
+		return nil, fmt.Errorf("未检测到 gh CLI（请先执行 brew install gh && gh auth login）")
+	}
+
+	brCmd := exec.Command("git", "-C", dir, "rev-parse", "--abbrev-ref", "HEAD")
+	brOut, err := brCmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("读取当前分支失败: %w", err)
+	}
+	branch := strings.TrimSpace(string(brOut))
+	if branch == "" || branch == "HEAD" || branch == baseBranch {
+		return nil, fmt.Errorf("请先切出独立开发分支再创建 PR（当前分支 %s）", branch)
+	}
+
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	pushCtx, cancelPush := context.WithTimeout(ctx, 30*time.Second)
+	defer cancelPush()
+	pushCmd := exec.CommandContext(pushCtx, "git", "-C", dir, "push", "-u", "origin", "HEAD")
+	if out, err := pushCmd.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("git push 失败: %s", strings.TrimSpace(string(out)))
+	}
+
+	prCtx, cancelPR := context.WithTimeout(ctx, 30*time.Second)
+	defer cancelPR()
+	args := []string{"pr", "create", "--title", title, "--body", body}
+	if baseBranch != "" {
+		args = append(args, "--base", baseBranch)
+	}
+	prCmd := exec.CommandContext(prCtx, "gh", args...)
+	prCmd.Dir = dir
+	out, err := prCmd.CombinedOutput()
+	if err != nil {
+		return nil, fmt.Errorf("gh pr create 失败: %s", strings.TrimSpace(string(out)))
+	}
+	if st, _ := QueryPRStatus(ctx, dir, branch); st != nil {
+		return st, nil
+	}
+	outText := strings.TrimSpace(string(out))
+	st := &PRStatus{State: "OPEN", Title: title, URL: outText}
+	if m := prURLRe.FindStringSubmatch(outText); len(m) == 2 {
+		st.URL = m[0]
+		_, _ = fmt.Sscanf(m[1], "%d", &st.Number)
+	}
+	return st, nil
+}

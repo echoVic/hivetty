@@ -573,7 +573,8 @@ func (a *app) dialTermEntry(e *termEntry, wsDir string) {
 			Font:             a.terminalFont(),
 			Padding:          terminal.Padding{X: 10, Y: 8},
 			PaddingColor:     terminal.PaddingExtend,
-			Theme:            parallelTerminalTheme(),
+			Theme:            parallelTerminalThemeFor(a.activeDark),
+			DarkTheme:        parallelTerminalThemeFor(true),
 			OnClear: func(c terminal.Clear) bool {
 				if c == terminal.ClearScreen {
 					go func() { _ = conn.ClearScreen() }()
@@ -1458,9 +1459,10 @@ func compactTailPath(p string) string {
 }
 
 func (a *app) terminalWorkspace(c *ui.Context, t *ui.Theme, s *client.Workspace) {
+	pal := a.palette()
 	su := a.workspaceViewState(s)
 
-	ui.Column(c).Fill().Background(ui.Hex(tkTerminalBg)).Children(func() {
+	ui.Column(c).Fill().Background(ui.Hex(pal.TerminalBg)).Children(func() {
 		if len(s.Terminals) == 0 {
 			ui.Column(c).Grow(1).FillWidth().Center().Children(func() {
 				ui.Text(c, "工作区暂无终端").TextColor(t.TextMuted)
@@ -1513,6 +1515,7 @@ func (a *app) renderPaneTree(c *ui.Context, t *ui.Theme, s *client.Workspace, su
 }
 
 func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Workspace, su *workspaceUI, leaf *paneNode, multiPane, atTop, atLeft, atRight, hasTopAccent bool) {
+	pal := a.palette()
 	barH := float32(30)
 	if atTop {
 		barH = titleBarHeight
@@ -1529,12 +1532,12 @@ func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Workspace, 
 	}
 
 	row := ui.Row(c).FillWidth().Height(barH).Padding(0, 8, 0, leftPad).Gap(4).AlignItems(ui.Center).
-		Background(ui.Hex(tkSidebarBg)).BorderWidth(0, 0, 1, 0).BorderColor(t.Border)
+		Background(ui.Hex(pal.SidebarBg)).BorderWidth(0, 0, 1, 0).BorderColor(t.Border)
 	if atTop {
 		row = row.DragWindow()
 	}
 	if p, over := ui.DragOver[draggedTermTab](row); over && p.wid == s.ID && p.paneID != leaf.id {
-		row.BorderWidth(0, 0, 2, 0).BorderColor(ui.Hex(tkAccent))
+		row.BorderWidth(0, 0, 2, 0).BorderColor(ui.Hex(pal.Accent))
 	}
 	row.Children(func() {
 		if collapsedTopLeft {
@@ -1583,34 +1586,34 @@ func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Workspace, 
 					tab.Tooltip(tip)
 				}
 				if i == prevIdx {
-					tab.Background(ui.Hex(tkSurfaceSel))
+					tab.Background(ui.Hex(pal.SurfaceSel))
 				}
 				tab.Drag(draggedTermTab{wid: s.ID, paneID: leaf.id, tid: item.ID})
 				if tab.Dragging() {
 					tab.Opacity(0.55)
 				}
 				if p, over := ui.DragOver[draggedTermTab](tab); over && p.wid == s.ID && p.tid != item.ID {
-					tab.BorderWidth(0, 0, 0, 2).BorderColor(ui.Hex(tkAccent))
+					tab.BorderWidth(0, 0, 0, 2).BorderColor(ui.Hex(pal.Accent))
 				}
 				tab.Children(func() {
-					dotCol := ui.Hex(tkTextFaint)
+					dotCol := ui.Hex(pal.TextFaint)
 					switch {
 					case !alive || item.AgentState == "exited":
-						dotCol = ui.Hex(tkMuted)
+						dotCol = ui.Hex(pal.Muted)
 					case item.AgentState == "blocked":
-						dotCol = ui.Hex(tkWarn)
+						dotCol = ui.Hex(pal.Warn)
 					case item.AgentState == "error":
-						dotCol = ui.Hex(tkDanger)
+						dotCol = ui.Hex(pal.Danger)
 					case item.AgentState == "working":
-						dotCol = ui.Hex(tkAccent) // 进行中 = 薄荷
+						dotCol = ui.Hex(pal.Accent) // 进行中 = 薄荷
 					case item.AgentState == "done":
-						dotCol = ui.Hex(tkSuccess) // 完成 = 绿
+						dotCol = ui.Hex(pal.Success) // 完成 = 绿
 					}
 					ui.Text(c, "●").FontSize(8).TextColor(dotCol)
 					fg := t.TextMuted
 					tabW := uiWeightRegular
 					if i == prevIdx {
-						fg = ui.Hex(tkText)
+						fg = ui.Hex(pal.Text)
 						tabW = uiWeightMedium
 					}
 					dispLabel := label
@@ -1652,7 +1655,7 @@ func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Workspace, 
 
 		if su.zoomedPaneID == leaf.id && su.isSplit() {
 			ui.Button(c.Key("pane-unzoom-"+leaf.id), "缩放中 ⇧⌘↩").Height(22).Radius(radiusSm).FontSize(11).FontWeight(uiWeightMedium).
-				Background(ui.Hex(tkAccent).Alpha(0.18)).TextColor(ui.Hex(tkAccent)).
+				Background(ui.Hex(pal.Accent).Alpha(0.18)).TextColor(ui.Hex(pal.Accent)).
 				Tooltip("还原分屏布局 ⇧⌘Enter").
 				OnClick(func() { a.togglePaneZoom() })
 		}
@@ -1684,8 +1687,8 @@ func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Workspace, 
 				webBg := ui.Transparent
 				webFg := t.TextMuted
 				if a.webOpen {
-					webBg = ui.Hex(tkAccent).Alpha(0.18)
-					webFg = ui.Hex(tkAccent)
+					webBg = ui.Hex(pal.Accent).Alpha(0.18)
+					webFg = ui.Hex(pal.Accent)
 				}
 				webLbl := "Web"
 				if len(s.Ports) > 0 {
@@ -1707,8 +1710,8 @@ func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Workspace, 
 			diffBg := ui.Transparent
 			diffFg := t.TextMuted
 			if a.diffOpen {
-				diffBg = ui.Hex(tkAccent).Alpha(0.18)
-				diffFg = ui.Hex(tkAccent)
+				diffBg = ui.Hex(pal.Accent).Alpha(0.18)
+				diffFg = ui.Hex(pal.Accent)
 			}
 			ui.Button(c.Key("pane-diff"), "Diff").Height(24).Radius(radiusSm).FontSize(11).FontWeight(uiWeightMedium).
 				Background(diffBg).TextColor(diffFg).
@@ -1730,6 +1733,7 @@ func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Workspace, 
 }
 
 func (a *app) renderTermPane(c *ui.Context, t *ui.Theme, s *client.Workspace, su *workspaceUI, leaf *paneNode, tm *client.WorkspaceTerminal, multiPane, atTop, atLeft, atRight bool) {
+	pal := a.palette()
 	if tm == nil {
 		return
 	}
@@ -1744,14 +1748,14 @@ func (a *app) renderTermPane(c *ui.Context, t *ui.Theme, s *client.Workspace, su
 	}
 
 	hasTopAccent := hasNotifyRing || (multiPane && focused)
-	col := ui.Column(c.Key(fmt.Sprintf("pane-%s-%s", s.ID, leaf.id))).Fill().Background(ui.Hex(tkTerminalBg))
+	col := ui.Column(c.Key(fmt.Sprintf("pane-%s-%s", s.ID, leaf.id))).Fill().Background(ui.Hex(pal.TerminalBg))
 	if hasNotifyRing {
-		col.BorderWidth(2, 0, 0, 0).BorderColor(ui.Hex(tkNotify))
+		col.BorderWidth(2, 0, 0, 0).BorderColor(ui.Hex(pal.Notify))
 	} else if multiPane && focused {
-		col.BorderWidth(2, 0, 0, 0).BorderColor(ui.Hex(tkAccent))
+		col.BorderWidth(2, 0, 0, 0).BorderColor(ui.Hex(pal.Accent))
 	}
 	if p, over := ui.DragOver[draggedTermTab](col); over && p.wid == s.ID && p.paneID != leaf.id {
-		col.Border(2, ui.Hex(tkAccent))
+		col.Border(2, ui.Hex(pal.Accent))
 	}
 	if col.PressedInside() {
 		prevFocused := su.focusedPaneID
@@ -1786,7 +1790,7 @@ func (a *app) renderTermPane(c *ui.Context, t *ui.Theme, s *client.Workspace, su
 		}
 		if entry.err != "" {
 			ui.Column(c).Grow(1).FillWidth().Center().Gap(8).Children(func() {
-				ui.Text(c, "终端连接失败: "+entry.err).FontSize(12).TextColor(ui.Hex(tkDanger))
+				ui.Text(c, "终端连接失败: "+entry.err).FontSize(12).TextColor(ui.Hex(pal.Danger))
 				ui.PrimaryButton(c.Key("pane-retry-"+entry.key), "重试连接").Height(28).
 					OnClick(func() {
 						entry.err = ""
@@ -1824,12 +1828,13 @@ func (a *app) renderTermPane(c *ui.Context, t *ui.Theme, s *client.Workspace, su
 }
 
 func (a *app) termExitedBar(c *ui.Context, t *ui.Theme, s *client.Workspace, tm *client.WorkspaceTerminal, entry *termEntry, exitCode int) {
+	pal := a.palette()
 	statusCol := t.TextMuted
 	if exitCode != 0 {
-		statusCol = ui.Hex(tkDanger)
+		statusCol = ui.Hex(pal.Danger)
 	}
 	ui.Row(c.Key("term-exited-"+entry.key)).FillWidth().Height(36).Padding(0, 10, 0, 10).Gap(8).
-		AlignItems(ui.Center).Background(ui.Hex(tkSurface)).
+		AlignItems(ui.Center).Background(ui.Hex(pal.Surface)).
 		BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
 		ui.Text(c, "○").FontSize(11).TextColor(statusCol)
 		ui.Textf(c, "进程已退出 (code=%d)", exitCode).FontSize(12).TextColor(statusCol)
@@ -1874,7 +1879,7 @@ func (a *app) termExitedBar(c *ui.Context, t *ui.Theme, s *client.Workspace, tm 
 				archLabel = "归档 Worktree"
 			}
 			ui.Button(c.Key("term-exit-arch-"+entry.key), archLabel).Height(24).Radius(radiusSm).FontSize(11).
-				TextColor(ui.Hex(tkDanger)).
+				TextColor(ui.Hex(a.palette().Danger)).
 				OnClick(func() { a.archiveWorkspace(s.ID) })
 			return
 		}
@@ -1893,7 +1898,7 @@ func (a *app) terminalFindBar(c *ui.Context, term *terminal.Terminal) {
 	prevIdx := a.termMatchIdx
 	bar := ui.FindBar(c.Key("term-find-bar"), &a.termFinding, &a.termQuery, a.termSearch.Total, &a.termMatchIdx)
 	if a.termFinding {
-		bar.Material(glass.Glass{Style: glass.Regular, Tint: ui.Hex(tkSurface).Alpha(0.82)})
+		bar.Material(glass.Glass{Style: glass.Regular, Tint: ui.Hex(a.palette().Surface).Alpha(0.82)})
 	}
 	if !a.termFinding {
 		if a.termLastQuery != "" {

@@ -63,7 +63,7 @@ func (a *app) openWebPreview(rawURL string) {
 	if a.webView == nil || a.webView.IsDestroyed() {
 		wv, err := a.win.NewWebView(mygo.WebViewOptions{
 			URL:             u,
-			BackgroundColor: tkTerminalBg,
+			BackgroundColor: a.palette().TerminalBg,
 			Page:            mygo.PageOptions{Untrusted: true},
 		})
 		if err != nil {
@@ -87,12 +87,13 @@ func (a *app) openWebPreview(rawURL string) {
 }
 
 func (a *app) webPreviewDrawer(c *ui.Context, t *ui.Theme, s *client.Workspace) {
-	ui.Column(c).FillHeight().Background(ui.Hex(tkSurface)).
+	pal := a.palette()
+	ui.Column(c).FillHeight().Background(ui.Hex(pal.Surface)).
 		BorderWidth(0, 0, 0, 1).BorderColor(t.Border).Children(func() {
 		// 抽屉头（38px 与终端标签栏齐平）
 		ui.Row(c).FillWidth().Height(titleBarHeight).Padding(0, 10, 0, 12).Gap(6).AlignItems(ui.Center).
 			BorderWidth(0, 0, 1, 0).BorderColor(t.Border).DragWindow().Children(func() {
-			renderUIIcon(c, iconGlobe, 13, ui.Hex(tkAccent))
+			renderUIIcon(c, iconGlobe, 13, ui.Hex(pal.Accent))
 			ui.Text(c, "Web 预览").FontSize(13).FontWeight(uiWeightSemibold).Shrink(0)
 			if s != nil && len(s.Ports) > 0 {
 				limit := min(3, len(s.Ports))
@@ -104,8 +105,8 @@ func (a *app) webPreviewDrawer(c *ui.Context, t *ui.Theme, s *client.Workspace) 
 					pBg := ui.Transparent
 					pFg := t.TextMuted
 					if active {
-						pBg = ui.Hex(tkAccent).Alpha(0.18)
-						pFg = ui.Hex(tkAccent)
+						pBg = ui.Hex(pal.Accent).Alpha(0.18)
+						pFg = ui.Hex(pal.Accent)
 					}
 					ui.Button(c.Key(fmt.Sprintf("wv-port-%d", port)), lbl).Height(22).Radius(radiusXs).
 						FontSize(11).Font(uiMonoFontFamily).FontFeatures("tnum").
@@ -170,7 +171,7 @@ func (a *app) webPreviewDrawer(c *ui.Context, t *ui.Theme, s *client.Workspace) 
 		// 主页面区域
 		if a.webErr != "" {
 			ui.Column(c).Grow(1).FillWidth().Center().Gap(10).Padding(24).Children(func() {
-				ui.Text(c, a.webErr).FontSize(12).TextColor(ui.Hex(tkDanger))
+				ui.Text(c, a.webErr).FontSize(12).TextColor(ui.Hex(pal.Danger))
 				ui.PrimaryButton(c.Key("wv-retry"), "重新加载").OnClick(func() {
 					a.openWebPreview(a.webURL)
 				})
@@ -181,7 +182,7 @@ func (a *app) webPreviewDrawer(c *ui.Context, t *ui.Theme, s *client.Workspace) 
 			ui.WebView(c.Key("wv-surface"), a.webView).Grow(1).FillWidth()
 			return
 		}
-		ui.Column(c).Grow(1).FillWidth().Center().Gap(8).Padding(24).Background(ui.Hex(tkTerminalBg)).Children(func() {
+		ui.Column(c).Grow(1).FillWidth().Center().Gap(8).Padding(24).Background(ui.Hex(pal.TerminalBg)).Children(func() {
 			renderUIIcon(c, iconGlobe, 24, t.TextMuted)
 			ui.Text(c, a.webURL).FontSize(12).Font(uiMonoFontFamily).TextColor(t.TextMuted)
 			ui.Button(c.Key("wv-open-ext-empty"), "在浏览器打开").Disabled(a.skipDial).OnClick(func() {

@@ -116,13 +116,41 @@ type persistedWorkspaceUI struct {
 	PaneSeq       int            `json:"pane_seq,omitempty"`
 }
 
+type persistedSessionTerminal struct {
+	ID             string `json:"id"`
+	Role           string `json:"role,omitempty"`
+	Title          string `json:"title,omitempty"`
+	Cwd            string `json:"cwd,omitempty"`
+	AgentSessionID string `json:"agent_session_id,omitempty"`
+	ResumeAgent    string `json:"resume_agent,omitempty"`
+}
+
+type persistedSessionWorkspace struct {
+	ID             string                     `json:"id"`
+	Name           string                     `json:"name"`
+	Kind           string                     `json:"kind"`
+	Dir            string                     `json:"dir"`
+	Cwd            string                     `json:"cwd,omitempty"`
+	RepoRoot       string                     `json:"repo_root,omitempty"`
+	Branch         string                     `json:"branch,omitempty"`
+	BaseBranch     string                     `json:"base_branch,omitempty"`
+	Agent          string                     `json:"agent"`
+	AgentSessionID string                     `json:"agent_session_id,omitempty"`
+	ResumeAgent    string                     `json:"resume_agent,omitempty"`
+	Terminals      []persistedSessionTerminal `json:"terminals,omitempty"`
+	UI             *persistedWorkspaceUI      `json:"ui,omitempty"`
+}
+
 type persistedLayout struct {
 	Version         int                             `json:"version"`
 	SelectedWID     string                          `json:"selected_wid,omitempty"`
 	WorkspaceOrder  []string                        `json:"workspace_order,omitempty"`
 	LastDir         string                          `json:"last_dir,omitempty"`
 	SidebarOpen     *bool                           `json:"sidebar_open,omitempty"`
+	SidebarGrouped  *bool                           `json:"sidebar_grouped,omitempty"`
+	CollapsedRepos  []string                        `json:"collapsed_repos,omitempty"`
 	DiffTreeView    *bool                           `json:"diff_tree_view,omitempty"`
+	ThemeMode       string                          `json:"theme_mode,omitempty"`
 	LeftSize        float32                         `json:"left_size,omitempty"`
 	CenterPct       float32                         `json:"center_pct,omitempty"`
 	TermFontFamily  string                          `json:"term_font_family,omitempty"`
@@ -132,6 +160,7 @@ type persistedLayout struct {
 	TermFontThicken *bool                           `json:"term_font_thicken,omitempty"`
 	DisabledAgents  []string                        `json:"disabled_agents,omitempty"`
 	Workspaces      map[string]persistedWorkspaceUI `json:"workspaces,omitempty"`
+	SavedSessions   []persistedSessionWorkspace     `json:"saved_sessions,omitempty"`
 }
 
 func readLastWorkspaceDir(layoutPath string) string {
@@ -235,13 +264,17 @@ func (a *app) snapshotLayout() persistedLayout {
 	lig := a.currentTermLigatures()
 	thicken := a.currentTermThicken()
 	dt := a.diffTreeView
+	sg := a.sidebarGrouped
 	out := persistedLayout{
 		Version:         3,
 		SelectedWID:     a.selID,
 		WorkspaceOrder:  slices.Clone(a.workspaceOrder),
 		LastDir:         lastDir,
 		SidebarOpen:     &sb,
+		SidebarGrouped:  &sg,
+		CollapsedRepos:  a.sortedCollapsedRepos(),
 		DiffTreeView:    &dt,
+		ThemeMode:       normalizeThemeMode(a.themeMode),
 		LeftSize:        a.leftSize,
 		CenterPct:       a.centerPct,
 		TermFontFamily:  strings.TrimSpace(a.termFontFamily),
@@ -268,6 +301,12 @@ func (a *app) snapshotLayout() persistedLayout {
 			}
 		}
 	}
+	if len(a.workspaces) > 0 {
+		a.savedSessions = a.captureSessionSnapshots()
+	}
+	if len(a.savedSessions) > 0 {
+		out.SavedSessions = slices.Clone(a.savedSessions)
+	}
 	return out
 }
 
@@ -286,8 +325,29 @@ func (a *app) loadLayoutState() {
 	if st.SidebarOpen != nil {
 		a.sidebarOpen = *st.SidebarOpen
 	}
+	if st.SidebarGrouped != nil {
+		a.sidebarGrouped = *st.SidebarGrouped
+	}
+	if len(st.CollapsedRepos) > 0 {
+		if a.collapsedRepos == nil {
+			a.collapsedRepos = map[string]bool{}
+		}
+		for _, k := range st.CollapsedRepos {
+			if k = strings.TrimSpace(k); k != "" {
+				a.collapsedRepos[k] = true
+			}
+		}
+	}
 	if st.DiffTreeView != nil {
 		a.diffTreeView = *st.DiffTreeView
+	}
+	if strings.TrimSpace(st.ThemeMode) != "" {
+		a.themeMode = normalizeThemeMode(st.ThemeMode)
+		if a.themeMode == themeModeLight {
+			a.activeDark = false
+		} else if a.themeMode == themeModeDark {
+			a.activeDark = true
+		}
 	}
 	if st.LeftSize > 0 {
 		a.leftSize = clampSidebarWidth(st.LeftSize)
@@ -324,6 +384,9 @@ func (a *app) loadLayoutState() {
 				a.disabledAgents[key] = true
 			}
 		}
+	}
+	if len(st.SavedSessions) > 0 {
+		a.savedSessions = slices.Clone(st.SavedSessions)
 	}
 	if st.SelectedWID != "" {
 		a.selID = st.SelectedWID
