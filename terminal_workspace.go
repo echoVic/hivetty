@@ -500,12 +500,19 @@ func (a *app) dialTermEntry(e *termEntry, wsDir string) {
 		}
 		term, err := terminal.New(terminal.Options{
 			Conn:             conn,
+			ResizeByConn:     true,
 			NoExitMessage:    true,
 			ShellIntegration: false,
 			Font:             a.terminalFont(),
 			Padding:          terminal.Padding{X: 10, Y: 8},
 			PaddingColor:     terminal.PaddingExtend,
 			Theme:            parallelTerminalTheme(),
+			OnClear: func(c terminal.Clear) bool {
+				if c == terminal.ClearScreen {
+					go func() { _ = conn.ClearScreen() }()
+				}
+				return false
+			},
 			OnTitle: func(title string) {
 				title = strings.TrimSpace(title)
 				a.update(func() {
@@ -572,6 +579,7 @@ func (a *app) dialTermEntry(e *termEntry, wsDir string) {
 			})
 			return
 		}
+		conn.Attach(term)
 		a.update(func() {
 			cur, ok := a.termViews[key]
 			if !ok || cur.gen != gen {
@@ -1458,7 +1466,7 @@ func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Workspace, 
 					tab.Tooltip(tip)
 				}
 				if i == prevIdx {
-					tab.Background(ui.Hex(tkSurface)).Border(1, ui.Hex(tkBorderStrong))
+					tab.Background(ui.Hex(tkSurfaceSel))
 				}
 				tab.Children(func() {
 					dotCol := ui.Hex(tkTextFaint)

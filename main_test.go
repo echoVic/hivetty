@@ -505,8 +505,8 @@ func TestTerminalShortcutsTabsSplitAndZoom(t *testing.T) {
 
 	// 字体缩放上限/下限/重置
 	a.applyTermZoom(terminal.Zoom{Steps: 4})
-	if a.currentTermFontSize() != 17 {
-		t.Fatalf("放大 4 步应为 17，实际 %v", a.currentTermFontSize())
+	if a.currentTermFontSize() != defaultTermFontSize+4 {
+		t.Fatalf("放大 4 步应为 %v，实际 %v", defaultTermFontSize+4, a.currentTermFontSize())
 	}
 	a.applyTermZoom(terminal.Zoom{Steps: -100})
 	if a.currentTermFontSize() != minTermFontSize {
@@ -643,8 +643,9 @@ func TestLayoutPersistenceRoundTrip(t *testing.T) {
 	if b.sidebarOpen {
 		t.Errorf("持久化后的 sidebarOpen 应为 false")
 	}
-	if b.leftSize != 288 || b.currentTermFontSize() != 15 {
-		t.Errorf("期望 leftSize=288 fontSize=15，实际 leftSize=%v fontSize=%v", b.leftSize, b.currentTermFontSize())
+	wantFontSize := defaultTermFontSize + 2
+	if b.leftSize != 288 || b.currentTermFontSize() != wantFontSize {
+		t.Errorf("期望 leftSize=288 fontSize=%v，实际 leftSize=%v fontSize=%v", wantFontSize, b.leftSize, b.currentTermFontSize())
 	}
 	bsu := b.workspaceViewState(&liveWorkspaces[0])
 	if !bsu.isSplit() || len(bsu.leaves()) != 2 || bsu.root.pct != 62 {
@@ -1044,11 +1045,11 @@ func TestFontSettingsModalAndPersistence(t *testing.T) {
 
 	// 默认终端与 Diff 字体配置
 	tf := a.terminalFont()
-	if tf.Family != defaultCodeFontStack || tf.Size != 13 || tf.LineHeight != defaultTermLineHeight || tf.Thicken || len(tf.Features) != 0 {
+	if tf.Family != defaultCodeFontStack || tf.Size != defaultTermFontSize || tf.LineHeight != defaultTermLineHeight || !tf.Thicken || len(tf.Features) != 0 {
 		t.Fatalf("默认 terminalFont 异常: %+v", tf)
 	}
 	df := a.diffFont()
-	if df.Family != defaultCodeFontStack || df.Size != 12 || df.Features != "" {
+	if df.Family != defaultCodeFontStack || df.Size != defaultTermFontSize-1 || df.Features != "" {
 		t.Fatalf("默认 diffFont 异常: %+v", df)
 	}
 
@@ -1074,15 +1075,15 @@ func TestFontSettingsModalAndPersistence(t *testing.T) {
 		t.Fatalf("Esc 应关闭字体弹窗")
 	}
 
-	// 自定义字体偏好并持久化往返
+	// 自定义字体偏好并持久化往返（关闭 Thicken 与连字）
 	a.termFontFamily = "Fira Code"
 	a.termFontSize = 15
-	a.termLineHeight = 1.35
+	a.termLineHeight = 1.16
 	a.termLigaturesOff = true
-	a.termFontThicken = true
+	a.termFontThickenOff = true
 
 	tf2 := a.terminalFont()
-	if tf2.Family != "Fira Code, Menlo, PingFang SC" || tf2.Size != 15 || tf2.LineHeight != 1.35 || !tf2.Thicken {
+	if tf2.Family != "Fira Code, Menlo, PingFang SC" || tf2.Size != 15 || tf2.LineHeight != 1.16 || tf2.Thicken {
 		t.Fatalf("自定义 terminalFont 异常: %+v", tf2)
 	}
 	if len(tf2.Features) != 3 || tf2.Features[0] != "-calt" || tf2.Features[1] != "-liga" || tf2.Features[2] != "-dlig" {
@@ -1097,15 +1098,52 @@ func TestFontSettingsModalAndPersistence(t *testing.T) {
 	b := newTestWorkbench()
 	b.layoutPath = layoutFile
 	b.loadLayoutState()
-	if b.termFontFamily != "Fira Code" || b.currentTermFontSize() != 15 || b.currentTermLineHeight() != 1.35 || !b.termLigaturesOff || !b.termFontThicken {
-		t.Fatalf("字体设置持久化往返不一致: family=%q size=%v lh=%v ligOff=%v thicken=%v",
-			b.termFontFamily, b.currentTermFontSize(), b.currentTermLineHeight(), b.termLigaturesOff, b.termFontThicken)
+	if b.termFontFamily != "Fira Code" || b.currentTermFontSize() != 15 || b.currentTermLineHeight() != 1.16 || !b.termLigaturesOff || !b.termFontThickenOff {
+		t.Fatalf("字体设置持久化往返不一致: family=%q size=%v lh=%v ligOff=%v thickenOff=%v",
+			b.termFontFamily, b.currentTermFontSize(), b.currentTermLineHeight(), b.termLigaturesOff, b.termFontThickenOff)
 	}
 
 	b.resetFontSettings()
-	if b.termFontFamily != "" || b.currentTermFontSize() != defaultTermFontSize || b.currentTermLineHeight() != defaultTermLineHeight || b.termLigaturesOff || b.termFontThicken {
+	if b.termFontFamily != "" || b.currentTermFontSize() != defaultTermFontSize || b.currentTermLineHeight() != defaultTermLineHeight || b.termLigaturesOff || !b.currentTermThicken() {
 		t.Fatalf("resetFontSettings 后未回到默认: family=%q size=%v lh=%v ligOff=%v thicken=%v",
-			b.termFontFamily, b.currentTermFontSize(), b.currentTermLineHeight(), b.termLigaturesOff, b.termFontThicken)
+			b.termFontFamily, b.currentTermFontSize(), b.currentTermLineHeight(), b.termLigaturesOff, b.currentTermThicken())
+	}
+
+	// v1/v2 未改动字体配置应自动迁移到 v3 默认（13 pt / 1.06 / Thicken=true），自定义偏好则保留
+	v1Default := filepath.Join(t.TempDir(), "v1-default.json")
+	if err := os.WriteFile(v1Default, []byte(`{"version":1,"term_font_size":13,"term_line_height":1.24,"term_font_thicken":false}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	v1App := newTestWorkbench()
+	v1App.layoutPath = v1Default
+	v1App.loadLayoutState()
+	if v1App.currentTermFontSize() != defaultTermFontSize || v1App.currentTermLineHeight() != defaultTermLineHeight || !v1App.currentTermThicken() {
+		t.Fatalf("v1 默认字体应平滑升级到 v3 (%v / %v / thicken=true)，实际 %v / %v / thicken=%v",
+			defaultTermFontSize, defaultTermLineHeight, v1App.currentTermFontSize(), v1App.currentTermLineHeight(), v1App.currentTermThicken())
+	}
+
+	v2Default := filepath.Join(t.TempDir(), "v2-default.json")
+	if err := os.WriteFile(v2Default, []byte(`{"version":2,"term_font_size":13.5,"term_line_height":1.35,"term_font_thicken":false}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	v2App := newTestWorkbench()
+	v2App.layoutPath = v2Default
+	v2App.loadLayoutState()
+	if v2App.currentTermFontSize() != defaultTermFontSize || v2App.currentTermLineHeight() != defaultTermLineHeight || !v2App.currentTermThicken() {
+		t.Fatalf("v2 默认字体应平滑升级到 v3 (%v / %v / thicken=true)，实际 %v / %v / thicken=%v",
+			defaultTermFontSize, defaultTermLineHeight, v2App.currentTermFontSize(), v2App.currentTermLineHeight(), v2App.currentTermThicken())
+	}
+
+	v1Custom := filepath.Join(t.TempDir(), "v1-custom.json")
+	if err := os.WriteFile(v1Custom, []byte(`{"version":1,"term_font_size":15,"term_line_height":1.15}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	v1CustomApp := newTestWorkbench()
+	v1CustomApp.layoutPath = v1Custom
+	v1CustomApp.loadLayoutState()
+	if v1CustomApp.currentTermFontSize() != 15 || v1CustomApp.currentTermLineHeight() != 1.15 {
+		t.Fatalf("v1 用户自定义字号行高应保留 (15 / 1.15)，实际 %v / %v",
+			v1CustomApp.currentTermFontSize(), v1CustomApp.currentTermLineHeight())
 	}
 }
 

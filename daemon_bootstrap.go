@@ -19,6 +19,7 @@ import (
 
 	"github.com/echoVic/hivetty/client"
 	"github.com/echoVic/hivetty/engine"
+	"github.com/echoVic/hivetty/engine/vtscreen"
 	"github.com/echoVic/hivetty/server"
 )
 
@@ -291,6 +292,9 @@ func isLoopbackAddr(addr string) bool {
 }
 
 func buildDaemonComponents(repoDir, listenAddr string) (*engine.Orchestrator, *engine.WorkspaceManager, error) {
+	if err := vtscreen.Register(); err != nil {
+		log.Printf("hivettyd: libghostty-vt 屏幕快照不可用，回退为 raw scrollback: %v", err)
+	}
 	orch, err := engine.New(repoDir)
 	if err != nil {
 		return nil, nil, err

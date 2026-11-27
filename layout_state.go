@@ -143,7 +143,7 @@ func (a *app) snapshotLayout() persistedLayout {
 	lig := a.currentTermLigatures()
 	thicken := a.currentTermThicken()
 	out := persistedLayout{
-		Version:         1,
+		Version:         3,
 		SelectedWID:     a.selID,
 		LastDir:         lastDir,
 		SidebarOpen:     &sb,
@@ -193,20 +193,25 @@ func (a *app) loadLayoutState() {
 	if st.CenterPct > 0 && st.CenterPct < 100 {
 		a.centerPct = clampDiffPct(st.CenterPct)
 	}
+	untouchedLegacyFont := strings.TrimSpace(st.TermFontFamily) == "" &&
+		((st.Version < 2 && abs32(st.TermFontSize-13) < 0.01 && abs32(st.TermLineHeight-1.24) < 0.01) ||
+			(st.Version == 2 && abs32(st.TermFontSize-13.5) < 0.01 && abs32(st.TermLineHeight-1.35) < 0.01))
 	if strings.TrimSpace(st.TermFontFamily) != "" {
 		a.termFontFamily = strings.TrimSpace(st.TermFontFamily)
 	}
-	if st.TermFontSize >= minTermFontSize && st.TermFontSize <= maxTermFontSize {
-		a.termFontSize = st.TermFontSize
-	}
-	if st.TermLineHeight >= minTermLineHeight && st.TermLineHeight <= maxTermLineHeight {
-		a.termLineHeight = st.TermLineHeight
+	if !untouchedLegacyFont {
+		if st.TermFontSize >= minTermFontSize && st.TermFontSize <= maxTermFontSize {
+			a.termFontSize = st.TermFontSize
+		}
+		if st.TermLineHeight >= minTermLineHeight && st.TermLineHeight <= maxTermLineHeight {
+			a.termLineHeight = st.TermLineHeight
+		}
+		if st.TermFontThicken != nil {
+			a.termFontThickenOff = !*st.TermFontThicken
+		}
 	}
 	if st.TermLigatures != nil {
 		a.termLigaturesOff = !*st.TermLigatures
-	}
-	if st.TermFontThicken != nil {
-		a.termFontThicken = *st.TermFontThicken
 	}
 	if st.SelectedWID != "" {
 		a.selID = st.SelectedWID

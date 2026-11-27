@@ -116,7 +116,13 @@ func parallelTerminalTheme() *terminal.Theme {
 	tt.Foreground = ui.Hex(tkText)
 	tt.Cursor = ui.Hex(tkAccent)
 	tt.CursorText = ui.Hex(tkAccentText)
-	tt.Selection = ui.Hex(tkAccent).Alpha(0.25)
+	tt.Selection = ui.Hex(tkAccent).Alpha(0.28)
+	tt.Palette = [16]ui.Color{
+		ui.Hex(tkAnsi0), ui.Hex(tkAnsi1), ui.Hex(tkAnsi2), ui.Hex(tkAnsi3),
+		ui.Hex(tkAnsi4), ui.Hex(tkAnsi5), ui.Hex(tkAnsi6), ui.Hex(tkAnsi7),
+		ui.Hex(tkAnsi8), ui.Hex(tkAnsi9), ui.Hex(tkAnsi10), ui.Hex(tkAnsi11),
+		ui.Hex(tkAnsi12), ui.Hex(tkAnsi13), ui.Hex(tkAnsi14), ui.Hex(tkAnsi15),
+	}
 	return tt
 }
 
@@ -168,7 +174,7 @@ type app struct {
 	termFontSize       float32
 	termLineHeight     float32
 	termLigaturesOff   bool
-	termFontThicken    bool
+	termFontThickenOff bool
 	fontOpen           bool
 	fontCatalog        []string
 	fontCatalogLoaded  bool
@@ -1508,8 +1514,6 @@ func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, s *client.Workspace) {
 		bg = ui.Hex(tkSurfaceSel)
 	case s.AgentState == "blocked":
 		bg = ui.Hex(tkHoneyBg)
-	case unread:
-		bg = ui.Hex(tkNotifyBg)
 	case row.Hovered():
 		bg = ui.Hex(tkSurfaceHov)
 	}
@@ -1521,15 +1525,14 @@ func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, s *client.Workspace) {
 		tip += " (" + s.StateReason.Rule + ")"
 	}
 
-	card := ui.Row(c).FillWidth().Radius(t.Radius).Background(bg).Padding(9, 10, 9, 10).Tooltip(tip)
+	card := ui.Row(c).FillWidth().Radius(t.Radius).Background(bg).Padding(10, 12, 10, 12).Tooltip(tip)
 	switch {
 	case sel:
-		card = card.BorderWidth(0, 0, 0, 2).BorderColor(ui.Hex(tkAccent))
+		card = card.Border(1, ui.Hex(tkSelTrack))
 	case s.AgentState == "blocked":
 		card = card.BorderWidth(0, 0, 0, 2).BorderColor(ui.Hex(tkHoney))
-	case unread:
-		card = card.Border(1.5, ui.Hex(tkNotify))
 	}
+	_ = unread
 	card.PopoverMenu(func(m *ui.Menu) {
 		if m.Item("新开终端标签页").Chosen() {
 			a.addShellTab(s.ID)
@@ -1565,15 +1568,13 @@ func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, s *client.Workspace) {
 	titleCol := ui.Hex(tkText)
 	subCol := ui.Hex(tkMuted)
 	branchCol := ui.Hex(tkBranch)
-	portCol := ui.Hex(tkPort)
-	notifyCol := ui.Hex(tkNotifyText)
 	if sel {
 		titleCol = ui.Hex(tkSelTitle)
 		subCol = ui.Hex(tkSelSub)
 		branchCol = ui.Hex(tkSelBranch)
-		portCol = ui.Hex(tkPortSel)
-		notifyCol = ui.Hex(tkNotifyTextSel)
 	}
+	portCol := subCol
+	notifyCol := subCol
 
 	notifySummary := ""
 	if s.LastNotify != nil {
@@ -1601,7 +1602,7 @@ func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, s *client.Workspace) {
 	portsStr := formatPortsCompact(s.Ports)
 
 	card.Children(func() {
-		ui.Column(c).Gap(3).Grow(1).Children(func() {
+		ui.Column(c).Gap(4).Grow(1).Children(func() {
 			// 第 1 行：粗体工作区标题 + 右侧未读/多标签/评审角标 + 悬浮关闭按钮
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				title := s.Name
@@ -1635,8 +1636,11 @@ func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, s *client.Workspace) {
 				ui.Text(c, notifySummary).FontSize(11).TextColor(notifyCol).SingleLine()
 			}
 
-			// 第 3 行：语义状态（🔐 Permission / ✕ Error / ✳ Working 65% / ✓ Done / ● Idle）+ Agent 徽标 + Hook/7501/进程摘要
+			// 第 3 行：语义状态（🔐 Permission / ✕ Error / ✳ Working 65% / ✓ Done / ● Idle）+ 中性 Agent 徽标 + Hook/7501/进程摘要
 			sym, stLabel, stCol := cmuxStateMeta(s.AgentState, s.StatusKind, s.StatusProgress)
+			if sel && (s.AgentState == "" || s.AgentState == "idle" || s.AgentState == "exited") {
+				stCol = subCol
+			}
 			badgeAgent := s.Agent
 			if badgeAgent == "" || badgeAgent == "shell" {
 				badgeAgent = s.DetectedAgent
@@ -1648,15 +1652,14 @@ func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, s *client.Workspace) {
 			if extra == "" && s.ActiveCmd != "" && !strings.EqualFold(s.ActiveCmd, badgeAgent) {
 				extra = s.ActiveCmd
 			}
-			ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, sym+" "+stLabel).FontSize(11).FontWeight(uiWeightMedium).TextColor(stCol)
+			ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, sym+" "+stLabel).FontSize(11).FontWeight(uiWeightMedium).TextColor(stCol).SingleLine().Shrink(0)
 				if badgeAgent != "" && badgeAgent != "shell" {
-					agCol := agentBadgeColor(badgeAgent)
 					ui.Text(c, "["+badgeAgent+"]").FontSize(10).FontWeight(uiWeightMedium).
-						Font(uiMonoFontFamily).TextColor(agCol)
+						Font(uiMonoFontFamily).TextColor(subCol).SingleLine().Shrink(0)
 				}
 				if extra != "" {
-					ui.Text(c, "· "+shortenTabTitle(extra, 28)).FontSize(11).TextColor(ui.Hex(tkAccent)).SingleLine()
+					ui.Text(c, "· "+shortenTabTitle(extra, 28)).FontSize(11).TextColor(subCol).SingleLine().Grow(1)
 				}
 			})
 
@@ -1691,34 +1694,30 @@ func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, s *client.Workspace) {
 						}
 						lbl = shortenTabTitle(lbl, 12)
 						ui.Row(c).Gap(3).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, "●").FontSize(7).TextColor(subCol)
+							ui.Text(c, "●").FontSize(7).TextColor(subCol).Shrink(0)
 							ui.Text(c, lbl).FontSize(10).TextColor(subCol).SingleLine()
 						})
 					}
 					if len(s.SubTasks) > limit {
-						ui.Textf(c, "+%d", len(s.SubTasks)-limit).FontSize(10).TextColor(subCol)
+						ui.Textf(c, "+%d", len(s.SubTasks)-limit).FontSize(10).TextColor(subCol).Shrink(0)
 					}
 				})
 			}
 
-			// 第 4..N 行：每个活跃窗格的分支（含 dirty * + 首行 Orca Diff 徽章）与完整路径
+			// 第 4..N 行：每个活跃窗格的分支（含 dirty * + 首行中性 Diff 计数）与完整路径
 			for idx, ent := range dirs {
 				if ent.Branch != "" {
 					br := ent.Branch
 					if ent.Dirty {
 						br += "*"
 					}
-					bc := branchCol
-					if s.Kind == "worktree" && !sel {
-						bc = ui.Hex(tkAccent)
-					}
 					if idx == 0 && (s.DiffAdd > 0 || s.DiffDel > 0 || s.DiffFiles > 0) {
 						ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, br).FontSize(11).Font(uiMonoFontFamily).TextColor(bc).SingleLine().Grow(1)
+							ui.Text(c, br).FontSize(11).Font(uiMonoFontFamily).TextColor(branchCol).SingleLine().Grow(1)
 							a.sidebarDiffBadge(c, s, sel)
 						})
 					} else {
-						ui.Text(c, br).FontSize(11).Font(uiMonoFontFamily).TextColor(bc).SingleLine()
+						ui.Text(c, br).FontSize(11).Font(uiMonoFontFamily).TextColor(branchCol).SingleLine()
 					}
 				}
 				if ent.Cwd != "" {
@@ -1741,33 +1740,20 @@ func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, s *client.Workspace) {
 
 func (a *app) sidebarDiffBadge(c *ui.Context, s *client.Workspace, sel bool) {
 	wid := s.ID
-	bg := ui.Hex(tkSurface)
-	addCol := ui.Hex(tkDiffAdd)
-	delCol := ui.Hex(tkDiffDel)
+	txtCol := ui.Hex(tkMuted)
 	if sel {
-		bg = ui.Hex(tkSelBadgeBg)
+		txtCol = ui.Hex(tkSelSub)
 	}
 	label := fmt.Sprintf("%d 文件", s.DiffFiles)
 	if s.DiffAdd > 0 || s.DiffDel > 0 {
 		label = fmt.Sprintf("+%d −%d", s.DiffAdd, s.DiffDel)
 	}
 	tip := fmt.Sprintf("%d 个文件改动 (+%d −%d) · 点击打开 Diff 评审", s.DiffFiles, s.DiffAdd, s.DiffDel)
-	btn := ui.ButtonBase(c.Key("sb-diff-"+wid)).Height(16).Shrink(0).Padding(0, 5, 0, 5).Gap(3).Radius(radiusXs).
-		Background(bg).AlignItems(ui.Center).Label(label).Tooltip(tip)
+	btn := ui.ButtonBase(c.Key("sb-diff-"+wid)).Height(16).Shrink(0).Padding(0, 4, 0, 4).Gap(3).Radius(radiusXs).
+		Background(ui.Transparent).AlignItems(ui.Center).Label(label).Tooltip(tip)
 	btn.Children(func() {
-		if s.DiffAdd > 0 || s.DiffDel > 0 {
-			if s.DiffAdd > 0 {
-				ui.Textf(c, "+%d", s.DiffAdd).FontSize(10).FontWeight(uiWeightMedium).
-					Font(uiMonoFontFamily).FontFeatures("tnum").TextColor(addCol)
-			}
-			if s.DiffDel > 0 {
-				ui.Textf(c, "−%d", s.DiffDel).FontSize(10).FontWeight(uiWeightMedium).
-					Font(uiMonoFontFamily).FontFeatures("tnum").TextColor(delCol)
-			}
-		} else {
-			ui.Text(c, label).FontSize(10).FontWeight(uiWeightMedium).
-				Font(uiMonoFontFamily).FontFeatures("tnum").TextColor(addCol)
-		}
+		ui.Text(c, label).FontSize(10).FontWeight(uiWeightMedium).
+			Font(uiMonoFontFamily).FontFeatures("tnum").TextColor(txtCol)
 	})
 	if btn.Clicked() {
 		a.selectWorkspace(wid)

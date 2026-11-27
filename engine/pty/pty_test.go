@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -425,5 +426,161 @@ func TestMergeEnvStripsForeignTerminalShimsAndVars(t *testing.T) {
 	}
 	if got["TERM_PROGRAM"] != "hivetty" {
 		t.Fatalf("TERM_PROGRAM = %q, want hivetty", got["TERM_PROGRAM"])
+	}
+}
+
+type mockScreen struct {
+	mu      sync.Mutex
+	cols    int
+	rows    int
+	buf     bytes.Buffer
+	cleared bool
+	closed  bool
+}
+
+func (m *mockScreen) Write(p []byte) {
+	m.mu.Lock()
+	m.buf.Write(p)
+	m.mu.Unlock()
+}
+
+func (m *mockScreen) Resize(cols, rows int) {
+	m.mu.Lock()
+	m.cols, m.rows = cols, rows
+	m.mu.Unlock()
+}
+
+func (m *mockScreen) Snapshot() []byte {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]byte(nil), m.buf.Bytes()...)
+}
+
+func (m *mockScreen) ClearScreen() bool {
+	m.mu.Lock()
+	m.cleared = true
+	m.buf.Reset()
+	m.mu.Unlock()
+	return true
+}
+
+func (m *mockScreen) Close() error {
+	m.mu.Lock()
+	m.closed = true
+	m.mu.Unlock()
+	return nil
+}
+
+func TestSubscribeStreamOrderingAndMockScreen(t *testing.T) {
+	var scrMu sync.Mutex
+	var scr *mockScreen
+	SetScreenFactory(func(cols, rows int) (ScreenEmulator, error) {
+		scrMu.Lock()
+		scr = &mockScreen{cols: cols, rows: rows}
+		scrMu.Unlock()
+		return scr, nil
+	})
+	defer SetScreenFactory(nil)
+
+	s, err := Spawn(t.TempDir(), nil, 108, 34, []string{"sh"})
+	if err != nil {
+		t.Fatalf("Spawn: %v", err)
+	}
+	defer s.Close()
+
+	if _, err := s.Write([]byte("echo stream-snap-1\n")); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if bytes.Contains(s.Scrollback(), []byte("stream-snap-1")) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err := s.Resize(112, 38); err != nil {
+		t.Fatalf("Resize: %v", err)
+	}
+
+	snap, cols, rows, format, ch, unsub := s.SubscribeStream()
+	defer unsub()
+
+	if format != "snapshot" {
+		t.Fatalf("format = %q, 期望 snapshot", format)
+	}
+	if cols != 112 || rows != 38 {
+		t.Fatalf("SubscribeStream size = %dx%d, 期望 112x38", cols, rows)
+	}
+	if !bytes.Contains(snap, []byte("stream-snap-1")) {
+		t.Fatalf("snapshot 未包含历史输出: %q", snap)
+	}
+
+	if err := s.Resize(90, 26); err != nil {
+		t.Fatalf("Resize 2: %v", err)
+	}
+	if _, err := s.Write([]byte("echo stream-live-2\n")); err != nil {
+		t.Fatalf("Write 2: %v", err)
+	}
+
+	sawResize := false
+	sawData := false
+	var afterResize bytes.Buffer
+	timeout := time.After(3 * time.Second)
+	for !(sawResize && sawData) {
+		select {
+		case <-timeout:
+			t.Fatalf("等待流事件超时: sawResize=%v sawData=%v afterResize=%q", sawResize, sawData, afterResize.Bytes())
+		case ev, ok := <-ch:
+			if !ok {
+				t.Fatal("streamCh 意外关闭")
+			}
+			if ev.Cols > 0 || ev.Rows > 0 {
+				if ev.Cols == 90 && ev.Rows == 26 {
+					sawResize = true
+				}
+				continue
+			}
+			if sawResize {
+				afterResize.Write(ev.Data)
+				if bytes.Contains(afterResize.Bytes(), []byte("stream-live-2")) {
+					sawData = true
+				}
+			} else if bytes.Contains(ev.Data, []byte("stream-live-2")) {
+				t.Fatalf("stream-live-2 出现在 Resize(90,26) 事件之前")
+			}
+		}
+	}
+
+	unsub()
+	s.mu.Lock()
+	remainingSubs := len(s.streamSubs)
+	s.mu.Unlock()
+	if remainingSubs != 0 {
+		t.Fatalf("unsub 后 streamSubs 应为空，实际 %d", remainingSubs)
+	}
+
+	_ = s.Close()
+	scrMu.Lock()
+	closed := scr != nil && scr.closed
+	scrMu.Unlock()
+	if !closed {
+		t.Fatal("Session.Close 应关闭 ScreenEmulator")
+	}
+}
+
+func TestTrimWrappedRawScrollback(t *testing.T) {
+	if got := TrimWrappedRawScrollback(nil); got != nil {
+		t.Fatalf("nil 输入应返回 nil，实际 %q", got)
+	}
+	midCSI := []byte("38;2;1;2;3mfoo\nbar\nbaz")
+	got := string(TrimWrappedRawScrollback(midCSI))
+	if got != "\x1b[0mbar\nbaz" {
+		t.Fatalf("TrimWrappedRawScrollback(midCSI) = %q, want %q", got, "\x1b[0mbar\nbaz")
+	}
+	// 无换行时应跳过 UTF-8 续字节与残缺 CSI 参数并补 \x1b[0m
+	noNL := append([]byte{0x80, 0xBF}, []byte("38;5;12mhello")...)
+	gotNoNL := string(TrimWrappedRawScrollback(noNL))
+	if gotNoNL != "\x1b[0mhello" {
+		t.Fatalf("TrimWrappedRawScrollback(noNL) = %q, want %q", gotNoNL, "\x1b[0mhello")
 	}
 }

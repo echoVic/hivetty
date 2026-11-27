@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"slices"
 	"sort"
 	"strings"
@@ -18,28 +19,30 @@ const (
 	minTermFontSize     = float32(9)
 	maxTermFontSize     = float32(28)
 
-	defaultTermLineHeight = float32(1.24)
+	defaultTermLineHeight = float32(1.06)
 	minTermLineHeight     = float32(1.0)
 	maxTermLineHeight     = float32(1.6)
 
-	// defaultCodeFontStack 优先使用高质量现代编码字体（若本机已安装如 Fira Code / JetBrains Mono），
-	// 未安装时平滑回退到 macOS 原生 SF Mono（"monospace"）、Menlo 与 PingFang SC。
-	defaultCodeFontStack = "JetBrains Mono, Fira Code, Maple Mono, Cascadia Code, Geist Mono, IBM Plex Mono, monospace, Menlo, PingFang SC"
+	// defaultCodeFontStack 默认使用 macOS 原生 SF Mono（"monospace"）、Menlo 与 PingFang SC，
+	// 保持中英文灰度与 UI 界面协调一致；Fira Code / JetBrains Mono 等由用户在设置中手动选用。
+	defaultCodeFontStack = "monospace, Menlo, PingFang SC"
 
 	// uiMonoFontFamily 用于侧栏角标、快捷键、Diff 计数与端口号等 UI 等宽元信息，
 	// 直接采用系统 SF Mono（monospace）+ PingFang SC 保证与 SF Pro 界面视觉统一。
 	uiMonoFontFamily = "monospace, PingFang SC"
 
-	fontOptionAuto       = "智能优选 (自动编码字体)"
+	fontOptionAuto       = "系统默认 (SF Mono / Menlo)"
 	fontOptionSystemMono = "SF Mono (系统等宽)"
 )
 
 var (
-	termLineHeightPresets = []float32{1.15, 1.24, 1.35}
+	termLineHeightPresets = []float32{1.00, 1.06, 1.16}
 	preferredMonoFamilies = []string{
+		"Sarasa Mono SC",
+		"Maple Mono NF CN",
+		"Maple Mono",
 		"JetBrains Mono",
 		"Fira Code",
-		"Maple Mono",
 		"Cascadia Code",
 		"Geist Mono",
 		"IBM Plex Mono",
@@ -85,7 +88,7 @@ func (a *app) currentTermLigatures() bool {
 }
 
 func (a *app) currentTermThicken() bool {
-	return a.termFontThicken
+	return !a.termFontThickenOff
 }
 
 func (a *app) codeFontFamily() string {
@@ -148,7 +151,7 @@ func (a *app) resetFontSettings() {
 	a.termFontSize = defaultTermFontSize
 	a.termLineHeight = defaultTermLineHeight
 	a.termLigaturesOff = false
-	a.termFontThicken = false
+	a.termFontThickenOff = false
 	a.applyTerminalFontAll()
 }
 
@@ -244,6 +247,12 @@ func parseFontOption(opt string) string {
 	}
 }
 
+func formatFontSizePt(sz float32) string {
+	s := fmt.Sprintf("%.1f", sz)
+	s = strings.TrimSuffix(s, ".0")
+	return s + " pt"
+}
+
 func closestLineHeightIdx(lh float32) int {
 	best := 1
 	bestDiff := float32(999)
@@ -297,20 +306,20 @@ func (a *app) fontSettingsModal(c *ui.Context, t *ui.Theme) {
 				ui.Button(c.Key("font-dec"), "−").Size(28, 26).Radius(radiusSm).
 					Disabled(curSize <= minTermFontSize).
 					OnClick(func() { a.applyTermZoom(terminal.Zoom{Steps: -1}) })
-				ui.Textf(c, "%.0f pt", curSize).FontSize(13).Font(uiMonoFontFamily).
-					FontFeatures("tnum").FontWeight(uiWeightMedium).Width(56).Center()
+				ui.Text(c, formatFontSizePt(curSize)).FontSize(13).Font(uiMonoFontFamily).
+					FontFeatures("tnum").FontWeight(uiWeightMedium).Width(62).Center()
 				ui.Button(c.Key("font-inc"), "+").Size(28, 26).Radius(radiusSm).
 					Disabled(curSize >= maxTermFontSize).
 					OnClick(func() { a.applyTermZoom(terminal.Zoom{Steps: 1}) })
 				ui.Spacer(c)
-				ui.Button(c.Key("font-size-reset"), "重置 13 pt").Height(26).Radius(radiusSm).FontSize(11).
+				ui.Button(c.Key("font-size-reset"), "重置 "+formatFontSizePt(defaultTermFontSize)).Height(26).Radius(radiusSm).FontSize(11).
 					Disabled(curSize == defaultTermFontSize).
 					OnClick(func() { a.applyTermZoom(terminal.Zoom{Reset: true}) })
 			})
 		})
 
 		ui.Field(c, "行高", func() {
-			seg := ui.Segmented(c.Key("font-lh"), &lhIdx, "紧凑 1.15", "舒适 1.24", "宽松 1.35").
+			seg := ui.Segmented(c.Key("font-lh"), &lhIdx, "紧凑 1.00", "舒适 1.06", "宽松 1.16").
 				FillEqually().Label("终端行高")
 			if seg.Changed() && lhIdx >= 0 && lhIdx < len(termLineHeightPresets) {
 				a.termLineHeight = termLineHeightPresets[lhIdx]
@@ -326,7 +335,7 @@ func (a *app) fontSettingsModal(c *ui.Context, t *ui.Theme) {
 			}
 			ui.Toggle(c.Key("font-thicken"), &thicken, "字体加粗平滑 (macOS)").FontSize(12)
 			if thicken != a.currentTermThicken() {
-				a.termFontThicken = thicken
+				a.termFontThickenOff = !thicken
 				a.applyTerminalFontAll()
 			}
 		})

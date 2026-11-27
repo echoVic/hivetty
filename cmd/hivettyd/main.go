@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/echoVic/hivetty/engine"
+	"github.com/echoVic/hivetty/engine/vtscreen"
 	"github.com/echoVic/hivetty/server"
 )
 
@@ -82,6 +83,10 @@ func main() {
 		log.Fatalf("hivettyd: %v", err)
 	}
 	log.Printf("hivettyd: 已注册 agents: %s", agentNames(agents))
+
+	if err := vtscreen.Register(); err != nil {
+		log.Printf("hivettyd: libghostty-vt 屏幕快照不可用，回退为 raw scrollback: %v", err)
+	}
 
 	addr := fmt.Sprintf("127.0.0.1:%d", *port)
 	wm := engine.NewWorkspaceManager(orch, agents)

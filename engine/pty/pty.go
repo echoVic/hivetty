@@ -4,6 +4,7 @@
 package pty
 
 import (
+	"bytes"
 	"fmt"
 	"net/url"
 	"os"
@@ -19,23 +20,70 @@ import (
 	"github.com/creack/pty"
 )
 
+// ScreenEmulator 为 daemon 持有的服务端终端屏幕仿真器，用于在 WS 重连时直接导出
+// 精确的 VT 状态快照（含 scrollback、软换行、样式、光标、备用屏与模式），避免原始字节回放错乱。
+type ScreenEmulator interface {
+	Write(p []byte)
+	Resize(cols, rows int)
+	Snapshot() []byte
+	ClearScreen() bool
+	Close() error
+}
+
+var (
+	screenFactoryMu sync.RWMutex
+	screenFactory   func(cols, rows int) (ScreenEmulator, error)
+)
+
+// SetScreenFactory 注册服务端终端仿真器构造工厂；传 nil 可关闭屏幕快照（测试/降级）。
+func SetScreenFactory(fn func(cols, rows int) (ScreenEmulator, error)) {
+	screenFactoryMu.Lock()
+	screenFactory = fn
+	screenFactoryMu.Unlock()
+}
+
+func newScreen(cols, rows int) ScreenEmulator {
+	screenFactoryMu.RLock()
+	fn := screenFactory
+	screenFactoryMu.RUnlock()
+	if fn == nil {
+		return nil
+	}
+	scr, err := fn(cols, rows)
+	if err != nil {
+		return nil
+	}
+	return scr
+}
+
+// StreamEvent 表示服务端有序终端流事件：要么是一段 PTY 字节（Data），
+// 要么是一次尺寸变更通知（Cols/Rows > 0），保证重连与实时订阅中字节与尺寸严格同序。
+type StreamEvent struct {
+	Data []byte
+	Cols int
+	Rows int
+}
+
 // Session 是一个由 daemon 持有的 PTY 会话。
 type Session struct {
-	mu         sync.Mutex
-	ptmx       *os.File
-	cmd        *exec.Cmd
-	cols       int
-	rows       int
-	cwd        string
-	title      string
-	osc        oscParser
-	scroll     *ringBuf
-	subs       map[chan []byte]struct{}
-	ctrlSubs   map[chan CtrlMsg]struct{}
-	exited     bool
-	exitCode   int
-	done       chan struct{}
-	cleanupDir string
+	mu           sync.Mutex
+	ptmx         *os.File
+	cmd          *exec.Cmd
+	cols         int
+	rows         int
+	cwd          string
+	title        string
+	osc          oscParser
+	scroll       *ringBuf
+	screen       ScreenEmulator
+	screenClosed bool
+	subs         map[chan []byte]struct{}
+	streamSubs   map[chan StreamEvent]struct{}
+	ctrlSubs     map[chan CtrlMsg]struct{}
+	exited       bool
+	exitCode     int
+	done         chan struct{}
+	cleanupDir   string
 
 	// totalWritten / lastOutputAt / lastInputAt 与 OSC 133/7501 状态记录输出与命令/程序活跃度。
 	totalWritten  int64
@@ -89,7 +137,9 @@ func Spawn(dir string, env []string, cols, rows int, argv []string) (*Session, e
 		rows:       rows,
 		cwd:        dir,
 		scroll:     newRingBuf(1 << 20),
+		screen:     newScreen(cols, rows),
 		subs:       make(map[chan []byte]struct{}),
+		streamSubs: make(map[chan StreamEvent]struct{}),
 		ctrlSubs:   make(map[chan CtrlMsg]struct{}),
 		done:       make(chan struct{}),
 		cleanupDir: cleanupDir,
@@ -341,6 +391,9 @@ func (s *Session) copyLoop() {
 			reply7501 := false
 			s.mu.Lock()
 			s.scroll.Write(data)
+			if s.screen != nil && !s.screenClosed {
+				s.screen.Write(data)
+			}
 			s.totalWritten += int64(n)
 			s.lastOutputAt = now
 			if cwd, title, osc133s, osc7501s := s.osc.feed(data); cwd != "" || title != "" || len(osc133s) > 0 || len(osc7501s) > 0 {
@@ -392,6 +445,15 @@ func (s *Session) copyLoop() {
 					delete(s.subs, ch)
 				}
 			}
+			ev := StreamEvent{Data: data}
+			for ch := range s.streamSubs {
+				select {
+				case ch <- ev:
+				default:
+					close(ch)
+					delete(s.streamSubs, ch)
+				}
+			}
 			s.mu.Unlock()
 			if reply7501 {
 				// 能力探测回包直接写底层 ptmx，避免伪造 lastInputAt 干扰状态检测。
@@ -422,6 +484,10 @@ func (s *Session) waitLoop() {
 		close(ch)
 		delete(s.subs, ch)
 	}
+	for ch := range s.streamSubs {
+		close(ch)
+		delete(s.streamSubs, ch)
+	}
 	for ch := range s.ctrlSubs {
 		close(ch)
 		delete(s.ctrlSubs, ch)
@@ -444,10 +510,27 @@ func (s *Session) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// Resize 设置终端尺寸，并广播 resize_echo。
+// Resize 设置终端尺寸，同步更新服务端屏幕仿真器、有序流订阅者与 ctrl 订阅者。
 func (s *Session) Resize(cols, rows int) error {
+	if cols <= 0 || rows <= 0 {
+		return nil
+	}
 	s.mu.Lock()
 	s.cols, s.rows = cols, rows
+	if s.screen != nil && !s.screenClosed {
+		s.screen.Resize(cols, rows)
+	}
+	if !s.exited {
+		ev := StreamEvent{Cols: cols, Rows: rows}
+		for ch := range s.streamSubs {
+			select {
+			case ch <- ev:
+			default:
+				close(ch)
+				delete(s.streamSubs, ch)
+			}
+		}
+	}
 	subs := make([]chan CtrlMsg, 0, len(s.ctrlSubs))
 	for ch := range s.ctrlSubs {
 		subs = append(subs, ch)
@@ -464,6 +547,18 @@ func (s *Session) Resize(cols, rows int) error {
 		}
 	}
 	return err
+}
+
+// ClearScreen 同步清理服务端屏幕仿真器与环形 scrollback。
+func (s *Session) ClearScreen() {
+	s.mu.Lock()
+	if s.screen != nil && !s.screenClosed {
+		s.screen.ClearScreen()
+	}
+	if s.scroll != nil {
+		s.scroll.Reset()
+	}
+	s.mu.Unlock()
 }
 
 // Size 返回当前终端尺寸。
@@ -517,12 +612,136 @@ func (s *Session) Exited() (bool, int) {
 	return s.exited, s.exitCode
 }
 
+// SubscribeStream 在同一把锁内原子地返回：
+//   - snapshot（format=="snapshot" 时为完整 VT 状态快照，format=="raw" 时为环形 scrollback）
+//   - cols/rows（拍摄该快照时刻服务端 PTY 的精确尺寸）
+//   - format（"snapshot" | "raw"）
+//   - ch（后续与快照严格连续且按序交织 Data/Resize 的实时事件流）
+//   - unsub（取消订阅清理函数，不关闭 channel 避免与退出/满队关闭竞争）
+func (s *Session) SubscribeStream() (snapshot []byte, cols, rows int, format string, ch <-chan StreamEvent, unsub func()) {
+	out := make(chan StreamEvent, 256)
+	s.mu.Lock()
+	cols, rows = s.cols, s.rows
+	if s.screen != nil && !s.screenClosed {
+		format = "snapshot"
+		if s.totalWritten > 0 {
+			snap := s.screen.Snapshot()
+			if s.title != "" {
+				oscTitle := "\x1b]2;" + sanitizeOSCTitle(s.title) + "\x07"
+				buf := make([]byte, 0, len(snap)+len(oscTitle))
+				buf = append(buf, snap...)
+				buf = append(buf, oscTitle...)
+				snapshot = buf
+			} else if len(snap) > 0 {
+				snapshot = append([]byte(nil), snap...)
+			}
+		}
+	} else {
+		format = "raw"
+		if s.scroll != nil {
+			raw, wrapped := s.scroll.BytesWithWrapped()
+			if wrapped {
+				snapshot = TrimWrappedRawScrollback(raw)
+			} else {
+				snapshot = raw
+			}
+		}
+	}
+	if s.exited {
+		close(out)
+		s.mu.Unlock()
+		return snapshot, cols, rows, format, out, func() {}
+	}
+	s.streamSubs[out] = struct{}{}
+	s.mu.Unlock()
+	unsub = func() {
+		s.mu.Lock()
+		delete(s.streamSubs, out)
+		s.mu.Unlock()
+	}
+	return snapshot, cols, rows, format, out, unsub
+}
+
+func sanitizeOSCTitle(title string) string {
+	var b strings.Builder
+	b.Grow(len(title))
+	for i := 0; i < len(title); i++ {
+		c := title[i]
+		if c < 0x20 || c == 0x7f {
+			continue
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
+// TrimWrappedRawScrollback 对已发生环形覆盖的 raw scrollback 裁剪开头残缺字节：
+// 优先跳过到首个 '\n'（4KB 内），若无换行则跳过残留 UTF-8 续字节或残缺 CSI/OSC 序列，
+// 并补齐 "\x1b[0m" 复位属性，避免重连回放时被半截 ESC/UTF-8 污染。
+func TrimWrappedRawScrollback(raw []byte) []byte {
+	if len(raw) == 0 {
+		return nil
+	}
+	const reset = "\x1b[0m"
+	scanLimit := min(len(raw), 4096)
+	start := -1
+	if idx := bytes.IndexByte(raw[:scanLimit], '\n'); idx >= 0 {
+		start = idx + 1
+	} else {
+		i := 0
+		for i < len(raw) && raw[i] >= 0x80 && raw[i] <= 0xBF {
+			i++
+		}
+		for i < scanLimit {
+			b := raw[i]
+			if b == 0x1b {
+				start = i
+				break
+			}
+			// 若开头像未闭合的 CSI 参数段（例如 "38;2;...m"）则继续跳过直到参数终结字节。
+			if i == 0 || (b >= '0' && b <= '9') || b == ';' || b == '?' {
+				i++
+				continue
+			}
+			if b >= 0x40 && b <= 0x7e && i > 0 {
+				start = i + 1
+				break
+			}
+			start = i
+			break
+		}
+		if start < 0 {
+			start = i
+		}
+	}
+	if start >= len(raw) {
+		return []byte(reset)
+	}
+	out := make([]byte, len(reset)+len(raw)-start)
+	copy(out, reset)
+	copy(out[len(reset):], raw[start:])
+	return out
+}
+
+func (s *Session) closeScreen() {
+	s.mu.Lock()
+	scr := s.screen
+	s.screen = nil
+	s.screenClosed = true
+	s.mu.Unlock()
+	if scr != nil {
+		_ = scr.Close()
+	}
+}
+
 // Close 终止进程。
 func (s *Session) Close() error {
-	if s.cmd.Process != nil {
+	if s.cmd != nil && s.cmd.Process != nil {
 		_ = s.cmd.Process.Kill()
 	}
-	return s.ptmx.Close()
+	err := s.ptmx.Close()
+	s.closeScreen()
+	return err
 }
 
 // WaitForReady 等待终端就绪：首次有输出后，连续 quiet 没有新输出视为就绪。
@@ -822,10 +1041,12 @@ func (s *Session) Interrupt() error {
 }
 
 // StopGraceful 依次尝试：Ctrl-C×2 → SIGHUP → SIGTERM → SIGKILL（均发给整个进程组），
-// 每一级给进程一小段退出时间；最后关闭 PTY master。timeout 为第一级（Ctrl-C）的等待上限。
+// 每一级给进程一小段退出时间；最后关闭 PTY master 并释放屏幕仿真器。timeout 为第一级（Ctrl-C）的等待上限。
 func (s *Session) StopGraceful(timeout time.Duration) error {
 	if exited, _ := s.Exited(); exited {
-		return s.ptmx.Close()
+		err := s.ptmx.Close()
+		s.closeScreen()
+		return err
 	}
 	waitDone := func(d time.Duration) bool {
 		select {
@@ -852,7 +1073,9 @@ func (s *Session) StopGraceful(timeout time.Duration) error {
 			break
 		}
 	}
-	return s.ptmx.Close()
+	err := s.ptmx.Close()
+	s.closeScreen()
+	return err
 }
 
 func (s *Session) signalGroup(sig syscall.Signal) {
@@ -917,13 +1140,25 @@ func (r *ringBuf) Tail(n int) []byte {
 }
 
 func (r *ringBuf) Bytes() []byte {
+	out, _ := r.BytesWithWrapped()
+	return out
+}
+
+func (r *ringBuf) BytesWithWrapped() ([]byte, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.full {
-		return append([]byte(nil), r.buf[:r.pos]...)
+		return append([]byte(nil), r.buf[:r.pos]...), false
 	}
 	out := make([]byte, 0, r.max)
 	out = append(out, r.buf[r.pos:]...)
 	out = append(out, r.buf[:r.pos]...)
-	return out
+	return out, true
+}
+
+func (r *ringBuf) Reset() {
+	r.mu.Lock()
+	r.pos = 0
+	r.full = false
+	r.mu.Unlock()
 }

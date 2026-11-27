@@ -699,32 +699,43 @@ func serveTerminalWS(w http.ResponseWriter, r *http.Request, term *engine.Worksp
 
 	pt := term.PTY
 
-	cols, rows := pt.Size()
+	snap, cols, rows, format, streamCh, unsub := pt.SubscribeStream()
+	defer unsub()
+
 	ready := map[string]any{
-		"type": "ready", "cols": cols, "rows": rows,
-		"scrollback_bytes": len(pt.Scrollback()),
+		"type":             "ready",
+		"cols":             cols,
+		"rows":             rows,
+		"format":           format,
+		"scrollback_bytes": len(snap),
 	}
 	if err := c.Write(r.Context(), websocket.MessageText, MustJSON(ready)); err != nil {
 		return
 	}
-
-	snap, sub := pt.Subscribe()
 	if len(snap) > 0 {
 		if err := c.Write(r.Context(), websocket.MessageBinary, snap); err != nil {
 			return
 		}
 	}
-	ctrlSub := pt.SubscribeCtrl()
 
 	errCh := make(chan error, 4)
+	pongCh := make(chan struct{}, 4)
 
+	// 单写者 goroutine：严格按服务端顺序串行下发二进制字节流、resize_echo 与 pong，
+	// 防止并发写导致尺寸变更与字节流乱序，也确保 WS 写入线程安全。
 	go func() {
 		for {
 			select {
 			case <-r.Context().Done():
 				errCh <- r.Context().Err()
 				return
-			case data, ok := <-sub:
+			case <-pongCh:
+				pong := map[string]any{"type": "pong"}
+				if err := c.Write(r.Context(), websocket.MessageText, MustJSON(pong)); err != nil {
+					errCh <- err
+					return
+				}
+			case ev, ok := <-streamCh:
 				if !ok {
 					_, code := pt.Exited()
 					exitMsg := map[string]any{"type": "exit", "code": code}
@@ -732,27 +743,19 @@ func serveTerminalWS(w http.ResponseWriter, r *http.Request, term *engine.Worksp
 					errCh <- nil
 					return
 				}
-				if err := c.Write(r.Context(), websocket.MessageBinary, data); err != nil {
-					errCh <- err
-					return
+				if ev.Cols > 0 && ev.Rows > 0 {
+					b, _ := json.Marshal(map[string]any{"type": "resize_echo", "cols": ev.Cols, "rows": ev.Rows})
+					if err := c.Write(r.Context(), websocket.MessageText, b); err != nil {
+						errCh <- err
+						return
+					}
+					continue
 				}
-			}
-		}
-	}()
-
-	go func() {
-		for {
-			select {
-			case <-r.Context().Done():
-				return
-			case msg, ok := <-ctrlSub:
-				if !ok {
-					return
-				}
-				b, _ := json.Marshal(msg)
-				if err := c.Write(r.Context(), websocket.MessageText, b); err != nil {
-					errCh <- err
-					return
+				if len(ev.Data) > 0 {
+					if err := c.Write(r.Context(), websocket.MessageBinary, ev.Data); err != nil {
+						errCh <- err
+						return
+					}
 				}
 			}
 		}
@@ -783,9 +786,13 @@ func serveTerminalWS(w http.ResponseWriter, r *http.Request, term *engine.Worksp
 				if cCols > 0 && cRows > 0 {
 					pt.Resize(int(cCols), int(cRows))
 				}
+			case "clear":
+				pt.ClearScreen()
 			case "ping":
-				pong := map[string]any{"type": "pong"}
-				_ = c.Write(r.Context(), websocket.MessageText, MustJSON(pong))
+				select {
+				case pongCh <- struct{}{}:
+				default:
+				}
 			}
 		}
 	}()
