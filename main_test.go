@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1440,5 +1441,174 @@ func TestNewWorkspaceModalBaseBranchSelection(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("基于 release/v2 创建独立 git worktree 与分支") {
 		t.Fatalf("切换基础分支后说明未更新为 release/v2，实际 texts=%q", tt.Texts())
+	}
+}
+
+func TestWorkspaceReorderAndPersistence(t *testing.T) {
+	ws := []client.Workspace{
+		{ID: "s-1", Name: "one"},
+		{ID: "s-2", Name: "two"},
+		{ID: "s-3", Name: "three"},
+		{ID: "s-4", Name: "four"},
+	}
+
+	// Move index 0 to end
+	got := moveWorkspaces(ws, []int{0}, len(ws))
+	if !slices.Equal(workspaceIDs(got), []string{"s-2", "s-3", "s-4", "s-1"}) {
+		t.Fatalf("move 0->end = %v", workspaceIDs(got))
+	}
+
+	// Move index 2 to 0
+	got = moveWorkspaces(ws, []int{2}, 0)
+	if !slices.Equal(workspaceIDs(got), []string{"s-3", "s-1", "s-2", "s-4"}) {
+		t.Fatalf("move 2->0 = %v", workspaceIDs(got))
+	}
+
+	// Move multiple selected rows [0, 2] before index 2 -> keeps relative order between s-1, s-3
+	got = moveWorkspaces(ws, []int{0, 2}, 2)
+	if !slices.Equal(workspaceIDs(got), []string{"s-2", "s-1", "s-3", "s-4"}) {
+		t.Fatalf("move [0,2]->2 = %v", workspaceIDs(got))
+	}
+
+	// No-op when rows empty or out of range
+	got = moveWorkspaces(ws, []int{-1, 99}, 1)
+	if !slices.Equal(workspaceIDs(got), []string{"s-1", "s-2", "s-3", "s-4"}) {
+		t.Fatalf("out-of-range move should be no-op, got %v", workspaceIDs(got))
+	}
+
+	// applyWorkspaceOrder: keeps saved order, ignores deleted IDs, appends new IDs at tail
+	ordered := applyWorkspaceOrder(ws, []string{"s-3", "deleted-id", "s-1"})
+	if !slices.Equal(workspaceIDs(ordered), []string{"s-3", "s-1", "s-2", "s-4"}) {
+		t.Fatalf("applyWorkspaceOrder = %v", workspaceIDs(ordered))
+	}
+
+	// Persistence round-trip via layoutPath
+	layoutFile := filepath.Join(t.TempDir(), "layout.json")
+	a := newTestWorkbench()
+	a.layoutPath = layoutFile
+	a.workspaces = ws
+	a.workspaceOrder = []string{"s-4", "s-2", "s-1", "s-3"}
+	a.saveLayoutIfChanged()
+
+	b := newTestWorkbench()
+	b.layoutPath = layoutFile
+	b.loadLayoutState()
+	if !slices.Equal(b.workspaceOrder, []string{"s-4", "s-2", "s-1", "s-3"}) {
+		t.Fatalf("loaded workspaceOrder = %v", b.workspaceOrder)
+	}
+	applied := applyWorkspaceOrder(ws, b.workspaceOrder)
+	if !slices.Equal(workspaceIDs(applied), []string{"s-4", "s-2", "s-1", "s-3"}) {
+		t.Fatalf("applied persisted order = %v", workspaceIDs(applied))
+	}
+}
+
+func TestDiffFileFilterSearchField(t *testing.T) {
+	a := newTestWorkbench()
+	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+	a.diffOpen = true
+	a.diffMap = map[string]*client.Diff{
+		"s-1": {
+			TaskID: "s-1",
+			Branch: "main",
+			Files: []client.DiffFile{
+				{Path: "auth.go", Add: 5, Del: 1, Content: "--- a/auth.go\n+++ b/auth.go\n@@ -1 +1 @@\n-a\n+b"},
+				{Path: "login.go", Add: 3, Del: 0, Content: "--- a/login.go\n+++ b/login.go\n@@ -1 +1 @@\n+x"},
+				{Path: "ui/sidebar.go", Add: 12, Del: 2, Content: "--- a/ui/sidebar.go\n+++ b/ui/sidebar.go\n@@ -1 +1 @@\n+y"},
+				{Path: "README.md", Add: 1, Del: 0, Content: "--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n+doc"},
+			},
+			Add: 21,
+			Del: 3,
+		},
+	}
+
+	tt := ui.NewTester(a.view, 1280, 760)
+	if _, ok := tt.Access("筛选改动文件"); !ok {
+		t.Fatalf("超过 3 个改动文件时应渲染 Diff 文件筛选 SearchField，实际: %q", tt.Texts())
+	}
+	if !tt.HasText("auth.go") || !tt.HasText("ui/sidebar.go") {
+		t.Fatalf("初始应显示全部改动文件，实际: %q", tt.Texts())
+	}
+
+	a.diffFileFilter = "sidebar"
+	tt.Frame()
+	if !tt.HasText("ui/sidebar.go") || tt.HasText("auth.go") {
+		t.Fatalf("筛选 sidebar 后应仅保留 ui/sidebar.go 并过滤 auth.go，实际: %q", tt.Texts())
+	}
+
+	a.diffFileFilter = "nonexistent"
+	tt.Frame()
+	if !tt.HasText("无匹配文件") {
+		t.Fatalf("无匹配改动文件时应展示 '无匹配文件'，实际: %q", tt.Texts())
+	}
+}
+
+func TestDirtyArchiveAlertDialogAndJumpToDiff(t *testing.T) {
+	a := newTestWorkbench()
+	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+	attachFakeTerm(t, a, "s-2", "agent", "waiting\n")
+
+	tt := ui.NewTester(a.view, 1200, 760)
+	a.openDirtyArchiveAlert("s-2", "2 modified files")
+	tt.Frame()
+
+	if !tt.HasText("Worktree 有未提交改动，无法归档") || !tt.HasText("查看 Diff 评审") {
+		t.Fatalf("应弹出脏 worktree 归档警告弹窗，实际: %q", tt.Texts())
+	}
+
+	if err := tt.Click("查看 Diff 评审"); err != nil {
+		t.Fatalf("点击 查看 Diff 评审 失败: %v", err)
+	}
+	if a.dirtyArchiveOpen {
+		t.Fatalf("点击查看 Diff 评审后警告弹窗应关闭")
+	}
+	if a.selID != "s-2" || !a.diffOpen {
+		t.Fatalf("点击查看 Diff 评审后应切到 s-2 并打开 Diff 抽屉，实际 sel=%q diffOpen=%v", a.selID, a.diffOpen)
+	}
+
+	// 验证 Escape 可关闭 AlertDialog 并清理待处理状态
+	a.openDirtyArchiveAlert("s-2", "dirty")
+	tt.Frame()
+	tt.Key(0, ui.KeyEscape)
+	if a.dirtyArchiveOpen || a.dirtyArchiveWID != "" {
+		t.Fatalf("Escape 应关闭警告弹窗并清空状态，open=%v wid=%q", a.dirtyArchiveOpen, a.dirtyArchiveWID)
+	}
+}
+
+func TestSidebarSplitButtonAndInlineRename(t *testing.T) {
+	a := newTestWorkbench()
+	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+	attachFakeTerm(t, a, "s-2", "agent", "waiting\n")
+
+	tt := ui.NewTester(a.view, 1200, 760)
+	if _, ok := tt.AccessByRole(ui.RoleMenuButton, "新建工作区选项"); !ok {
+		t.Fatalf("侧栏底栏应渲染 SplitButton 箭头选项（label: 新建工作区选项）")
+	}
+	if err := tt.Click("＋ Worktree"); err != nil {
+		t.Fatalf("点击 SplitButton 主按钮 ＋ Worktree 失败: %v", err)
+	}
+	if !a.createOpen {
+		t.Fatalf("点击 ＋ Worktree 应打开新建工作区弹窗")
+	}
+	a.createOpen = false
+	tt.Frame()
+
+	a.openCreateWithAgent("codex")
+	if !a.createOpen || a.fAgent != "codex" {
+		t.Fatalf("openCreateWithAgent(\"codex\") 应打开弹窗并预选 codex，actual open=%v agent=%q", a.createOpen, a.fAgent)
+	}
+	a.createOpen = false
+	tt.Frame()
+
+	// 验证行内重命名逻辑与侧栏 EditableText 渲染同步
+	a.renameWorkspaceInline("s-1", "重命名后的工作区")
+	tt.Frame()
+	if a.workspaces[0].Name != "重命名后的工作区" || !tt.HasText("重命名后的工作区") {
+		t.Fatalf("行内重命名后应同步更新工作区名称，actual name=%q texts=%q", a.workspaces[0].Name, tt.Texts())
+	}
+
+	// 空白名称应被忽略
+	a.renameWorkspaceInline("s-1", "   ")
+	if a.workspaces[0].Name != "重命名后的工作区" {
+		t.Fatalf("空白名称不应覆盖原有名称，actual=%q", a.workspaces[0].Name)
 	}
 }

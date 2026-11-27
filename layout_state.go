@@ -4,11 +4,100 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/echoVic/hivetty/client"
 )
+
+func workspaceIDs(list []client.Workspace) []string {
+	if len(list) == 0 {
+		return nil
+	}
+	ids := make([]string, len(list))
+	for i := range list {
+		ids[i] = list[i].ID
+	}
+	return ids
+}
+
+func moveWorkspaces(list []client.Workspace, rows []int, to int) []client.Workspace {
+	if len(list) <= 1 || len(rows) == 0 {
+		return list
+	}
+	seen := make(map[int]bool, len(rows))
+	var valid []int
+	for _, r := range rows {
+		if r >= 0 && r < len(list) && !seen[r] {
+			seen[r] = true
+			valid = append(valid, r)
+		}
+	}
+	if len(valid) == 0 {
+		return list
+	}
+	sort.Ints(valid)
+	if to < 0 {
+		to = 0
+	} else if to > len(list) {
+		to = len(list)
+	}
+	beforeTo := 0
+	for _, r := range valid {
+		if r < to {
+			beforeTo++
+		}
+	}
+	moving := make([]client.Workspace, 0, len(valid))
+	rest := make([]client.Workspace, 0, len(list)-len(valid))
+	for i, ws := range list {
+		if seen[i] {
+			moving = append(moving, ws)
+		} else {
+			rest = append(rest, ws)
+		}
+	}
+	insertAt := to - beforeTo
+	if insertAt < 0 {
+		insertAt = 0
+	} else if insertAt > len(rest) {
+		insertAt = len(rest)
+	}
+	out := make([]client.Workspace, 0, len(list))
+	out = append(out, rest[:insertAt]...)
+	out = append(out, moving...)
+	out = append(out, rest[insertAt:]...)
+	return out
+}
+
+func applyWorkspaceOrder(list []client.Workspace, order []string) []client.Workspace {
+	if len(list) <= 1 || len(order) == 0 {
+		return list
+	}
+	byID := make(map[string]client.Workspace, len(list))
+	for _, ws := range list {
+		byID[ws.ID] = ws
+	}
+	placed := make(map[string]bool, len(list))
+	out := make([]client.Workspace, 0, len(list))
+	for _, id := range order {
+		if placed[id] {
+			continue
+		}
+		if ws, ok := byID[id]; ok {
+			out = append(out, ws)
+			placed[id] = true
+		}
+	}
+	for _, ws := range list {
+		if !placed[ws.ID] {
+			out = append(out, ws)
+		}
+	}
+	return out
+}
 
 type persistedPane struct {
 	ID        string         `json:"id,omitempty"`
@@ -30,6 +119,7 @@ type persistedWorkspaceUI struct {
 type persistedLayout struct {
 	Version         int                             `json:"version"`
 	SelectedWID     string                          `json:"selected_wid,omitempty"`
+	WorkspaceOrder  []string                        `json:"workspace_order,omitempty"`
 	LastDir         string                          `json:"last_dir,omitempty"`
 	SidebarOpen     *bool                           `json:"sidebar_open,omitempty"`
 	LeftSize        float32                         `json:"left_size,omitempty"`
@@ -145,6 +235,7 @@ func (a *app) snapshotLayout() persistedLayout {
 	out := persistedLayout{
 		Version:         3,
 		SelectedWID:     a.selID,
+		WorkspaceOrder:  slices.Clone(a.workspaceOrder),
 		LastDir:         lastDir,
 		SidebarOpen:     &sb,
 		LeftSize:        a.leftSize,
@@ -154,6 +245,9 @@ func (a *app) snapshotLayout() persistedLayout {
 		TermLineHeight:  a.currentTermLineHeight(),
 		TermLigatures:   &lig,
 		TermFontThicken: &thicken,
+	}
+	if len(out.WorkspaceOrder) == 0 && len(a.workspaces) > 0 {
+		out.WorkspaceOrder = workspaceIDs(a.workspaces)
 	}
 	if len(a.workspaceUIs) > 0 {
 		out.Workspaces = make(map[string]persistedWorkspaceUI, len(a.workspaceUIs))
@@ -216,6 +310,9 @@ func (a *app) loadLayoutState() {
 	if st.SelectedWID != "" {
 		a.selID = st.SelectedWID
 	}
+	if len(st.WorkspaceOrder) > 0 {
+		a.workspaceOrder = slices.Clone(st.WorkspaceOrder)
+	}
 	if len(st.Workspaces) > 0 {
 		if a.workspaceUIs == nil {
 			a.workspaceUIs = map[string]*workspaceUI{}
@@ -259,6 +356,7 @@ func (a *app) reconcileLoadedLayout(wsList []client.Workspace) {
 	for i := range wsList {
 		a.workspaceViewState(&wsList[i])
 	}
+	a.workspaceOrder = workspaceIDs(wsList)
 }
 
 func (a *app) saveLayoutIfChanged() {

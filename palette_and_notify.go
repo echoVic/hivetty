@@ -195,7 +195,8 @@ func (a *app) commandPaletteModal(c *ui.Context, t *ui.Theme) {
 	})
 
 	ui.Column(c).Width(520).Background(ui.Hex(tkSurface)).Radius(radiusLg).Padding(16).Gap(10).Children(func() {
-		in := ui.TextInput(c.Key("pal-query"), &a.paletteQuery).
+		in := ui.SearchField(c.Key("pal-query"), &a.paletteQuery).
+			Label("搜索工作区或命令").
 			Placeholder("搜索工作区、目录、分支或命令…").AutoFocus().FillWidth()
 		if in.Changed() {
 			a.paletteIdx = 0

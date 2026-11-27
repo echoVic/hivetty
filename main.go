@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/sfsymbols"
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -155,11 +156,12 @@ type app struct {
 	stopDaemon func()
 	skipDial   bool // 单测中跳过 WS 实际网络拨号
 
-	workspaces []client.Workspace
-	agents     []client.Agent
-	selID      string
-	selRow     int
-	listSt     ui.ListState
+	workspaces     []client.Workspace
+	workspaceOrder []string
+	agents         []client.Agent
+	selID          string
+	selRow         int
+	listSt         ui.ListState
 
 	// 布局状态
 	sidebarOpen bool
@@ -195,9 +197,10 @@ type app struct {
 	diffStates   map[string]*parsedFileDiff
 	diffLayout   int
 	diffWrap     bool
-	diffFileList ui.ListState
-	diffFileRow  int
-	comments     map[string][]*diffComment
+	diffFileList   ui.ListState
+	diffFileRow    int
+	diffFileFilter string
+	comments       map[string][]*diffComment
 	commentSeq   int
 
 	// 新建 Worktree / Agent 工作区弹窗（⇧⌘N）
@@ -239,6 +242,11 @@ type app struct {
 	// 内联二次确认（c.Now/c.After 驱动）
 	confirmMerge bool
 	confirmUntil time.Time
+
+	// 脏 Worktree 归档警告弹窗
+	dirtyArchiveOpen bool
+	dirtyArchiveWID  string
+	dirtyArchiveMsg  string
 
 	// 连接与反馈
 	connOK        bool
@@ -373,6 +381,7 @@ func (a *app) selectWorkspace(sid string) {
 	a.selID = sid
 	a.clearConfirm()
 	a.resetTermSearch()
+	a.diffFileFilter = ""
 
 	if s := a.findWorkspace(sid); s != nil && s.UnreadCount > 0 {
 		s.UnreadCount = 0
@@ -395,6 +404,9 @@ func (a *app) upsertWorkspace(s client.Workspace) {
 		}
 	}
 	a.workspaces = append(a.workspaces, s)
+	if !slices.Contains(a.workspaceOrder, s.ID) {
+		a.workspaceOrder = append(a.workspaceOrder, s.ID)
+	}
 }
 
 func (a *app) removeWorkspaceLocal(sid string) {
@@ -410,6 +422,7 @@ func (a *app) removeWorkspaceLocal(sid string) {
 		}
 	}
 	a.workspaces = out
+	a.workspaceOrder = workspaceIDs(out)
 	if a.selID == sid {
 		a.selID = ""
 		if len(a.workspaces) > 0 {
@@ -487,6 +500,7 @@ func (a *app) connect() {
 				a.repoIsGit = h.Git
 			}
 			a.agents = ags
+			ss = applyWorkspaceOrder(ss, a.workspaceOrder)
 			a.workspaces = ss
 			a.reconcileLoadedLayout(ss)
 			a.syncWorkspaceNotifications(ss)
@@ -566,10 +580,12 @@ func (a *app) startPolling(ctx context.Context) {
 				}
 				return
 			}
+			ss = applyWorkspaceOrder(ss, a.workspaceOrder)
 			changed := !a.connOK || a.errMsg != "" || !workspacesEqual(a.workspaces, ss)
 			a.connOK = true
 			a.errMsg = ""
 			a.workspaces = ss
+			a.workspaceOrder = workspaceIDs(ss)
 			if a.selID == "" && len(ss) > 0 {
 				a.selID = ss[0].ID
 				changed = true
@@ -973,6 +989,35 @@ func (a *app) submitRename() {
 	}()
 }
 
+func (a *app) renameWorkspaceInline(sid, rawName string) {
+	name := strings.TrimSpace(rawName)
+	if name == "" {
+		return
+	}
+	s := a.findWorkspace(sid)
+	if s == nil || s.Name == name {
+		return
+	}
+	prev := s.Name
+	s.Name = name
+	if a.skipDial || a.cli == nil {
+		return
+	}
+	go func() {
+		updated, err := a.cli.RenameWorkspace(sid, name)
+		a.update(func() {
+			if err != nil {
+				if cur := a.findWorkspace(sid); cur != nil && cur.Name == name {
+					cur.Name = prev
+				}
+				a.notifyErr("重命名失败", err)
+				return
+			}
+			a.upsertWorkspace(updated)
+		})
+	}()
+}
+
 func (a *app) totalUnread() int {
 	n := 0
 	for i := range a.workspaces {
@@ -1081,6 +1126,26 @@ func (a *app) archiveWorkspaceQuiet(sid string) {
 	a.archiveWorkspaceWithFeedback(sid, false)
 }
 
+func (a *app) openDirtyArchiveAlert(sid, detail string) {
+	label := sid
+	if s := a.findWorkspace(sid); s != nil {
+		if s.Name != "" {
+			label = s.Name
+		}
+		if s.Branch != "" {
+			label += " (" + s.Branch + ")"
+		}
+	}
+	msg := fmt.Sprintf("工作区「%s」的 Worktree 仍有未提交改动，为避免丢失代码已阻止归档。", label)
+	if d := strings.TrimSpace(detail); d != "" {
+		msg += "\n\n" + d
+	}
+	msg += "\n\n请先在 Diff 评审抽屉检查并提交或清理改动后再归档。"
+	a.dirtyArchiveWID = sid
+	a.dirtyArchiveMsg = msg
+	a.dirtyArchiveOpen = true
+}
+
 func (a *app) archiveWorkspaceWithFeedback(sid string, showToast bool) {
 	if sid == "" {
 		return
@@ -1098,7 +1163,7 @@ func (a *app) archiveWorkspaceWithFeedback(sid string, showToast bool) {
 			if err != nil {
 				var de *client.DirtyWorktreeError
 				if errors.As(err, &de) {
-					a.notifyErr("无法归档：worktree 有未提交改动", err)
+					a.openDirtyArchiveAlert(sid, de.Error())
 					return
 				}
 				if showToast {
@@ -1126,7 +1191,9 @@ func (a *app) refreshAll() {
 		}
 		ags, _ := a.cli.Agents()
 		a.update(func() {
+			ss = applyWorkspaceOrder(ss, a.workspaceOrder)
 			a.workspaces = ss
+			a.workspaceOrder = workspaceIDs(ss)
 			if len(ags) > 0 {
 				a.agents = ags
 			}
@@ -1157,16 +1224,35 @@ func svgIcon(shapes string) *ui.SVG {
 	return ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">` + shapes + `</svg>`))
 }
 
+type uiIcon struct {
+	sf  string
+	svg *ui.SVG
+}
+
 var (
-	iconSidebar    = svgIcon(`<rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M5.5 2.5v11"/>`)
-	iconPlus       = svgIcon(`<path d="M8 3.2v9.6M3.2 8h9.6"/>`)
-	iconBell       = svgIcon(`<path d="M11.8 6.5a3.8 3.8 0 1 0-7.6 0c0 4-1.7 5.2-1.7 5.2h11s-1.7-1.2-1.7-5.2"/><path d="M6.7 13.3a1.5 1.5 0 0 0 2.6 0"/>`)
-	iconSplitRight = svgIcon(`<rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M8 2.5v11"/>`)
-	iconSplitDown  = svgIcon(`<rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M1.5 8h13"/>`)
-	iconClose      = svgIcon(`<path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/>`)
+	svgSidebar    = svgIcon(`<rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M5.5 2.5v11"/>`)
+	svgPlus       = svgIcon(`<path d="M8 3.2v9.6M3.2 8h9.6"/>`)
+	svgBell       = svgIcon(`<path d="M11.8 6.5a3.8 3.8 0 1 0-7.6 0c0 4-1.7 5.2-1.7 5.2h11s-1.7-1.2-1.7-5.2"/><path d="M6.7 13.3a1.5 1.5 0 0 0 2.6 0"/>`)
+	svgSplitRight = svgIcon(`<rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M8 2.5v11"/>`)
+	svgSplitDown  = svgIcon(`<rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M1.5 8h13"/>`)
+	svgClose      = svgIcon(`<path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/>`)
+	svgRefresh    = svgIcon(`<path d="M13 8a5 5 0 1 1-1.46-3.54L13 6"/><path d="M13 2.5V6H9.5"/>`)
+
+	iconSidebar    = uiIcon{sf: "sidebar.left", svg: svgSidebar}
+	iconPlus       = uiIcon{sf: "plus", svg: svgPlus}
+	iconBell       = uiIcon{sf: "bell", svg: svgBell}
+	iconBellBadge  = uiIcon{sf: "bell.badge", svg: svgBell}
+	iconSplitRight = uiIcon{sf: "rectangle.split.2x1", svg: svgSplitRight}
+	iconSplitDown  = uiIcon{sf: "rectangle.split.1x2", svg: svgSplitDown}
+	iconClose      = uiIcon{sf: "xmark", svg: svgClose}
+	iconRefresh    = uiIcon{sf: "arrow.clockwise", svg: svgRefresh}
 )
 
-func iconButton(c *ui.Context, key string, svg *ui.SVG, iconSize, w, h float32, label, tip string, fg, bg ui.Color, disabled bool, onClick func()) ui.Element {
+func renderUIIcon(c *ui.Context, ic uiIcon, size float32, col ui.Color) {
+	sfsymbols.Symbol(c, ic.sf).Size(size).Color(col).Weight(sfsymbols.Medium).Fallback(ic.svg)
+}
+
+func iconButton(c *ui.Context, key string, ic uiIcon, iconSize, w, h float32, label, tip string, fg, bg ui.Color, disabled bool, onClick func()) ui.Element {
 	btn := ui.ButtonBase(c.Key(key)).Size(w, h).Radius(radiusSm).Center().TextColor(fg).Label(label).Tooltip(tip)
 	if disabled {
 		btn.Disabled(true)
@@ -1176,7 +1262,7 @@ func iconButton(c *ui.Context, key string, svg *ui.SVG, iconSize, w, h float32, 
 	} else if !disabled && btn.Hovered() {
 		btn.Background(ui.Hex(tkSurfaceHov))
 	}
-	btn.Children(func() { ui.Icon(c, svg).Size(iconSize, iconSize) })
+	btn.Children(func() { renderUIIcon(c, ic, iconSize, fg) })
 	if btn.Clicked() {
 		onClick()
 	}
@@ -1226,6 +1312,26 @@ func (a *app) view(c *ui.Context) {
 	ui.Modal(c, &a.renameOpen, func() { a.renameModal(c, t) })
 	ui.Modal(c, &a.paletteOpen, func() { a.commandPaletteModal(c, t) })
 	ui.Modal(c, &a.fontOpen, func() { a.fontSettingsModal(c, t) })
+
+	switch ui.AlertDialog(c, &a.dirtyArchiveOpen,
+		"Worktree 有未提交改动，无法归档",
+		a.dirtyArchiveMsg,
+		"关闭", "查看 Diff 评审",
+	) {
+	case 1:
+		wid := a.dirtyArchiveWID
+		a.dirtyArchiveWID = ""
+		a.dirtyArchiveMsg = ""
+		if wid != "" && a.findWorkspace(wid) != nil {
+			a.selectWorkspace(wid)
+			a.diffOpen = true
+			a.invalidateDiff(wid)
+			a.loadDiff(wid)
+		}
+	case 0, ui.AlertDismissed:
+		a.dirtyArchiveWID = ""
+		a.dirtyArchiveMsg = ""
+	}
 }
 
 func (a *app) registerShortcuts(c *ui.Context) {
@@ -1358,7 +1464,7 @@ func (a *app) titleBarQuickControls(c *ui.Context, t *ui.Theme) {
 			Background(ui.Hex(tkNotifyBg)).TextColor(ui.Hex(tkNotify)).
 			Label(fmt.Sprintf("🔔 %d", unread)).Tooltip("查看通知历史（⇧⌘U 跳到未读）")
 		bellBtn.Children(func() {
-			ui.Icon(c, iconBell).Size(13, 13)
+			renderUIIcon(c, iconBellBadge, 13, ui.Hex(tkNotify))
 			ui.Textf(c, "%d", unread).FontSize(11).FontWeight(uiWeightSemibold).FontFeatures("tnum")
 		})
 		if bellBtn.Clicked() {
@@ -1434,6 +1540,11 @@ func (a *app) sidebar(c *ui.Context, t *ui.Theme) {
 			a.listSt.Selected = &a.selRow
 			a.listSt.Key = func(i int) any { return a.workspaces[i].ID }
 			a.listSt.Label = func(i int) string { return a.workspaces[i].Name }
+			a.listSt.Reorder = func(rows []int, to int) {
+				a.workspaces = moveWorkspaces(a.workspaces, rows, to)
+				a.workspaceOrder = workspaceIDs(a.workspaces)
+				a.saveLayoutIfChanged()
+			}
 
 			list := ui.List(c.Key("workspace-list"), &a.listSt, len(a.workspaces)).
 				Grow(1).FillWidth().Padding(4, 8, 4, 8).Gap(2).
@@ -1446,12 +1557,39 @@ func (a *app) sidebar(c *ui.Context, t *ui.Theme) {
 			}
 		}
 
-		// 极简底栏：按需 Worktree 入口 + daemon 状态点 + 刷新
-		ui.Row(c).FillWidth().Height(30).Padding(0, 8, 2, 8).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Button(c.Key("sb-new-wt"), "＋ Worktree").Height(22).Radius(radiusSm).FontSize(11).
-				Background(ui.Transparent).TextColor(t.TextMuted).
-				Disabled(!a.connOK).Tooltip("新建 Worktree / Agent 工作区 ⇧⌘N").
-				OnClick(a.openCreate)
+		// 极简底栏：按需 Worktree SplitButton + daemon 状态点 + 刷新
+		ui.Row(c).FillWidth().Height(32).Padding(0, 8, 2, 8).Gap(6).AlignItems(ui.Center).Children(func() {
+			wtBtn := ui.SplitButton(c.Key("sb-new-wt"), "＋ Worktree")
+			wtBtn.Group.Height(24).Radius(radiusSm).Disabled(!a.connOK)
+			wtBtn.Button.FontSize(11).TextColor(t.TextMuted).Padding(0, 8, 0, 8).
+				Tooltip("新建 Worktree / Agent 工作区 ⇧⌘N")
+			wtBtn.Arrow.Label("新建工作区选项").Padding(0, 5, 0, 5).Tooltip("选择新建工作区方式")
+			wtBtn.Arrow.PopoverMenuButton(func(m *ui.Menu) {
+				if m.Item("新建本地终端 (⌘N)").Chosen() {
+					a.quickNewWorkspace()
+				}
+				if m.Item("新建 Worktree / Agent… (⇧⌘N)").Chosen() {
+					a.openCreate()
+				}
+				var availAgents []client.Agent
+				for _, ag := range a.agents {
+					if ag.Available && ag.Name != "" && ag.Name != "shell" {
+						availAgents = append(availAgents, ag)
+					}
+				}
+				if len(availAgents) > 0 {
+					m.Separator()
+					for _, ag := range availAgents {
+						name := ag.Name
+						if m.Item("新建 " + name + " 工作区…").Chosen() {
+							a.openCreateWithAgent(name)
+						}
+					}
+				}
+			}, ui.PopoverMenuButtonOptions{At: ui.AnchorTopStart, Self: ui.AnchorBottomStart})
+			if wtBtn.Button.Clicked() {
+				a.openCreate()
+			}
 			ui.Spacer(c)
 
 			dotCol := ui.Hex(tkDanger)
@@ -1465,9 +1603,8 @@ func (a *app) sidebar(c *ui.Context, t *ui.Theme) {
 			}
 			ui.Text(c, "●").FontSize(9).TextColor(dotCol).Tooltip(dotTip)
 
-			ui.Button(c.Key("sb-refresh"), "↻").Size(22, 22).Radius(radiusSm).FontSize(11).
-				Background(ui.Transparent).TextColor(t.TextMuted).
-				Label("刷新").Tooltip("刷新工作区 ⌘R").OnClick(a.refreshAll)
+			iconButton(c, "sb-refresh", iconRefresh, 12, 22, 22, "刷新", "刷新工作区 ⌘R",
+				t.TextMuted, ui.Transparent, false, a.refreshAll)
 		})
 	})
 }
@@ -1603,17 +1740,23 @@ func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, s *client.Workspace) {
 
 	card.Children(func() {
 		ui.Column(c).Gap(4).Grow(1).Children(func() {
-			// 第 1 行：粗体工作区标题 + 右侧未读/多标签/评审角标 + 悬浮关闭按钮
+			// 第 1 行：粗体工作区标题（支持行内重命名）+ 右侧未读/多标签/评审角标 + 悬浮关闭按钮
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				title := s.Name
 				if title == "" {
 					title = s.Branch
 				}
-				ui.Text(c, title).FontSize(13).FontWeight(uiWeightSemibold).TextColor(titleCol).SingleLine().Grow(1)
+				titleDraft := title
+				ed := ui.EditableText(c.Key("sb-title-"+s.ID), &titleDraft).
+					FontSize(13).FontWeight(uiWeightSemibold).TextColor(titleCol).Grow(1)
+				if ed.Changed() {
+					a.renameWorkspaceInline(s.ID, titleDraft)
+				}
 
 				if s.UnreadCount > 0 {
-					ui.Textf(c, "● %d", s.UnreadCount).FontSize(10).FontWeight(uiWeightSemibold).
-						FontFeatures("tnum").TextColor(ui.Hex(tkNotify))
+					ui.Badge(c, fmt.Sprintf("● %d", s.UnreadCount)).
+						Background(ui.Hex(tkNotifyBg)).TextColor(ui.Hex(tkNotify)).
+						FontWeight(uiWeightSemibold).FontFeatures("tnum")
 				} else if len(s.Terminals) > 1 {
 					ui.Textf(c, "×%d", len(s.Terminals)).FontSize(10).FontWeight(uiWeightMedium).
 						Font(uiMonoFontFamily).FontFeatures("tnum").TextColor(subCol)

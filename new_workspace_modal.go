@@ -42,6 +42,13 @@ func (a *app) openCreate() {
 	}
 }
 
+func (a *app) openCreateWithAgent(agent string) {
+	a.openCreate()
+	if strings.TrimSpace(agent) != "" {
+		a.fAgent = strings.TrimSpace(agent)
+	}
+}
+
 func (a *app) probeModalDir(rawDir string) {
 	dir := engine.ExpandHomePath(strings.TrimSpace(rawDir))
 	if dir == "" {

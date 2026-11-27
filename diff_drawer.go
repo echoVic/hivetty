@@ -266,9 +266,8 @@ func (a *app) diffDrawer(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 					FontSize(11).FontFeatures("tnum").TextColor(t.TextMuted)
 			}
 			ui.Spacer(c)
-			ui.Button(c.Key("diff-close"), "✕").Size(24, 24).Label("关闭 Diff 抽屉").
-				Tooltip("收起 Diff 抽屉 ⇧⌘G").
-				OnClick(func() { a.diffOpen = false })
+			iconButton(c, "diff-close", iconClose, 12, 24, 24, "关闭 Diff 抽屉", "收起 Diff 抽屉 ⇧⌘G",
+				t.TextMuted, ui.Transparent, false, func() { a.diffOpen = false })
 		})
 
 		if a.diffLoad[s.ID] {
@@ -296,24 +295,39 @@ func (a *app) diffDrawer(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 			return
 		}
 
-		// 选中文件
+		filtered := filterDiffFiles(d.Files, a.diffFileFilter)
+		if a.diffFile == nil {
+			a.diffFile = map[string]string{}
+		}
 		selPath := a.diffFile[s.ID]
-		selIdx := -1
-		for i, f := range d.Files {
+		selFilteredIdx := -1
+		for i, f := range filtered {
 			if f.Path == selPath {
-				selIdx = i
+				selFilteredIdx = i
 				break
 			}
 		}
-		if selIdx < 0 {
-			selIdx = 0
-			selPath = d.Files[0].Path
-			if a.diffFile == nil {
-				a.diffFile = map[string]string{}
+		var curFile client.DiffFile
+		if len(filtered) > 0 {
+			if selFilteredIdx < 0 {
+				selFilteredIdx = 0
+				selPath = filtered[0].Path
+				a.diffFile[s.ID] = selPath
 			}
-			a.diffFile[s.ID] = selPath
+			curFile = filtered[selFilteredIdx]
+		} else {
+			selFullIdx := -1
+			for i, f := range d.Files {
+				if f.Path == selPath {
+					selFullIdx = i
+					break
+				}
+			}
+			if selFullIdx < 0 {
+				selFullIdx = 0
+			}
+			curFile = d.Files[selFullIdx]
 		}
-		curFile := d.Files[selIdx]
 		pd := a.diffFor(s.ID, curFile)
 		var st *editor.DiffState
 		if pd != nil {
@@ -342,9 +356,8 @@ func (a *app) diffDrawer(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 						st.Run(editor.Find)
 					}
 				})
-			ui.Button(c.Key("diff-refresh"), "↻").Size(24, 24).Label("刷新 diff").
-				Tooltip("重新采集 diff").
-				OnClick(func() {
+			iconButton(c, "diff-refresh", iconRefresh, 12, 24, 24, "刷新 diff", "重新采集 diff",
+				t.TextMuted, ui.Transparent, false, func() {
 					a.invalidateDiff(s.ID)
 					a.loadDiff(s.ID)
 				})
@@ -360,8 +373,15 @@ func (a *app) diffDrawer(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 			}
 		})
 
-		// 紧凑文件列表（横排/纵排：超过 1 个文件时固定顶部文件条，节省抽屉宽度给 DiffView）
-		a.diffFileStrip(c, t, s.ID, d.Files, selIdx)
+		if len(d.Files) > 3 || a.diffFileFilter != "" {
+			ui.Row(c).FillWidth().Padding(6, 8, 2, 8).Children(func() {
+				ui.SearchField(c.Key("diff-file-filter"), &a.diffFileFilter).
+					Label("筛选改动文件").Placeholder("筛选改动文件…").FillWidth()
+			})
+		}
+
+		// 紧凑文件列表（横排/纵排：节省抽屉宽度给 DiffView）
+		a.diffFileStrip(c, t, s.ID, filtered, selFilteredIdx)
 
 		// Diff 主区
 		if st != nil {
@@ -469,7 +489,28 @@ func (a *app) wireDiffAnnotations(sid, file string, pd *parsedFileDiff) {
 	}
 }
 
+func filterDiffFiles(files []client.DiffFile, query string) []client.DiffFile {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		return files
+	}
+	out := make([]client.DiffFile, 0, len(files))
+	for _, f := range files {
+		if strings.Contains(strings.ToLower(f.Path), q) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
 func (a *app) diffFileStrip(c *ui.Context, t *ui.Theme, sid string, files []client.DiffFile, selIdx int) {
+	if len(files) == 0 {
+		ui.Row(c).FillWidth().Height(30).Padding(4, 12, 4, 12).AlignItems(ui.Center).
+			BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
+			ui.Text(c, "无匹配文件").FontSize(11).TextColor(t.TextMuted)
+		})
+		return
+	}
 	a.diffFileRow = selIdx
 	a.diffFileList.Selected = &a.diffFileRow
 	a.diffFileList.Key = func(i int) any { return files[i].Path }
