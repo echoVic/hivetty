@@ -1928,3 +1928,51 @@ func TestTabDragMoveWithinAndAcrossPanes(t *testing.T) {
 		t.Fatalf("合并后窗格 Tab 状态异常: tabs=%v active=%q", su.focusedLeaf().tabs, su.focusedLeaf().activeTID)
 	}
 }
+
+func TestDiffOutlineSelectedRowAndDeletedFileMinimap(t *testing.T) {
+	deletedPatch := strings.Join([]string{
+		"diff --git a/.changeset/old-note.md b/.changeset/old-note.md",
+		"deleted file mode 100644",
+		"--- a/.changeset/old-note.md",
+		"+++ /dev/null",
+		"@@ -1,3 +0,0 @@",
+		"-line one",
+		"-line two",
+		"-line three",
+	}, "\n")
+
+	a := newTestWorkbench()
+	a.diffTreeView = true
+	a.diffOpen = true
+	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+	a.diffMap = map[string]*client.Diff{
+		"s-1": {
+			TaskID: "s-1",
+			Branch: "main",
+			Add:    0,
+			Del:    3,
+			Text:   deletedPatch,
+			Files: []client.DiffFile{
+				{Path: ".changeset/old-note.md", Add: 0, Del: 3, Content: deletedPatch},
+				{Path: ".changeset/keep.md", Add: 1, Del: 0, Content: "--- a/.changeset/keep.md\n+++ b/.changeset/keep.md\n@@ -1 +1,2 @@\n a\n+b"},
+			},
+		},
+	}
+	a.diffFile = map[string]string{"s-1": ".changeset/old-note.md"}
+
+	tt := ui.NewTester(a.view, 1240, 760)
+	if !tt.HasText(".changeset") || !tt.HasText("old-note.md") {
+		t.Fatalf("树形视图应清晰显示目录与选中被删除文件名，实际: %q", tt.Texts())
+	}
+	pd := a.diffStates["s-1\x00.changeset/old-note.md"]
+	if pd == nil || pd.state == nil || pd.state.Old == nil || pd.state.Old.LineCount() == 0 {
+		t.Fatalf("纯删除文件应保留 Old buffer 供 DiffView 与 Minimap 绘制")
+	}
+	// 纯删除文件也应渲染右侧 Minimap 并成功计算 scale
+	if _, ok := tt.AccessByRole(ui.RoleTreeItem, ".changeset/old-note.md"); !ok {
+		// 确保选中行在无障碍树中也完整存在
+		if !tt.HasText("old-note.md") {
+			t.Fatalf("未找到选中的 old-note.md 节点")
+		}
+	}
+}

@@ -437,7 +437,8 @@ func (a *app) diffDrawer(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 		if st != nil {
 			ui.Row(c).Grow(1).FillWidth().Children(func() {
 				editor.DiffView(c.Key("diff-editor-"+s.ID+"-"+curFile.Path), st).Grow(1).FillHeight()
-				if st.New != nil && st.New.LineCount() > 0 && len(st.Hunks()) > 0 {
+				hasLines := (st.New != nil && st.New.LineCount() > 0) || (st.Old != nil && st.Old.LineCount() > 0)
+				if hasLines && len(st.Hunks()) > 0 {
 					a.diffMinimap(c, t, s.ID+"-"+curFile.Path, pd)
 				}
 			})
@@ -591,22 +592,33 @@ func (a *app) diffMinimap(c *ui.Context, t *ui.Theme, key string, pd *parsedFile
 	mini := ui.Box(c.Key("diff-minimap-"+key)).Width(18).FillHeight().Shrink(0).
 		Background(ui.Hex(tkSidebarBg)).BorderWidth(0, 0, 0, 1).BorderColor(t.Border)
 	mini.Draw(func(p *ui.Painter, r ui.Rect) {
-		if st.New == nil {
-			return
+		var total float64 = 1
+		if st.New != nil {
+			total = max(total, st.LineTop(editor.DiffNew, st.New.LineCount()))
 		}
-		total := max(st.LineTop(editor.DiffNew, st.New.LineCount()), 1)
+		if st.Old != nil {
+			total = max(total, st.LineTop(editor.DiffOld, st.Old.LineCount()))
+		}
 		scale := float64(r.H) / total
 		pd.minimapScale = scale
 		at := func(y float64) float32 { return r.Y + float32(y*scale) }
 		for _, h := range st.Hunks() {
 			col := ui.Hex(tkAccent).Alpha(0.85)
+			var topY, botY float64
 			if h.OldEnd == h.OldStart {
 				col = ui.Hex(tkSuccess).Alpha(0.85)
+				topY = st.LineTop(editor.DiffNew, h.NewStart)
+				botY = st.LineTop(editor.DiffNew, max(h.NewEnd, h.NewStart+1))
 			} else if h.NewEnd == h.NewStart {
 				col = ui.Hex(tkDanger).Alpha(0.85)
+				topY = st.LineTop(editor.DiffOld, h.OldStart)
+				botY = st.LineTop(editor.DiffOld, h.OldEnd)
+			} else {
+				topY = st.LineTop(editor.DiffNew, h.NewStart)
+				botY = st.LineTop(editor.DiffNew, max(h.NewEnd, h.NewStart+1))
 			}
-			top := at(st.LineTop(editor.DiffNew, h.NewStart))
-			bottom := at(st.LineTop(editor.DiffNew, max(h.NewEnd, h.NewStart+1)))
+			top := at(topY)
+			bottom := at(botY)
 			p.Fill(ui.Rect{X: r.X + 2, Y: top, W: max(r.W-4, 2), H: max(bottom-top, 2)}, col, 1)
 		}
 		vh := st.ViewportHeight()
@@ -865,47 +877,63 @@ func (a *app) diffFileOutline(c *ui.Context, t *ui.Theme, sid string, files []cl
 		maxH = 168
 	}
 
-	out := ui.Outline(c.Key("diff-file-tree"), &a.diffOutline, tree.Roots,
-		func(k string) []string { return tree.Children[k] },
-		func(k string) {
-			if f, ok := tree.Files[k]; ok {
-				sel := f.Path == a.diffFile[sid]
-				fg := ui.Hex(tkText)
-				icCol := t.TextMuted
-				fw := uiWeightRegular
-				if sel {
-					fg = ui.Hex(tkAccent)
-					icCol = ui.Hex(tkAccent)
-					fw = uiWeightSemibold
-				}
-				ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Tooltip(f.Path).Children(func() {
-					renderUIIcon(c, iconDocText, 12, icCol)
-					ui.Text(c, tree.Labels[k]).FontSize(11).Font(a.codeFontFamily()).FontWeight(fw).
-						TextColor(fg).SingleLine().Grow(1)
-					ui.Textf(c, "+%d", f.Add).FontSize(10).FontWeight(uiWeightMedium).
-						Font(uiMonoFontFamily).FontFeatures("tnum").TextColor(ui.Hex(tkSuccess))
-					ui.Textf(c, "−%d", f.Del).FontSize(10).FontWeight(uiWeightMedium).
-						Font(uiMonoFontFamily).FontFeatures("tnum").TextColor(ui.Hex(tkDanger))
-				})
-				return
-			}
-			ds := tree.DirStats[k]
-			ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
-				renderUIIcon(c, iconFolder, 12, t.TextMuted)
-				ui.Text(c, tree.Labels[k]).FontSize(11).FontWeight(uiWeightMedium).
-					TextColor(t.TextMuted).SingleLine().Grow(1)
-				ui.Textf(c, "%d", ds.Files).FontSize(10).Font(uiMonoFontFamily).
-					FontFeatures("tnum").TextColor(t.TextMuted)
-			})
-		},
-	).FillWidth().Height(maxH).Padding(4, 6, 4, 6).BorderWidth(0, 0, 1, 0).BorderColor(t.Border)
+	treeTheme := *t
+	treeTheme.Accent = ui.Hex(tkSurfaceSel)
+	treeTheme.AccentText = ui.Hex(tkSelTitle)
+	treeTheme.InactiveAccent = ui.Hex(tkSurfaceHov)
 
-	if out.Changed() && a.diffOutlineRow >= 0 && a.diffOutlineRow < a.diffOutline.Rows() {
-		picked := a.diffOutline.Item(a.diffOutlineRow)
-		if f, ok := tree.Files[picked]; ok {
-			a.diffFile[sid] = f.Path
+	ui.Themed(c.Key("diff-tree-theme"), &treeTheme).FillWidth().Background(ui.Transparent).Children(func() {
+		out := ui.Outline(c.Key("diff-file-tree"), &a.diffOutline, tree.Roots,
+			func(k string) []string { return tree.Children[k] },
+			func(k string) {
+				if f, ok := tree.Files[k]; ok {
+					sel := f.Path == a.diffFile[sid]
+					fg := ui.Hex(tkText)
+					icCol := treeTheme.TextMuted
+					fw := uiWeightRegular
+					if sel {
+						fg = ui.Hex(tkSelTitle)
+						icCol = ui.Hex(tkAccent)
+						fw = uiWeightSemibold
+					}
+					ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Tooltip(f.Path).Children(func() {
+						renderUIIcon(c, iconDocText, 12, icCol)
+						ui.Text(c, tree.Labels[k]).FontSize(11).Font(a.codeFontFamily()).FontWeight(fw).
+							TextColor(fg).SingleLine().Grow(1)
+						ui.Textf(c, "+%d", f.Add).FontSize(10).FontWeight(uiWeightMedium).
+							Font(uiMonoFontFamily).FontFeatures("tnum").TextColor(ui.Hex(tkSuccess))
+						ui.Textf(c, "−%d", f.Del).FontSize(10).FontWeight(uiWeightMedium).
+							Font(uiMonoFontFamily).FontFeatures("tnum").TextColor(ui.Hex(tkDanger))
+					})
+					return
+				}
+				dirSel := a.diffOutlineRow >= 0 && a.diffOutlineRow < a.diffOutline.Rows() && a.diffOutline.Item(a.diffOutlineRow) == k
+				dirFg := treeTheme.TextMuted
+				dirIc := treeTheme.TextMuted
+				dirCount := treeTheme.TextMuted
+				if dirSel {
+					dirFg = ui.Hex(tkSelTitle)
+					dirIc = ui.Hex(tkSelSub)
+					dirCount = ui.Hex(tkSelSub)
+				}
+				ds := tree.DirStats[k]
+				ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
+					renderUIIcon(c, iconFolder, 12, dirIc)
+					ui.Text(c, tree.Labels[k]).FontSize(11).FontWeight(uiWeightMedium).
+						TextColor(dirFg).SingleLine().Grow(1)
+					ui.Textf(c, "%d", ds.Files).FontSize(10).Font(uiMonoFontFamily).
+						FontFeatures("tnum").TextColor(dirCount)
+				})
+			},
+		).FillWidth().Height(maxH).Padding(4, 6, 4, 6).BorderWidth(0, 0, 1, 0).BorderColor(t.Border)
+
+		if out.Changed() && a.diffOutlineRow >= 0 && a.diffOutlineRow < a.diffOutline.Rows() {
+			picked := a.diffOutline.Item(a.diffOutlineRow)
+			if f, ok := tree.Files[picked]; ok {
+				a.diffFile[sid] = f.Path
+			}
 		}
-	}
+	})
 }
 
 func (a *app) diffFallbackView(c *ui.Context, t *ui.Theme, f client.DiffFile) {
