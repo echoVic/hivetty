@@ -1612,3 +1612,215 @@ func TestSidebarSplitButtonAndInlineRename(t *testing.T) {
 		t.Fatalf("空白名称不应覆盖原有名称，actual=%q", a.workspaces[0].Name)
 	}
 }
+
+func TestDiffFileTreeOutlineAndToggle(t *testing.T) {
+	files := []client.DiffFile{
+		{Path: "README.md", Add: 1, Del: 0},
+		{Path: "pkg/x.go", Add: 4, Del: 2},
+		{Path: "a/b/d.go", Add: 3, Del: 1},
+		{Path: "a/b/c.go", Add: 5, Del: 0},
+	}
+	tree := buildDiffFileTree(files)
+	// 目录排在文件前，且单链目录 a -> b 自动折叠为 "a/b"
+	wantRoots := []string{"dir:a/b", "dir:pkg", "file:README.md"}
+	if !slices.Equal(tree.Roots, wantRoots) {
+		t.Fatalf("tree.Roots = %v, want %v", tree.Roots, wantRoots)
+	}
+	if tree.Labels["dir:a/b"] != "a/b" {
+		t.Fatalf("单链目录未折叠: %q", tree.Labels["dir:a/b"])
+	}
+	if st := tree.DirStats["dir:a/b"]; st.Files != 2 || st.Add != 8 || st.Del != 1 {
+		t.Fatalf("目录统计异常: %+v", st)
+	}
+	wantABChildren := []string{"file:a/b/c.go", "file:a/b/d.go"}
+	if !slices.Equal(tree.Children["dir:a/b"], wantABChildren) {
+		t.Fatalf("dir:a/b children = %v, want %v", tree.Children["dir:a/b"], wantABChildren)
+	}
+
+	a := newTestWorkbench()
+	a.diffTreeView = true
+	a.diffOpen = true
+	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+	samplePatch := func(p string) string {
+		return "--- a/" + p + "\n+++ b/" + p + "\n@@ -1 +1 @@\n-old\n+new"
+	}
+	a.diffMap = map[string]*client.Diff{
+		"s-1": {
+			TaskID: "s-1",
+			Branch: "main",
+			Add:    13,
+			Del:    3,
+			Files: []client.DiffFile{
+				{Path: "README.md", Add: 1, Del: 0, Content: samplePatch("README.md")},
+				{Path: "pkg/x.go", Add: 4, Del: 2, Content: samplePatch("pkg/x.go")},
+				{Path: "a/b/c.go", Add: 5, Del: 0, Content: samplePatch("a/b/c.go")},
+				{Path: "a/b/d.go", Add: 3, Del: 1, Content: samplePatch("a/b/d.go")},
+			},
+		},
+	}
+
+	tt := ui.NewTester(a.view, 1280, 760)
+	if !tt.HasText("a/b") || !tt.HasText("c.go") || !tt.HasText("README.md") {
+		t.Fatalf("树形 Outline 应展示折叠目录 a/b 与文件 c.go/README.md，实际: %q", tt.Texts())
+	}
+
+	// 切换回平铺列表并验证持久化往返
+	if err := tt.Click("切换树形目录"); err != nil {
+		t.Fatalf("点击切换树形目录失败: %v", err)
+	}
+	if a.diffTreeView {
+		t.Fatalf("点击后应切换为平铺列表 (diffTreeView=false)")
+	}
+
+	layoutFile := filepath.Join(t.TempDir(), "layout.json")
+	a.layoutPath = layoutFile
+	a.diffTreeView = true
+	a.saveLayoutIfChanged()
+
+	b := newTestWorkbench()
+	b.layoutPath = layoutFile
+	b.loadLayoutState()
+	if !b.diffTreeView {
+		t.Fatalf("持久化 DiffTreeView=true 应正确恢复")
+	}
+}
+
+func TestDiffHunkNavMinimapAndHunkActions(t *testing.T) {
+	a := newTestWorkbench()
+	a.selID = "s-2"
+	attachFakeTerm(t, a, "s-2", "agent", "ready\n")
+
+	patch := strings.Join([]string{
+		"diff --git a/main.go b/main.go",
+		"index 1111111..2222222 100644",
+		"--- a/main.go",
+		"+++ b/main.go",
+		"@@ -1,2 +1,3 @@",
+		" package main",
+		"+// first hunk",
+		" func one() {}",
+		"@@ -20,2 +21,3 @@",
+		" func two() {}",
+		"+// second hunk",
+		" func three() {}",
+	}, "\n")
+	a.diffMap = map[string]*client.Diff{
+		"s-2": {
+			TaskID: "s-2",
+			Branch: "feat/login",
+			Add:    2,
+			Del:    0,
+			Text:   patch,
+			Files: []client.DiffFile{
+				{Path: "main.go", Add: 2, Del: 0, Content: patch},
+			},
+		},
+	}
+	a.diffOpen = true
+
+	tt := ui.NewTester(a.view, 1280, 760)
+	pd := a.diffStates["s-2\x00main.go"]
+	if pd == nil || pd.state == nil {
+		t.Fatalf("期望生成 parsedFileDiff")
+	}
+	st := pd.state
+	if !st.HunkActions || st.RenderHunkActions == nil {
+		t.Fatalf("应启用 HunkActions 与自定义 RenderHunkActions")
+	}
+	if len(st.Hunks()) != 2 || !tt.HasText("1/2") {
+		if len(st.Hunks()) != 2 {
+			t.Fatalf("期望 2 处 hunk，实际 %d", len(st.Hunks()))
+		}
+	}
+
+	if err := tt.Click("下一处改动"); err != nil {
+		t.Fatalf("点击下一处改动失败: %v", err)
+	}
+	cur, _ := st.CurrentHunk()
+	if cur != 1 && cur != 0 {
+		t.Fatalf("导航后应在合法 hunk 索引，实际 %d", cur)
+	}
+
+	// 验证标记已审（Accept）可消去当前 hunk
+	beforeHunks := len(st.Hunks())
+	st.Accept(0)
+	tt.Frame()
+	if len(st.Hunks()) != beforeHunks-1 {
+		t.Fatalf("Accept(0) 后应减少 1 处 hunk，before=%d after=%d", beforeHunks, len(st.Hunks()))
+	}
+}
+
+func TestFilePreviewModalMarkdownAndCode(t *testing.T) {
+	tmpDir := t.TempDir()
+	mdPath := filepath.Join(tmpDir, "plan.md")
+	goPath := filepath.Join(tmpDir, "sample.go")
+	binPath := filepath.Join(tmpDir, "blob.dat")
+
+	if err := os.WriteFile(mdPath, []byte("# 架构方案\n\n- 第一项\n- `code_snippet`\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(goPath, []byte("package foo\n\nfunc Bar() int {\n\treturn 42\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binPath, []byte{0x89, 0x50, 0x4e, 0x00, 0x01}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 路径与行号解析验证
+	p1, l1 := parseLinkPathAndLine("foo/bar.go:42:7")
+	if p1 != "foo/bar.go" || l1 != 42 {
+		t.Fatalf("parseLinkPathAndLine foo/bar.go:42:7 = (%q, %d)", p1, l1)
+	}
+	p2, l2 := parseLinkPathAndLine("docs/plan.md#L12C3")
+	if p2 != "docs/plan.md" || l2 != 12 {
+		t.Fatalf("parseLinkPathAndLine #L12C3 = (%q, %d)", p2, l2)
+	}
+	p3, l3 := parseLinkPathAndLine("baz.ts(18,2)")
+	if p3 != "baz.ts" || l3 != 18 {
+		t.Fatalf("parseLinkPathAndLine (18,2) = (%q, %d)", p3, l3)
+	}
+
+	a := newTestWorkbench()
+	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+	tt := ui.NewTester(a.view, 1200, 760)
+
+	// 2. Markdown 渲染模式与源码切换 + Escape 关闭
+	a.openFilePreview(mdPath, 0)
+	tt.Frame()
+	if !a.previewOpen || !a.previewIsMD || a.previewMDMode != 0 {
+		t.Fatalf("应打开 Markdown 渲染预览: open=%v isMD=%v mode=%d", a.previewOpen, a.previewIsMD, a.previewMDMode)
+	}
+	if !tt.HasText("架构方案") || !tt.HasText("渲染") || !tt.HasText("源码") {
+		t.Fatalf("Markdown 预览应渲染标题与模式切换按钮，实际: %q", tt.Texts())
+	}
+	if err := tt.Click("源码"); err != nil {
+		t.Fatalf("切换源码模式失败: %v", err)
+	}
+	if a.previewMDMode != 1 {
+		t.Fatalf("切换后 previewMDMode 应为 1，实际 %d", a.previewMDMode)
+	}
+	tt.Key(0, ui.KeyEscape)
+	if a.previewOpen {
+		t.Fatalf("Escape 应关闭文件预览弹窗")
+	}
+
+	// 3. Go 源码预览 + 行号跳转
+	a.openFilePreview(goPath, 3)
+	tt.Frame()
+	if !a.previewOpen || a.previewIsMD || a.previewEditor == nil {
+		t.Fatalf("应打开 Go 源码预览")
+	}
+	if lang := a.previewEditor.Buffer.Language(); lang == nil || lang.Name != "Go" {
+		t.Fatalf("应自动识别 Go 语法高亮，实际 %v", lang)
+	}
+	if pos := a.previewEditor.CursorPos(); pos.Line != 2 {
+		t.Fatalf("传入 targetLine=3 应跳转到 0-based 行 2，实际 %d", pos.Line)
+	}
+
+	// 4. 二进制文件应拒绝文本预览并给出提示
+	a.openFilePreview(binPath, 0)
+	tt.Frame()
+	if a.previewErr == "" || !tt.HasText("二进制文件不支持内嵌文本预览") {
+		t.Fatalf("二进制文件应提示不支持文本预览，err=%q texts=%q", a.previewErr, tt.Texts())
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -572,7 +573,7 @@ func (a *app) dialTermEntry(e *termEntry, wsDir string) {
 						dir = d
 					}
 				}
-				return openTerminalLink(link, dir)
+				return a.handleTerminalLink(link, dir)
 			},
 		})
 		if err != nil {
@@ -602,12 +603,13 @@ func (a *app) dialTermEntry(e *termEntry, wsDir string) {
 	}()
 }
 
-// openTerminalLink 让 ⌘+点击 终端里的文件路径直接用系统默认应用打开；URL 交给默认处理器。
-func openTerminalLink(link, wsDir string) bool {
+// handleTerminalLink 让 ⌘+点击 终端里的本地源码/Markdown 路径直接弹出内嵌预览并跳转到对应行号；
+// 其他文件用系统默认应用打开；URL 交给默认处理器。
+func (a *app) handleTerminalLink(link, wsDir string) bool {
 	if strings.HasPrefix(link, "http://") || strings.HasPrefix(link, "https://") || strings.HasPrefix(link, "mailto:") {
 		return false
 	}
-	p := cleanLinkPath(link)
+	p, line := parseLinkPathAndLine(link)
 	if p == "" {
 		return false
 	}
@@ -618,39 +620,78 @@ func openTerminalLink(link, wsDir string) bool {
 	} else if !filepath.IsAbs(p) && wsDir != "" {
 		p = filepath.Join(wsDir, p)
 	}
-	if _, err := os.Stat(p); err != nil {
+	st, err := os.Stat(p)
+	if err != nil {
 		return false
+	}
+	if !st.IsDir() && isPreviewableFile(p) {
+		targetPath, targetLine := p, line
+		a.update(func() {
+			a.openFilePreview(targetPath, targetLine)
+		})
+		return true
 	}
 	return mygo.Shell.OpenPath(p) == nil
 }
 
 // cleanLinkPath 剥除 path:line:col、path#L12C3 或 path(12,3) 中的行列后缀。
 func cleanLinkPath(link string) string {
+	p, _ := parseLinkPathAndLine(link)
+	return p
+}
+
+// parseLinkPathAndLine 解析终端点击路径，返回剥除行列后缀后的路径与 1-based 目标行号（无则 0）。
+func parseLinkPathAndLine(link string) (string, int) {
 	s := strings.TrimSpace(link)
 	if s == "" {
-		return ""
+		return "", 0
 	}
+	line := 0
 	if i := strings.Index(s, "#L"); i > 0 {
+		rest := s[i+2:]
+		if cIdx := strings.IndexByte(rest, 'C'); cIdx >= 0 {
+			rest = rest[:cIdx]
+		}
+		if n, err := strconv.Atoi(rest); err == nil && n > 0 {
+			line = n
+		}
 		s = s[:i]
 	}
 	if i := strings.LastIndex(s, "("); i > 0 && strings.HasSuffix(s, ")") {
 		inner := s[i+1 : len(s)-1]
 		if isDigitsAndCommas(inner) {
+			if line == 0 {
+				first := inner
+				if comma := strings.IndexByte(first, ','); comma >= 0 {
+					first = first[:comma]
+				}
+				if n, err := strconv.Atoi(strings.TrimSpace(first)); err == nil && n > 0 {
+					line = n
+				}
+			}
 			s = s[:i]
 		}
 	}
+	var tailNums []int
 	for range 2 {
 		i := strings.LastIndexByte(s, ':')
 		if i <= 0 {
 			break
 		}
 		if isAllDigits(s[i+1:]) {
+			if n, err := strconv.Atoi(s[i+1:]); err == nil && n > 0 {
+				tailNums = append(tailNums, n)
+			}
 			s = s[:i]
 		} else {
 			break
 		}
 	}
-	return s
+	if line == 0 && len(tailNums) > 0 {
+		// 第一次弹出的是列号（如有），最后一次是行号
+		line = tailNums[len(tailNums)-1]
+	}
+	return s, line
 }
 
 func isAllDigits(s string) bool {

@@ -121,6 +121,19 @@ func (a *app) paletteItems(query string) []paletteItem {
 			run: func() { a.diffOpen = !a.diffOpen },
 		},
 		{
+			id: "cmd-diff-tree", kind: "command",
+			title: "切换 Diff 树形目录 / 平铺列表", subtitle: "在 Diff 抽屉中切换 Outline 文件夹树或平铺文件列表", shortcut: "",
+			run: func() {
+				a.diffTreeView = !a.diffTreeView
+				a.saveLayoutIfChanged()
+			},
+		},
+		{
+			id: "cmd-preview-file", kind: "command",
+			title: "打开并预览文件…", subtitle: "使用内嵌 Markdown 渲染或代码语法高亮快览本地文件", shortcut: "",
+			run: a.openFileDialogForPreview,
+		},
+		{
 			id: "cmd-font-settings", kind: "command",
 			title: "字体与排版设置…", subtitle: "调整终端与 Diff 字体 (Font)、字号、行高、连字与平滑", shortcut: "⌘,",
 			run: a.openFontModal,

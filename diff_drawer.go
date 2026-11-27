@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -25,9 +27,10 @@ type diffComment struct {
 
 // parsedFileDiff 保存 editor.DiffState 与 buffer 行号 -> 真实 1-based 文件行号的映射。
 type parsedFileDiff struct {
-	state    *editor.DiffState
-	oldLines []int
-	newLines []int
+	state        *editor.DiffState
+	oldLines     []int
+	newLines     []int
+	minimapScale float64
 }
 
 // diffTheme 构建与 Parallel Deck 深色工作台一致的 Diff 编辑器主题。
@@ -251,21 +254,31 @@ func (a *app) diffDrawer(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 	ui.Column(c).FillHeight().Background(ui.Hex(tkSurface)).
 		BorderWidth(0, 0, 0, 1).BorderColor(t.Border).Children(func() {
 		// 抽屉头（与左侧栏及顶部终端标签栏 38px 齐平）
-		ui.Row(c).FillWidth().Height(titleBarHeight).Padding(0, 12, 0, 12).Gap(8).AlignItems(ui.Center).
+		ui.Row(c).FillWidth().Height(titleBarHeight).Padding(0, 10, 0, 12).Gap(6).AlignItems(ui.Center).
 			BorderWidth(0, 0, 1, 0).BorderColor(t.Border).DragWindow().Children(func() {
-			ui.Text(c, "Diff 评审").FontSize(13).FontWeight(uiWeightSemibold)
+			ui.Text(c, "Diff 评审").FontSize(13).FontWeight(uiWeightSemibold).Shrink(0)
 			if curDir != "" {
 				dirLabel := a.shortHomePath(curDir)
 				if s.Branch != "" {
 					dirLabel += " · " + s.Branch
 				}
-				ui.Text(c, dirLabel).FontSize(11).Font(uiMonoFontFamily).TextColor(t.TextMuted).SingleLine().Tooltip(curDir)
+				ui.Text(c, dirLabel).FontSize(11).Font(uiMonoFontFamily).TextColor(t.TextMuted).SingleLine().Shrink(1).Tooltip(curDir)
 			}
 			if d != nil && len(d.Files) > 0 {
 				ui.Textf(c, "%d 文件 · +%d −%d", len(d.Files), d.Add, d.Del).
-					FontSize(11).FontFeatures("tnum").TextColor(t.TextMuted)
+					FontSize(11).FontFeatures("tnum").TextColor(t.TextMuted).Shrink(0)
 			}
 			ui.Spacer(c)
+			if curDir != "" && d != nil && len(d.Files) > 0 {
+				previewRel := a.diffFile[s.ID]
+				if previewRel == "" {
+					previewRel = d.Files[0].Path
+				}
+				iconButton(c, "diff-preview", iconPreview, 13, 24, 24, "预览完整文件", "以 Markdown / 代码高亮预览当前完整文件",
+					t.TextMuted, ui.Transparent, false, func() {
+						a.openFilePreview(filepath.Join(curDir, previewRel), 0)
+					})
+			}
 			iconButton(c, "diff-close", iconClose, 12, 24, 24, "关闭 Diff 抽屉", "收起 Diff 抽屉 ⇧⌘G",
 				t.TextMuted, ui.Transparent, false, func() { a.diffOpen = false })
 		})
@@ -344,19 +357,56 @@ func (a *app) diffDrawer(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 			a.wireDiffAnnotations(s.ID, curFile.Path, pd)
 		}
 
-		// 工具栏
-		ui.Row(c).FillWidth().Padding(6, 10, 6, 10).Gap(6).AlignItems(ui.Center).
+		// 工具栏（窄抽屉自动换行，避免右侧按钮被裁切）
+		ui.Row(c).FillWidth().Wrap().Padding(5, 8, 5, 8).Gap(4).AlignItems(ui.Center).
 			BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
 			ui.Segmented(c.Key("diff-layout"), &a.diffLayout, "统一", "并排").Label("Diff 布局")
 			ui.Toggle(c.Key("diff-wrap"), &a.diffWrap, "换行").FontSize(11)
+			treeBg := ui.Transparent
+			treeFg := t.TextMuted
+			if a.diffTreeView {
+				treeBg = ui.Hex(tkAccent).Alpha(0.16)
+				treeFg = ui.Hex(tkAccent)
+			}
+			iconButton(c, "diff-tree-toggle", iconTree, 13, 22, 22, "切换树形目录", "切换文件树 / 平铺列表",
+				treeFg, treeBg, false, func() {
+					a.diffTreeView = !a.diffTreeView
+					a.saveLayoutIfChanged()
+				})
 			ui.Spacer(c)
+			if st != nil {
+				if hunks := st.Hunks(); len(hunks) > 0 {
+					curHunk, _ := st.CurrentHunk()
+					hunkIdxText := fmt.Sprintf("0/%d", len(hunks))
+					if curHunk >= 0 {
+						hunkIdxText = fmt.Sprintf("%d/%d", curHunk+1, len(hunks))
+					}
+					ui.Text(c, hunkIdxText).FontSize(11).Font(uiMonoFontFamily).FontFeatures("tnum").
+						TextColor(t.TextMuted).Tooltip("当前改动块 / 总改动块数（⌘F8 下一处 / ⇧⌘F8 上一处）")
+					iconButton(c, "diff-prev-hunk", iconChevronUp, 12, 20, 22, "上一处改动", "上一处改动 ⇧⌘F8",
+						t.TextMuted, ui.Transparent, false, func() {
+							prev := curHunk - 1
+							if prev < 0 {
+								prev = len(hunks) - 1
+							}
+							st.GoToHunk(prev)
+							st.Focus()
+						})
+					iconButton(c, "diff-next-hunk", iconChevronDown, 12, 20, 22, "下一处改动", "下一处改动 ⌘F8",
+						t.TextMuted, ui.Transparent, false, func() {
+							next := (curHunk + 1) % len(hunks)
+							st.GoToHunk(next)
+							st.Focus()
+						})
+				}
+			}
 			ui.Button(c.Key("diff-find"), "查找").Height(24).Radius(radiusSm).FontSize(11).Disabled(st == nil).
 				OnClick(func() {
 					if st != nil {
 						st.Run(editor.Find)
 					}
 				})
-			iconButton(c, "diff-refresh", iconRefresh, 12, 24, 24, "刷新 diff", "重新采集 diff",
+			iconButton(c, "diff-refresh", iconRefresh, 12, 22, 22, "刷新 diff", "重新采集 diff",
 				t.TextMuted, ui.Transparent, false, func() {
 					a.invalidateDiff(s.ID)
 					a.loadDiff(s.ID)
@@ -380,12 +430,17 @@ func (a *app) diffDrawer(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 			})
 		}
 
-		// 紧凑文件列表（横排/纵排：节省抽屉宽度给 DiffView）
+		// 紧凑文件列表（树形 Outline 或平铺列表）
 		a.diffFileStrip(c, t, s.ID, filtered, selFilteredIdx)
 
-		// Diff 主区
+		// Diff 主区 + 18px Minimap
 		if st != nil {
-			editor.DiffView(c.Key("diff-editor-"+s.ID+"-"+curFile.Path), st).Grow(1).FillWidth()
+			ui.Row(c).Grow(1).FillWidth().Children(func() {
+				editor.DiffView(c.Key("diff-editor-"+s.ID+"-"+curFile.Path), st).Grow(1).FillHeight()
+				if st.New != nil && st.New.LineCount() > 0 && len(st.Hunks()) > 0 {
+					a.diffMinimap(c, t, s.ID+"-"+curFile.Path, pd)
+				}
+			})
 		} else {
 			a.diffFallbackView(c, t, curFile)
 		}
@@ -404,6 +459,34 @@ func (a *app) diffDrawer(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 
 func (a *app) wireDiffAnnotations(sid, file string, pd *parsedFileDiff) {
 	st := pd.state
+	st.HunkActions = true
+	st.RenderHunkActions = func(hc *ui.Context, bar ui.Element, act *editor.DiffHunkActions) {
+		th := hc.Theme()
+		bar.Gap(4).Padding(2, 4, 2, 4).Radius(radiusSm).
+			Background(ui.Hex(tkSurface)).Border(1, th.Border).Children(func() {
+			commentBtn := ui.ButtonBase(hc.Key("hunk-comment")).Height(20).Padding(0, 6, 0, 6).Radius(radiusXs).
+				Background(ui.Hex(tkSurfaceHov)).TextColor(ui.Hex(tkText)).
+				Label("批注此块").Tooltip("在此改动块添加行内评审意见")
+			commentBtn.Children(func() { ui.Text(hc, "批注").FontSize(10).FontWeight(uiWeightMedium) })
+			if commentBtn.Clicked() {
+				side := editor.DiffNew
+				line := act.Hunk.NewStart
+				if act.Hunk.NewEnd <= act.Hunk.NewStart && act.Hunk.OldEnd > act.Hunk.OldStart {
+					side = editor.DiffOld
+					line = act.Hunk.OldStart
+				}
+				a.addCommentAt(sid, file, pd, editor.DiffLineRange{Side: side, Start: line, End: line})
+			}
+
+			keepBtn := ui.ButtonBase(hc.Key("hunk-keep")).Height(20).Padding(0, 6, 0, 6).Radius(radiusXs).
+				Background(ui.Hex(tkAccent).Alpha(0.18)).TextColor(ui.Hex(tkAccent)).
+				Label("标记已审").Tooltip("将此改动块标记为已审（保留新代码并折叠）")
+			keepBtn.Children(func() { ui.Text(hc, "✓ 已审").FontSize(10).FontWeight(uiWeightMedium) })
+			if keepBtn.Clicked() {
+				act.Keep()
+			}
+		})
+	}
 	st.OnGutterButton = func(r editor.DiffLineRange) {
 		a.addCommentAt(sid, file, pd, r)
 	}
@@ -503,12 +586,191 @@ func filterDiffFiles(files []client.DiffFile, query string) []client.DiffFile {
 	return out
 }
 
+func (a *app) diffMinimap(c *ui.Context, t *ui.Theme, key string, pd *parsedFileDiff) {
+	st := pd.state
+	mini := ui.Box(c.Key("diff-minimap-"+key)).Width(18).FillHeight().Shrink(0).
+		Background(ui.Hex(tkSidebarBg)).BorderWidth(0, 0, 0, 1).BorderColor(t.Border)
+	mini.Draw(func(p *ui.Painter, r ui.Rect) {
+		if st.New == nil {
+			return
+		}
+		total := max(st.LineTop(editor.DiffNew, st.New.LineCount()), 1)
+		scale := float64(r.H) / total
+		pd.minimapScale = scale
+		at := func(y float64) float32 { return r.Y + float32(y*scale) }
+		for _, h := range st.Hunks() {
+			col := ui.Hex(tkAccent).Alpha(0.85)
+			if h.OldEnd == h.OldStart {
+				col = ui.Hex(tkSuccess).Alpha(0.85)
+			} else if h.NewEnd == h.NewStart {
+				col = ui.Hex(tkDanger).Alpha(0.85)
+			}
+			top := at(st.LineTop(editor.DiffNew, h.NewStart))
+			bottom := at(st.LineTop(editor.DiffNew, max(h.NewEnd, h.NewStart+1)))
+			p.Fill(ui.Rect{X: r.X + 2, Y: top, W: max(r.W-4, 2), H: max(bottom-top, 2)}, col, 1)
+		}
+		vh := st.ViewportHeight()
+		if vh > 0 {
+			viewRect := ui.Rect{
+				X: r.X,
+				Y: at(st.ScrollY()),
+				W: r.W,
+				H: max(float32(vh*scale), 8),
+			}
+			p.Fill(viewRect, ui.Hex(tkText).Alpha(0.08), 0)
+			p.Stroke(viewRect, ui.Hex(tkMuted).Alpha(0.55), 0, 1)
+		}
+	})
+	mini.HandleInput(func(ev ui.InputEvent) bool {
+		if ev.Kind == ui.InputPointerDown || (ev.Kind == ui.InputPointerMove && ev.Button == 0) {
+			scale := max(pd.minimapScale, 1e-9)
+			st.SetScrollY(float64(ev.Y)/scale - st.ViewportHeight()/2)
+			return true
+		}
+		return ev.Kind == ui.InputPointerUp
+	})
+}
+
+type diffDirStat struct {
+	Files int
+	Add   int
+	Del   int
+}
+
+type diffFileTree struct {
+	Roots    []string
+	Children map[string][]string // dirKey -> child keys; nil for files
+	Labels   map[string]string   // key -> display name
+	Files    map[string]client.DiffFile
+	DirStats map[string]diffDirStat
+	Dirs     []string
+}
+
+type rawDiffTreeNode struct {
+	name  string
+	path  string
+	isDir bool
+	file  client.DiffFile
+	dirs  map[string]*rawDiffTreeNode
+	files []*rawDiffTreeNode
+}
+
+func buildDiffFileTree(files []client.DiffFile) diffFileTree {
+	root := &rawDiffTreeNode{isDir: true, dirs: map[string]*rawDiffTreeNode{}}
+	for _, f := range files {
+		clean := strings.TrimPrefix(strings.TrimSpace(f.Path), "./")
+		parts := strings.Split(clean, "/")
+		cur := root
+		for i := 0; i < len(parts)-1; i++ {
+			seg := parts[i]
+			if seg == "" {
+				continue
+			}
+			sub, ok := cur.dirs[seg]
+			if !ok {
+				subPath := seg
+				if cur.path != "" {
+					subPath = cur.path + "/" + seg
+				}
+				sub = &rawDiffTreeNode{name: seg, path: subPath, isDir: true, dirs: map[string]*rawDiffTreeNode{}}
+				cur.dirs[seg] = sub
+			}
+			cur = sub
+		}
+		cur.files = append(cur.files, &rawDiffTreeNode{
+			name: parts[len(parts)-1],
+			path: f.Path,
+			file: f,
+		})
+	}
+
+	out := diffFileTree{
+		Children: map[string][]string{},
+		Labels:   map[string]string{},
+		Files:    map[string]client.DiffFile{},
+		DirStats: map[string]diffDirStat{},
+	}
+
+	var emitNode func(n *rawDiffTreeNode) (string, diffDirStat)
+	emitNode = func(n *rawDiffTreeNode) (string, diffDirStat) {
+		if !n.isDir {
+			key := "file:" + n.path
+			out.Labels[key] = n.name
+			out.Files[key] = n.file
+			return key, diffDirStat{Files: 1, Add: n.file.Add, Del: n.file.Del}
+		}
+		// Compress single-child folder chains (0 files and 1 subdir).
+		label := n.name
+		cur := n
+		for cur.path != "" && len(cur.files) == 0 && len(cur.dirs) == 1 {
+			for _, only := range cur.dirs {
+				label += "/" + only.name
+				cur = only
+			}
+		}
+		dirKey := "dir:" + cur.path
+		out.Labels[dirKey] = label
+		out.Dirs = append(out.Dirs, dirKey)
+
+		dirNames := make([]string, 0, len(cur.dirs))
+		for k := range cur.dirs {
+			dirNames = append(dirNames, k)
+		}
+		sort.Strings(dirNames)
+		sort.Slice(cur.files, func(i, j int) bool {
+			return cur.files[i].name < cur.files[j].name
+		})
+
+		var total diffDirStat
+		children := make([]string, 0, len(dirNames)+len(cur.files))
+		for _, dn := range dirNames {
+			ck, st := emitNode(cur.dirs[dn])
+			children = append(children, ck)
+			total.Files += st.Files
+			total.Add += st.Add
+			total.Del += st.Del
+		}
+		for _, fn := range cur.files {
+			ck, st := emitNode(fn)
+			children = append(children, ck)
+			total.Files += st.Files
+			total.Add += st.Add
+			total.Del += st.Del
+		}
+		out.Children[dirKey] = children
+		out.DirStats[dirKey] = total
+		return dirKey, total
+	}
+
+	topDirNames := make([]string, 0, len(root.dirs))
+	for k := range root.dirs {
+		topDirNames = append(topDirNames, k)
+	}
+	sort.Strings(topDirNames)
+	sort.Slice(root.files, func(i, j int) bool {
+		return root.files[i].name < root.files[j].name
+	})
+	for _, dn := range topDirNames {
+		rk, _ := emitNode(root.dirs[dn])
+		out.Roots = append(out.Roots, rk)
+	}
+	for _, fn := range root.files {
+		rk, _ := emitNode(fn)
+		out.Roots = append(out.Roots, rk)
+	}
+	return out
+}
+
 func (a *app) diffFileStrip(c *ui.Context, t *ui.Theme, sid string, files []client.DiffFile, selIdx int) {
 	if len(files) == 0 {
 		ui.Row(c).FillWidth().Height(30).Padding(4, 12, 4, 12).AlignItems(ui.Center).
 			BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
 			ui.Text(c, "无匹配文件").FontSize(11).TextColor(t.TextMuted)
 		})
+		return
+	}
+	if a.diffTreeView {
+		a.diffFileOutline(c, t, sid, files)
 		return
 	}
 	a.diffFileRow = selIdx
@@ -549,6 +811,100 @@ func (a *app) diffFileStrip(c *ui.Context, t *ui.Theme, sid string, files []clie
 
 	if list.Changed() && a.diffFileRow >= 0 && a.diffFileRow < len(files) {
 		a.diffFile[sid] = files[a.diffFileRow].Path
+	}
+}
+
+func (a *app) diffFileOutline(c *ui.Context, t *ui.Theme, sid string, files []client.DiffFile) {
+	tree := buildDiffFileTree(files)
+	var sigBuf strings.Builder
+	sigBuf.WriteString(sid)
+	sigBuf.WriteByte('|')
+	sigBuf.WriteString(a.diffFileFilter)
+	for _, f := range files {
+		sigBuf.WriteByte('|')
+		sigBuf.WriteString(f.Path)
+	}
+	sig := sigBuf.String()
+	if sig != a.diffTreeSig {
+		a.diffTreeSig = sig
+		for _, dk := range tree.Dirs {
+			a.diffOutline.Open.Add(dk)
+		}
+		a.diffOutline.Generation++
+	}
+	if a.diffOutline.Generation == 0 {
+		a.diffOutline.Generation = 1
+	}
+
+	selKey := "file:" + a.diffFile[sid]
+	a.diffOutlineRow = -1
+	for i := 0; i < a.diffOutline.Rows(); i++ {
+		if a.diffOutline.Item(i) == selKey {
+			a.diffOutlineRow = i
+			break
+		}
+	}
+	a.diffOutline.List.Selected = &a.diffOutlineRow
+	a.diffOutline.List.Label = func(i int) string {
+		if i < 0 || i >= a.diffOutline.Rows() {
+			return ""
+		}
+		k := a.diffOutline.Item(i)
+		if f, ok := tree.Files[k]; ok {
+			return f.Path
+		}
+		return tree.Labels[k]
+	}
+
+	estRows := max(a.diffOutline.Rows(), len(files)+len(tree.Dirs))
+	maxH := float32(estRows*26 + 8)
+	if len(files) > 1 && maxH < 58 {
+		maxH = 58
+	}
+	if maxH > 168 {
+		maxH = 168
+	}
+
+	out := ui.Outline(c.Key("diff-file-tree"), &a.diffOutline, tree.Roots,
+		func(k string) []string { return tree.Children[k] },
+		func(k string) {
+			if f, ok := tree.Files[k]; ok {
+				sel := f.Path == a.diffFile[sid]
+				fg := ui.Hex(tkText)
+				icCol := t.TextMuted
+				fw := uiWeightRegular
+				if sel {
+					fg = ui.Hex(tkAccent)
+					icCol = ui.Hex(tkAccent)
+					fw = uiWeightSemibold
+				}
+				ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Tooltip(f.Path).Children(func() {
+					renderUIIcon(c, iconDocText, 12, icCol)
+					ui.Text(c, tree.Labels[k]).FontSize(11).Font(a.codeFontFamily()).FontWeight(fw).
+						TextColor(fg).SingleLine().Grow(1)
+					ui.Textf(c, "+%d", f.Add).FontSize(10).FontWeight(uiWeightMedium).
+						Font(uiMonoFontFamily).FontFeatures("tnum").TextColor(ui.Hex(tkSuccess))
+					ui.Textf(c, "−%d", f.Del).FontSize(10).FontWeight(uiWeightMedium).
+						Font(uiMonoFontFamily).FontFeatures("tnum").TextColor(ui.Hex(tkDanger))
+				})
+				return
+			}
+			ds := tree.DirStats[k]
+			ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
+				renderUIIcon(c, iconFolder, 12, t.TextMuted)
+				ui.Text(c, tree.Labels[k]).FontSize(11).FontWeight(uiWeightMedium).
+					TextColor(t.TextMuted).SingleLine().Grow(1)
+				ui.Textf(c, "%d", ds.Files).FontSize(10).Font(uiMonoFontFamily).
+					FontFeatures("tnum").TextColor(t.TextMuted)
+			})
+		},
+	).FillWidth().Height(maxH).Padding(4, 6, 4, 6).BorderWidth(0, 0, 1, 0).BorderColor(t.Border)
+
+	if out.Changed() && a.diffOutlineRow >= 0 && a.diffOutlineRow < a.diffOutline.Rows() {
+		picked := a.diffOutline.Item(a.diffOutlineRow)
+		if f, ok := tree.Files[picked]; ok {
+			a.diffFile[sid] = f.Path
+		}
 	}
 }
 

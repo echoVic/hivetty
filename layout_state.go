@@ -122,6 +122,7 @@ type persistedLayout struct {
 	WorkspaceOrder  []string                        `json:"workspace_order,omitempty"`
 	LastDir         string                          `json:"last_dir,omitempty"`
 	SidebarOpen     *bool                           `json:"sidebar_open,omitempty"`
+	DiffTreeView    *bool                           `json:"diff_tree_view,omitempty"`
 	LeftSize        float32                         `json:"left_size,omitempty"`
 	CenterPct       float32                         `json:"center_pct,omitempty"`
 	TermFontFamily  string                          `json:"term_font_family,omitempty"`
@@ -232,12 +233,14 @@ func (a *app) snapshotLayout() persistedLayout {
 	}
 	lig := a.currentTermLigatures()
 	thicken := a.currentTermThicken()
+	dt := a.diffTreeView
 	out := persistedLayout{
 		Version:         3,
 		SelectedWID:     a.selID,
 		WorkspaceOrder:  slices.Clone(a.workspaceOrder),
 		LastDir:         lastDir,
 		SidebarOpen:     &sb,
+		DiffTreeView:    &dt,
 		LeftSize:        a.leftSize,
 		CenterPct:       a.centerPct,
 		TermFontFamily:  strings.TrimSpace(a.termFontFamily),
@@ -280,6 +283,9 @@ func (a *app) loadLayoutState() {
 	}
 	if st.SidebarOpen != nil {
 		a.sidebarOpen = *st.SidebarOpen
+	}
+	if st.DiffTreeView != nil {
+		a.diffTreeView = *st.DiffTreeView
 	}
 	if st.LeftSize > 0 {
 		a.leftSize = clampSidebarWidth(st.LeftSize)

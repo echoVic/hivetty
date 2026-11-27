@@ -33,6 +33,7 @@ import (
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
+	"github.com/egoist/mygo/ui/markdown"
 
 	"github.com/echoVic/hivetty/client"
 	"github.com/echoVic/hivetty/ctl"
@@ -200,8 +201,24 @@ type app struct {
 	diffFileList   ui.ListState
 	diffFileRow    int
 	diffFileFilter string
+	diffTreeView   bool
+	diffOutline    ui.OutlineState[string]
+	diffOutlineRow int
+	diffTreeSig    string
 	comments       map[string][]*diffComment
-	commentSeq   int
+	commentSeq     int
+
+	// 内嵌文件快览弹窗（Markdown / 代码高亮）
+	previewOpen    bool
+	previewPath    string
+	previewTitle   string
+	previewContent string
+	previewIsMD    bool
+	previewMDMode  int // 0=渲染, 1=源码
+	previewWrap    bool
+	previewErr     string
+	previewEditor  *editor.State
+	previewMDOpts  markdown.Options
 
 	// 新建 Worktree / Agent 工作区弹窗（⇧⌘N）
 	createOpen     bool
@@ -1235,17 +1252,29 @@ var (
 	svgBell       = svgIcon(`<path d="M11.8 6.5a3.8 3.8 0 1 0-7.6 0c0 4-1.7 5.2-1.7 5.2h11s-1.7-1.2-1.7-5.2"/><path d="M6.7 13.3a1.5 1.5 0 0 0 2.6 0"/>`)
 	svgSplitRight = svgIcon(`<rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M8 2.5v11"/>`)
 	svgSplitDown  = svgIcon(`<rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M1.5 8h13"/>`)
-	svgClose      = svgIcon(`<path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/>`)
-	svgRefresh    = svgIcon(`<path d="M13 8a5 5 0 1 1-1.46-3.54L13 6"/><path d="M13 2.5V6H9.5"/>`)
+	svgClose       = svgIcon(`<path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/>`)
+	svgRefresh     = svgIcon(`<path d="M13 8a5 5 0 1 1-1.46-3.54L13 6"/><path d="M13 2.5V6H9.5"/>`)
+	svgFolder      = svgIcon(`<path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.5 1.5h4.5A1.5 1.5 0 0 1 14 6v5.5A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5z"/>`)
+	svgDocText     = svgIcon(`<path d="M4 2.5h5.5L12.5 5.5v8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1z"/><path d="M9.5 2.5v3h3"/><path d="M5.5 8.5h5M5.5 11h3.5"/>`)
+	svgChevronUp   = svgIcon(`<path d="M4 10l4-4 4 4"/>`)
+	svgChevronDown = svgIcon(`<path d="M4 6l4 4 4-4"/>`)
+	svgTree        = svgIcon(`<path d="M3 4h10M5.5 8h7.5M5.5 12h7.5M3 4v8"/>`)
+	svgPreview     = svgIcon(`<path d="M2 8s2.5-4 6-4 6 4 6 4-2.5 4-6 4-6-4-6-4z"/><circle cx="8" cy="8" r="1.8"/>`)
 
-	iconSidebar    = uiIcon{sf: "sidebar.left", svg: svgSidebar}
-	iconPlus       = uiIcon{sf: "plus", svg: svgPlus}
-	iconBell       = uiIcon{sf: "bell", svg: svgBell}
-	iconBellBadge  = uiIcon{sf: "bell.badge", svg: svgBell}
-	iconSplitRight = uiIcon{sf: "rectangle.split.2x1", svg: svgSplitRight}
-	iconSplitDown  = uiIcon{sf: "rectangle.split.1x2", svg: svgSplitDown}
-	iconClose      = uiIcon{sf: "xmark", svg: svgClose}
-	iconRefresh    = uiIcon{sf: "arrow.clockwise", svg: svgRefresh}
+	iconSidebar     = uiIcon{sf: "sidebar.left", svg: svgSidebar}
+	iconPlus        = uiIcon{sf: "plus", svg: svgPlus}
+	iconBell        = uiIcon{sf: "bell", svg: svgBell}
+	iconBellBadge   = uiIcon{sf: "bell.badge", svg: svgBell}
+	iconSplitRight  = uiIcon{sf: "rectangle.split.2x1", svg: svgSplitRight}
+	iconSplitDown   = uiIcon{sf: "rectangle.split.1x2", svg: svgSplitDown}
+	iconClose       = uiIcon{sf: "xmark", svg: svgClose}
+	iconRefresh     = uiIcon{sf: "arrow.clockwise", svg: svgRefresh}
+	iconFolder      = uiIcon{sf: "folder.fill", svg: svgFolder}
+	iconDocText     = uiIcon{sf: "doc.text", svg: svgDocText}
+	iconChevronUp   = uiIcon{sf: "chevron.up", svg: svgChevronUp}
+	iconChevronDown = uiIcon{sf: "chevron.down", svg: svgChevronDown}
+	iconTree        = uiIcon{sf: "list.bullet.indent", svg: svgTree}
+	iconPreview     = uiIcon{sf: "eye", svg: svgPreview}
 )
 
 func renderUIIcon(c *ui.Context, ic uiIcon, size float32, col ui.Color) {
@@ -1312,6 +1341,7 @@ func (a *app) view(c *ui.Context) {
 	ui.Modal(c, &a.renameOpen, func() { a.renameModal(c, t) })
 	ui.Modal(c, &a.paletteOpen, func() { a.commandPaletteModal(c, t) })
 	ui.Modal(c, &a.fontOpen, func() { a.fontSettingsModal(c, t) })
+	ui.Modal(c, &a.previewOpen, func() { a.filePreviewModal(c, t) })
 
 	switch ui.AlertDialog(c, &a.dirtyArchiveOpen,
 		"Worktree 有未提交改动，无法归档",
@@ -2076,6 +2106,7 @@ func main() {
 		diffCwd:        map[string]string{},
 		diffLoad:       map[string]bool{},
 		diffStates:     map[string]*parsedFileDiff{},
+		diffTreeView:   true,
 		comments:       map[string][]*diffComment{},
 		prevStates:     map[string]string{},
 		blockedNotify:  map[string]time.Time{},
