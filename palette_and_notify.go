@@ -182,6 +182,11 @@ func (a *app) paletteItems(query string) []paletteItem {
 			title: "安装 CLI 命令到 PATH (hivetty)", subtitle: "创建符号链接，在终端里直接使用 hivetty / hivetty hook", shortcut: "",
 			run: a.installCLICommandAction,
 		},
+		{
+			id: "cmd-check-updates", kind: "command",
+			title: "检查更新…", subtitle: fmt.Sprintf("当前版本 v%s · 检查并安装 Hivetty 新版本", applicationVersion()), shortcut: "",
+			run: a.checkForUpdates,
+		},
 	}
 
 	for _, cmd := range cmds {

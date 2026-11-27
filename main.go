@@ -191,13 +191,13 @@ type app struct {
 	termMatchIdx  int
 
 	// Diff 抽屉缓存与批注
-	diffMap      map[string]*client.Diff
-	diffFile     map[string]string
-	diffCwd      map[string]string
-	diffLoad     map[string]bool
-	diffStates   map[string]*parsedFileDiff
-	diffLayout   int
-	diffWrap     bool
+	diffMap        map[string]*client.Diff
+	diffFile       map[string]string
+	diffCwd        map[string]string
+	diffLoad       map[string]bool
+	diffStates     map[string]*parsedFileDiff
+	diffLayout     int
+	diffWrap       bool
 	diffFileList   ui.ListState
 	diffFileRow    int
 	diffFileFilter string
@@ -281,6 +281,13 @@ type app struct {
 	blockedNotify map[string]time.Time
 	errorNotify   map[string]time.Time
 	pendingSplits map[string]splitDir
+
+	// 原生自动更新状态
+	appUpdater  updateBackend
+	updateOff   func()
+	updateSub   uint64
+	updatePrefs updatePreferences
+	winClosed   bool
 
 	win    *mygo.Window
 	ctx    context.Context
@@ -1254,23 +1261,23 @@ type uiIcon struct {
 }
 
 var (
-	svgSidebar    = svgIcon(`<rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M5.5 2.5v11"/>`)
-	svgPlus       = svgIcon(`<path d="M8 3.2v9.6M3.2 8h9.6"/>`)
-	svgBell       = svgIcon(`<path d="M11.8 6.5a3.8 3.8 0 1 0-7.6 0c0 4-1.7 5.2-1.7 5.2h11s-1.7-1.2-1.7-5.2"/><path d="M6.7 13.3a1.5 1.5 0 0 0 2.6 0"/>`)
-	svgSplitRight = svgIcon(`<rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M8 2.5v11"/>`)
-	svgSplitDown  = svgIcon(`<rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M1.5 8h13"/>`)
-	svgClose       = svgIcon(`<path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/>`)
-	svgRefresh     = svgIcon(`<path d="M13 8a5 5 0 1 1-1.46-3.54L13 6"/><path d="M13 2.5V6H9.5"/>`)
-	svgFolder      = svgIcon(`<path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.5 1.5h4.5A1.5 1.5 0 0 1 14 6v5.5A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5z"/>`)
-	svgDocText     = svgIcon(`<path d="M4 2.5h5.5L12.5 5.5v8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1z"/><path d="M9.5 2.5v3h3"/><path d="M5.5 8.5h5M5.5 11h3.5"/>`)
-	svgChevronUp   = svgIcon(`<path d="M4 10l4-4 4 4"/>`)
-	svgChevronDown = svgIcon(`<path d="M4 6l4 4 4-4"/>`)
-	svgTree        = svgIcon(`<path d="M3 4h10M5.5 8h7.5M5.5 12h7.5M3 4v8"/>`)
-	svgPreview     = svgIcon(`<path d="M2 8s2.5-4 6-4 6 4 6 4-2.5 4-6 4-6-4-6-4z"/><circle cx="8" cy="8" r="1.8"/>`)
-	svgGlobe       = svgIcon(`<circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2a9 9 0 0 1 0 12M8 2a9 9 0 0 0 0 12"/>`)
-	svgChevronLeft = svgIcon(`<path d="M10 4L6 8l4 4"/>`)
+	svgSidebar      = svgIcon(`<rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M5.5 2.5v11"/>`)
+	svgPlus         = svgIcon(`<path d="M8 3.2v9.6M3.2 8h9.6"/>`)
+	svgBell         = svgIcon(`<path d="M11.8 6.5a3.8 3.8 0 1 0-7.6 0c0 4-1.7 5.2-1.7 5.2h11s-1.7-1.2-1.7-5.2"/><path d="M6.7 13.3a1.5 1.5 0 0 0 2.6 0"/>`)
+	svgSplitRight   = svgIcon(`<rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M8 2.5v11"/>`)
+	svgSplitDown    = svgIcon(`<rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M1.5 8h13"/>`)
+	svgClose        = svgIcon(`<path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/>`)
+	svgRefresh      = svgIcon(`<path d="M13 8a5 5 0 1 1-1.46-3.54L13 6"/><path d="M13 2.5V6H9.5"/>`)
+	svgFolder       = svgIcon(`<path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.5 1.5h4.5A1.5 1.5 0 0 1 14 6v5.5A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5z"/>`)
+	svgDocText      = svgIcon(`<path d="M4 2.5h5.5L12.5 5.5v8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1z"/><path d="M9.5 2.5v3h3"/><path d="M5.5 8.5h5M5.5 11h3.5"/>`)
+	svgChevronUp    = svgIcon(`<path d="M4 10l4-4 4 4"/>`)
+	svgChevronDown  = svgIcon(`<path d="M4 6l4 4 4-4"/>`)
+	svgTree         = svgIcon(`<path d="M3 4h10M5.5 8h7.5M5.5 12h7.5M3 4v8"/>`)
+	svgPreview      = svgIcon(`<path d="M2 8s2.5-4 6-4 6 4 6 4-2.5 4-6 4-6-4-6-4z"/><circle cx="8" cy="8" r="1.8"/>`)
+	svgGlobe        = svgIcon(`<circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2a9 9 0 0 1 0 12M8 2a9 9 0 0 0 0 12"/>`)
+	svgChevronLeft  = svgIcon(`<path d="M10 4L6 8l4 4"/>`)
 	svgChevronRight = svgIcon(`<path d="M6 4l4 4-4 4"/>`)
-	svgExternal    = svgIcon(`<path d="M9.5 2.5h4v4M13.5 2.5L7.5 8.5M12 9v3.5a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1H7"/>`)
+	svgExternal     = svgIcon(`<path d="M9.5 2.5h4v4M13.5 2.5L7.5 8.5M12 9v3.5a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1H7"/>`)
 
 	iconSidebar      = uiIcon{sf: "sidebar.left", svg: svgSidebar}
 	iconPlus         = uiIcon{sf: "plus", svg: svgPlus}
@@ -2166,6 +2173,8 @@ func main() {
 	}
 	a.loadLayoutState()
 
+	configureNativeUpdater()
+
 	mygo.App.WhenReady(func() {
 		mygo.App.OnNotificationClick(func(id string) {
 			sid := strings.TrimPrefix(id, "hivetty:")
@@ -2180,7 +2189,22 @@ func main() {
 		})
 
 		mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
-			{Role: mygo.RoleAppMenu},
+			{Label: "Hivetty", Submenu: []*mygo.MenuItem{
+				{Role: mygo.RoleAbout},
+				updaterMenuItem(),
+				mygo.Separator(),
+				{Label: "字体与排版设置…", Accelerator: "CmdOrCtrl+,", Click: func(*mygo.MenuItem, *mygo.Window) {
+					a.update(a.openFontModal)
+				}},
+				mygo.Separator(),
+				{Role: mygo.RoleServices},
+				mygo.Separator(),
+				{Role: mygo.RoleHide},
+				{Role: mygo.RoleHideOthers},
+				{Role: mygo.RoleUnhide},
+				mygo.Separator(),
+				{Role: mygo.RoleQuit},
+			}},
 			{Label: "工作区与终端", Submenu: []*mygo.MenuItem{
 				{Label: "快速切换 / 命令面板…", Accelerator: "CmdOrCtrl+P", Click: func(*mygo.MenuItem, *mygo.Window) {
 					a.update(a.openCommandPalette)
@@ -2280,7 +2304,7 @@ func main() {
 					})
 				}},
 				mygo.Separator(),
-				{Label: "字体与排版设置…", Accelerator: "CmdOrCtrl+,", Click: func(*mygo.MenuItem, *mygo.Window) {
+				{Label: "字体与排版设置…", Click: func(*mygo.MenuItem, *mygo.Window) {
 					a.update(a.openFontModal)
 				}},
 				mygo.Separator(),
@@ -2312,9 +2336,12 @@ func main() {
 		})
 		win.Center()
 		a.win = win
+		a.attachUpdater(nativeUpdateBackend{})
 		a.connect()
 
 		win.OnClosed(func() {
+			a.winClosed = true
+			a.detachUpdater()
 			a.saveLayoutIfChanged()
 			if a.cancel != nil {
 				a.cancel()

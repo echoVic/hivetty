@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  macos:
+    name: macOS
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Check formatting
+        run: test -z "$(git ls-files -z '*.go' | xargs -0 gofmt -l)"
+      - name: Vet
+        run: go vet ./...
+      - name: MyGo vet
+        run: go tool mygo vet .
+      - name: Test
+        run: go test -count=1 -timeout=10m ./...
+      - name: Smoke build binaries
+        run: |
+          go build -o "$RUNNER_TEMP/hivetty-desktop" .
+          go build -o "$RUNNER_TEMP/hivettyd" ./cmd/hivettyd
+          go build -o "$RUNNER_TEMP/hivettyctl" ./cmd/hivettyctl

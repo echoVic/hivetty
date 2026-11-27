@@ -354,6 +354,37 @@ func (a *app) fontSettingsModal(c *ui.Context, t *ui.Theme) {
 			}
 		})
 
+		ui.Column(c).FillWidth().BorderWidth(1, 0, 0, 0).BorderColor(t.Border).
+			Padding(12, 0, 0, 0).Gap(8).Children(func() {
+			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Column(c).Grow(1).Gap(2).Children(func() {
+					ui.Text(c, "软件更新").FontSize(13).FontWeight(uiWeightSemibold)
+					ui.Textf(c, "当前版本 Hivetty v%s", applicationVersion()).FontSize(11).
+						Font(uiMonoFontFamily).FontFeatures("tnum").TextColor(t.TextMuted)
+				})
+				ui.Button(c.Key("update-check"), "检查更新…").Height(26).Radius(radiusSm).FontSize(11).
+					OnClick(a.checkForUpdates)
+			})
+			if a.updatePrefs.enabled {
+				autoChecks := a.updatePrefs.automaticChecks
+				autoDownloads := a.updatePrefs.automaticDownloads
+				ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
+					ui.Toggle(c.Key("update-auto-check"), &autoChecks, "自动检查更新").FontSize(12)
+					if autoChecks != a.updatePrefs.automaticChecks {
+						a.setAutomaticChecks(autoChecks)
+					}
+					ui.Toggle(c.Key("update-auto-download"), &autoDownloads, "自动下载并安装").FontSize(12).
+						Disabled(!a.updatePrefs.automaticChecks)
+					if autoDownloads != a.updatePrefs.automaticDownloads {
+						a.setAutomaticDownloads(autoDownloads)
+					}
+				})
+			} else {
+				ui.Text(c, "开发构建或只读目录无法自动更新，请从 GitHub Release 安装正式版").
+					FontSize(11).TextColor(t.TextMuted)
+			}
+		})
+
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Button(c.Key("font-reset"), "恢复默认").OnClick(a.resetFontSettings)
 			ui.Spacer(c)
