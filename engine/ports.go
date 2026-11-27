@@ -204,13 +204,24 @@ func collectDescendantPIDs(roots []int, children map[int][]int) []int {
 
 var (
 	knownAgents = map[string]string{
-		"claude":      "claude",
-		"claude-code": "claude",
-		"codex":       "codex",
-		"opencode":    "opencode",
-		"aider":       "aider",
-		"gemini":      "gemini",
-		"agy":         "agy",
+		"claude":       "claude",
+		"claude-code":  "claude",
+		"codex":        "codex",
+		"gemini":       "gemini",
+		"opencode":     "opencode",
+		"copilot":      "copilot",
+		"pi":           "pi",
+		"kimi":         "kimi",
+		"qwen":         "qwen",
+		"aider":        "aider",
+		"amp":          "amp",
+		"grok":         "grok",
+		"agy":          "agy",
+		"goose":        "goose",
+		"hermes":       "hermes",
+		"openclaw":     "openclaw",
+		"cursor-agent": "cursor-agent",
+		"cline":        "cline",
 	}
 	shellBins = map[string]bool{
 		"zsh": true, "bash": true, "sh": true, "fish": true, "dash": true,

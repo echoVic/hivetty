@@ -145,6 +145,17 @@ func agentBadgeColor(name string) ui.Color {
 	}
 }
 
+func filterVisibleAgents(ags []client.Agent) []client.Agent {
+	out := make([]client.Agent, 0, len(ags))
+	for _, ag := range ags {
+		if strings.EqualFold(strings.TrimSpace(ag.Name), "demo") {
+			continue
+		}
+		out = append(out, ag)
+	}
+	return out
+}
+
 // app 是窗口状态的唯一权威来源。view 是它的纯函数：
 // MyGo 在主线程上每帧调用 view；从其他 goroutine 改状态必须经 a.update / mygo.RunOnMain。
 type app struct {
@@ -288,6 +299,14 @@ type app struct {
 	updateSub   uint64
 	updatePrefs updatePreferences
 	winClosed   bool
+
+	// Agent 扫描与接入设置状态
+	settingsTab           int
+	agentScan             []engine.AgentScanResult
+	agentScanning         bool
+	agentScanned          bool
+	agentsShowUninstalled bool
+	disabledAgents        map[string]bool
 
 	win    *mygo.Window
 	ctx    context.Context
@@ -530,13 +549,14 @@ func (a *app) connect() {
 				a.repoDir = h.Repo
 				a.repoIsGit = h.Git
 			}
-			a.agents = ags
+			a.agents = filterVisibleAgents(ags)
 			ss = applyWorkspaceOrder(ss, a.workspaceOrder)
 			a.workspaces = ss
 			a.reconcileLoadedLayout(ss)
 			a.syncWorkspaceNotifications(ss)
 			a.recordStates(ss, false)
 			a.saveLayoutIfChanged()
+			a.scanAgentsAsync()
 		})
 		a.startPolling(ctx)
 	}()
@@ -1226,7 +1246,7 @@ func (a *app) refreshAll() {
 			a.workspaces = ss
 			a.workspaceOrder = workspaceIDs(ss)
 			if len(ags) > 0 {
-				a.agents = ags
+				a.agents = filterVisibleAgents(ags)
 			}
 			if s := a.selWorkspace(); s != nil && a.diffOpen {
 				a.invalidateDiff(s.ID)
@@ -1278,6 +1298,7 @@ var (
 	svgChevronLeft  = svgIcon(`<path d="M10 4L6 8l4 4"/>`)
 	svgChevronRight = svgIcon(`<path d="M6 4l4 4-4 4"/>`)
 	svgExternal     = svgIcon(`<path d="M9.5 2.5h4v4M13.5 2.5L7.5 8.5M12 9v3.5a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1H7"/>`)
+	svgGear         = svgIcon(`<circle cx="8" cy="8" r="2.2"/><path d="M8 2.2v1.3M8 12.5v1.3M3.9 3.9l.9.9M11.2 11.2l.9.9M2.2 8h1.3M12.5 8h1.3M3.9 12.1l.9-.9M11.2 4.8l.9-.9"/>`)
 
 	iconSidebar      = uiIcon{sf: "sidebar.left", svg: svgSidebar}
 	iconPlus         = uiIcon{sf: "plus", svg: svgPlus}
@@ -1297,6 +1318,7 @@ var (
 	iconChevronLeft  = uiIcon{sf: "chevron.left", svg: svgChevronLeft}
 	iconChevronRight = uiIcon{sf: "chevron.right", svg: svgChevronRight}
 	iconExternal     = uiIcon{sf: "arrow.up.right.square", svg: svgExternal}
+	iconGear         = uiIcon{sf: "gearshape", svg: svgGear}
 )
 
 func renderUIIcon(c *ui.Context, ic uiIcon, size float32, col ui.Color) {
@@ -1627,8 +1649,8 @@ func (a *app) sidebar(c *ui.Context, t *ui.Theme) {
 					a.openCreate()
 				}
 				var availAgents []client.Agent
-				for _, ag := range a.agents {
-					if ag.Available && ag.Name != "" && ag.Name != "shell" {
+				for _, ag := range a.visibleSelectableAgents() {
+					if ag.Available && ag.Name != "" && ag.Name != "shell" && !strings.EqualFold(strings.TrimSpace(ag.Name), "demo") {
 						availAgents = append(availAgents, ag)
 					}
 				}
@@ -1640,6 +1662,10 @@ func (a *app) sidebar(c *ui.Context, t *ui.Theme) {
 							a.openCreateWithAgent(name)
 						}
 					}
+				}
+				m.Separator()
+				if m.Item("管理 Agent 接入…").Chosen() {
+					a.openAgentSettingsModal()
 				}
 			}, ui.PopoverMenuButtonOptions{At: ui.AnchorTopStart, Self: ui.AnchorBottomStart})
 			if wtBtn.Button.Clicked() {
@@ -1658,6 +1684,8 @@ func (a *app) sidebar(c *ui.Context, t *ui.Theme) {
 			}
 			ui.Text(c, "●").FontSize(9).TextColor(dotCol).Tooltip(dotTip)
 
+			iconButton(c, "sb-settings", iconGear, 12, 22, 22, "设置与 Agent 接入", "打开设置与 Agent 接入面板",
+				t.TextMuted, ui.Transparent, false, a.openAgentSettingsModal)
 			iconButton(c, "sb-refresh", iconRefresh, 12, 22, 22, "刷新", "刷新工作区 ⌘R",
 				t.TextMuted, ui.Transparent, false, a.refreshAll)
 		})
@@ -2146,30 +2174,32 @@ func main() {
 	repoDir := resolveRepoDir(repoArg, layoutPath)
 	homeDir, _ := os.UserHomeDir()
 	a := &app{
-		cli:            client.New(addr),
-		listenAddr:     addr,
-		repoDir:        repoDir,
-		homeDir:        homeDir,
-		layoutPath:     layoutPath,
-		autostart:      !*noAutostart,
-		sidebarOpen:    true,
-		leftSize:       240,
-		centerPct:      60,
-		termViews:      map[string]*termEntry{},
-		workspaceUIs:   map[string]*workspaceUI{},
-		termFontSize:   defaultTermFontSize,
-		termLineHeight: defaultTermLineHeight,
-		diffMap:        map[string]*client.Diff{},
-		diffFile:       map[string]string{},
-		diffCwd:        map[string]string{},
-		diffLoad:       map[string]bool{},
-		diffStates:     map[string]*parsedFileDiff{},
-		diffTreeView:   true,
-		comments:       map[string][]*diffComment{},
-		prevStates:     map[string]string{},
-		blockedNotify:  map[string]time.Time{},
-		errorNotify:    map[string]time.Time{},
-		pendingSplits:  map[string]splitDir{},
+		cli:                   client.New(addr),
+		listenAddr:            addr,
+		repoDir:               repoDir,
+		homeDir:               homeDir,
+		layoutPath:            layoutPath,
+		autostart:             !*noAutostart,
+		sidebarOpen:           true,
+		leftSize:              240,
+		centerPct:             60,
+		termViews:             map[string]*termEntry{},
+		workspaceUIs:          map[string]*workspaceUI{},
+		termFontSize:          defaultTermFontSize,
+		termLineHeight:        defaultTermLineHeight,
+		diffMap:               map[string]*client.Diff{},
+		diffFile:              map[string]string{},
+		diffCwd:               map[string]string{},
+		diffLoad:              map[string]bool{},
+		diffStates:            map[string]*parsedFileDiff{},
+		diffTreeView:          true,
+		comments:              map[string][]*diffComment{},
+		prevStates:            map[string]string{},
+		blockedNotify:         map[string]time.Time{},
+		errorNotify:           map[string]time.Time{},
+		pendingSplits:         map[string]splitDir{},
+		agentsShowUninstalled: true,
+		disabledAgents:        map[string]bool{},
 	}
 	a.loadLayoutState()
 
@@ -2195,6 +2225,9 @@ func main() {
 				mygo.Separator(),
 				{Label: "字体与排版设置…", Accelerator: "CmdOrCtrl+,", Click: func(*mygo.MenuItem, *mygo.Window) {
 					a.update(a.openFontModal)
+				}},
+				{Label: "Agent 接入设置…", Click: func(*mygo.MenuItem, *mygo.Window) {
+					a.update(a.openAgentSettingsModal)
 				}},
 				mygo.Separator(),
 				{Role: mygo.RoleServices},

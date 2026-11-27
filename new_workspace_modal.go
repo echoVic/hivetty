@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -179,15 +180,16 @@ func (a *app) pickModalDirectory() {
 }
 
 func (a *app) defaultModalAgent() string {
-	// Worktree/Agent 弹窗优先选真实 coding agent（claude/codex/opencode），其次 demo，再其次 shell。
-	for _, pref := range []string{"claude", "codex", "opencode", "demo", "shell"} {
-		for _, ag := range a.agents {
+	// Worktree/Agent 弹窗优先选已启用且真实可用的 coding agent（claude/codex/gemini/opencode），再其次 shell。
+	visible := a.visibleSelectableAgents()
+	for _, pref := range []string{"claude", "codex", "gemini", "opencode", "shell"} {
+		for _, ag := range visible {
 			if ag.Name == pref && ag.Available {
 				return formatAgentOption(ag.Name, true)
 			}
 		}
 	}
-	for _, ag := range a.agents {
+	for _, ag := range visible {
 		if ag.Available {
 			return formatAgentOption(ag.Name, true)
 		}
@@ -273,9 +275,16 @@ func (a *app) newWorkspaceModal(c *ui.Context, t *ui.Theme) {
 			return "当前路径不是 Git 仓库（仅支持「本地目录」模式）"
 		}())
 
-		opts := make([]string, 0, len(a.agents))
-		for _, ag := range a.agents {
+		visible := a.visibleSelectableAgents()
+		opts := make([]string, 0, len(visible))
+		for _, ag := range visible {
+			if strings.EqualFold(strings.TrimSpace(ag.Name), "demo") {
+				continue
+			}
 			opts = append(opts, formatAgentOption(ag.Name, ag.Available))
+		}
+		if len(opts) == 0 {
+			opts = []string{"● shell"}
 		}
 		ui.Field(c, "Agent / 终端", func() {
 			ui.Combobox(c.Key("ns-agent"), &a.fAgent, opts).Label("Agent")
@@ -361,6 +370,19 @@ func (a *app) submitNewWorkspace() {
 
 	go func() {
 		ws, err := a.cli.CreateWorkspace(req)
+		launchedFallback := ""
+		if err != nil && strings.Contains(err.Error(), "未知 agent") {
+			if catAg, ok := engine.LookupCatalogAgent(agName); ok {
+				fallbackReq := req
+				fallbackReq.Agent = "shell"
+				fallbackReq.Prompt = ""
+				if ws2, err2 := a.cli.CreateWorkspace(fallbackReq); err2 == nil {
+					ws = ws2
+					err = nil
+					launchedFallback = catAg.Bin
+				}
+			}
+		}
 		if err != nil {
 			a.update(func() {
 				a.fErr = err.Error()
@@ -379,5 +401,9 @@ func (a *app) submitNewWorkspace() {
 			a.selectWorkspace(ws.ID)
 			a.notify(fmt.Sprintf("已创建工作区：%s", ws.Name))
 		})
+		if launchedFallback != "" {
+			time.Sleep(350 * time.Millisecond)
+			_ = a.cli.SendInput(ws.ID, "agent", client.InputRequest{Data: launchedFallback, Submit: true})
+		}
 	}()
 }

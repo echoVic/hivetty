@@ -215,6 +215,7 @@ type WorkspaceManager struct {
 	mu          sync.Mutex
 	workspaces  map[string]*Workspace
 	orch        *Orchestrator
+	agentsMu    sync.RWMutex
 	agents      map[string]Agent
 	order       []string
 	daemonAddr  string
@@ -332,12 +333,36 @@ func (m *WorkspaceManager) Orchestrator() *Orchestrator { return m.orch }
 
 // Agents 返回注册表（按注册顺序）的只读视图。
 func (m *WorkspaceManager) Agents() []AgentInfo {
+	m.agentsMu.RLock()
+	defer m.agentsMu.RUnlock()
 	out := make([]AgentInfo, 0, len(m.order))
 	for _, n := range m.order {
 		a := m.agents[n]
 		out = append(out, a.Info())
 	}
 	return out
+}
+
+func (m *WorkspaceManager) lookupAgent(name string) (Agent, bool) {
+	m.agentsMu.RLock()
+	defer m.agentsMu.RUnlock()
+	ag, ok := m.agents[name]
+	return ag, ok
+}
+
+// RescanAgents 重新探测本机已安装的主流 CLI agent 并补充注册，保留已有的自定义与 -agentenv 配置。
+func (m *WorkspaceManager) RescanAgents() []AgentInfo {
+	discovered := DefaultAgents("")
+	m.agentsMu.Lock()
+	for _, ag := range discovered {
+		if _, exists := m.agents[ag.Name]; exists {
+			continue
+		}
+		m.order = append(m.order, ag.Name)
+		m.agents[ag.Name] = ag
+	}
+	m.agentsMu.Unlock()
+	return m.Agents()
 }
 
 // CreateWorkspaceRequest 是创建工作区的入参。
@@ -403,7 +428,27 @@ func buildInteractiveCommand(ag Agent, wsName, shellBin string) ([]string, []str
 
 // Create 创建工作区并启动主终端。
 func (m *WorkspaceManager) Create(req CreateWorkspaceRequest) (*Workspace, error) {
-	ag, ok := m.agents[req.Agent]
+	ag, ok := m.lookupAgent(req.Agent)
+	if !ok {
+		if catAg, found := LookupCatalogAgent(req.Agent); found {
+			if resolved, avail := ResolveAgentBinary(catAg.Bin); avail {
+				catAg.Bin = resolved
+				if entry, hasEnt := LookupCatalogEntry(req.Agent); hasEnt && entry.SupportsHooks {
+					catAg.Bin = entry.Bin
+				}
+				m.agentsMu.Lock()
+				if existing, exists := m.agents[catAg.Name]; exists {
+					ag = existing
+				} else {
+					m.order = append(m.order, catAg.Name)
+					m.agents[catAg.Name] = catAg
+					ag = catAg
+				}
+				m.agentsMu.Unlock()
+				ok = true
+			}
+		}
+	}
 	if !ok {
 		return nil, fmt.Errorf("未知 agent %q", req.Agent)
 	}

@@ -30,7 +30,6 @@ func newTestWorkbench() *app {
 		agents: []client.Agent{
 			{Name: "shell", Bin: "/bin/zsh", Available: true},
 			{Name: "claude", Bin: "claude", Available: true},
-			{Name: "demo", Bin: "bash", Available: true},
 		},
 		workspaces: []client.Workspace{
 			{
@@ -1974,5 +1973,42 @@ func TestDiffOutlineSelectedRowAndDeletedFileMinimap(t *testing.T) {
 		if !tt.HasText("old-note.md") {
 			t.Fatalf("未找到选中的 old-note.md 节点")
 		}
+	}
+}
+
+func TestDemoAgentHiddenFromGUIAndDefaultAgents(t *testing.T) {
+	filtered := filterVisibleAgents([]client.Agent{
+		{Name: "shell", Available: true},
+		{Name: "demo", Available: true},
+		{Name: "claude", Available: true},
+	})
+	for _, ag := range filtered {
+		if ag.Name == "demo" {
+			t.Fatalf("filterVisibleAgents 不应保留 demo: %+v", filtered)
+		}
+	}
+
+	a := newTestWorkbench()
+	// 即使旧版后台 daemon 仍返回 demo，GUI 弹窗与下拉菜单也不应展示。
+	a.agents = []client.Agent{
+		{Name: "shell", Available: true},
+		{Name: "demo", Available: true},
+		{Name: "claude", Available: true},
+	}
+	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+
+	tt := ui.NewTester(a.view, 1240, 760)
+	tt.Click("新建工作区选项")
+	if tt.HasText("新建 demo 工作区…") {
+		t.Fatalf("Worktree 下拉菜单不应显示 demo: %q", tt.Texts())
+	}
+	if !tt.HasText("新建 claude 工作区…") {
+		t.Fatalf("Worktree 下拉菜单应显示真实 agent claude: %q", tt.Texts())
+	}
+
+	a.openCreate()
+	tt.Frame()
+	if strings.Contains(a.fAgent, "demo") {
+		t.Fatalf("新建弹窗默认 Agent 不应为 demo: %q", a.fAgent)
 	}
 }

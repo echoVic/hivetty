@@ -13,16 +13,19 @@ import (
 //
 // hivetty 对 agent 的唯一要求是"能在 worktree 目录里运行的命令行程序"：
 // 引擎把 prompt 作为命令的最后一个参数注入，agent 在任务自己的 worktree
-// 里以该 prompt 开始工作。内置注册表默认提供 demo（模拟 agent），并自动
-// 探测 PATH 里的真实 CLI agent（claude / codex / opencode）。
+// 里以该 prompt 开始工作。内置注册表默认提供 shell，并自动探测 PATH 里的
+// 真实 CLI agent（claude / codex / opencode）。
 type Agent struct {
-	Name        string   // 注册标识，如 "demo"、"claude"
+	Name        string   // 注册标识，如 "claude"、"codex"、"shell"
+	DisplayName string   // UI 展示名称，如 "Claude Code"
 	Bin         string   // 可执行文件名（走 PATH）或绝对路径
 	Args        []string // 管道模式（v2）：prompt 之前的固定参数（如 claude: -p）
 	Interactive []string // 交互模式（v3 PTY）：交互 TUI 的固定参数（claude/codex/opencode 默认空，直接跑 bin）
 	Env         []string // 附加环境变量 "K=V"（可选）
 	KeepShell   bool     // 为 true 时，交互式会话里的 agent 退出后不终止 PTY，而是重置 TUI 模式并 exec 进入交互式 login shell
 	Desc        string   // 一句话说明（供 UI/CLI 展示）
+	InstallCmd  string   // 一键安装命令（可选）
+	DocsURL     string   // 官方文档 URL（可选）
 }
 
 // Command 返回启动命令：bin + 固定参数 + prompt（prompt 恒为最后一个参数）。
@@ -34,8 +37,11 @@ func (a *Agent) Command(prompt string) []string {
 	return cmd
 }
 
-// Available 探测 agent 是否真的可执行（bin 在 PATH 中，或绝对路径存在）。
+// Available 探测 agent 是否真的可执行（bin 在 PATH / 常见目录中，或绝对路径存在且非 shim）。
 func (a *Agent) Available() bool {
+	if _, ok := ResolveAgentBinary(a.Bin); ok {
+		return true
+	}
 	if strings.ContainsRune(a.Bin, '/') {
 		_, err := os.Stat(a.Bin)
 		return err == nil
@@ -66,49 +72,57 @@ func ParseAgentSpec(s string) (Agent, error) {
 
 // AgentInfo 是 Agent 的对外只读视图（API/UI 使用，纯数据）。
 type AgentInfo struct {
-	Name      string   `json:"name"`
-	Bin       string   `json:"bin"`
-	Args      []string `json:"args"`
-	Desc      string   `json:"desc"`
-	Available bool     `json:"available"`
+	Name        string   `json:"name"`
+	DisplayName string   `json:"display_name,omitempty"`
+	Bin         string   `json:"bin"`
+	Args        []string `json:"args"`
+	Desc        string   `json:"desc"`
+	InstallCmd  string   `json:"install_cmd,omitempty"`
+	DocsURL     string   `json:"docs_url,omitempty"`
+	Available   bool     `json:"available"`
 }
 
 // Info 返回对外视图。
 func (a *Agent) Info() AgentInfo {
-	return AgentInfo{Name: a.Name, Bin: a.Bin, Args: a.Args, Desc: a.Desc, Available: a.Available()}
+	return AgentInfo{
+		Name:        a.Name,
+		DisplayName: a.DisplayName,
+		Bin:         a.Bin,
+		Args:        a.Args,
+		Desc:        a.Desc,
+		InstallCmd:  a.InstallCmd,
+		DocsURL:     a.DocsURL,
+		Available:   a.Available(),
+	}
 }
 
 // DefaultAgents 返回内置 agent 注册表：
-//   - demo：恒有，即内置的模拟 coding agent 脚本（用于演示，不依赖外部 CLI）
-//   - claude / codex / opencode：按 PATH 自动探测，找到才注册
-//
-// baseDir 是演示环境根目录（demo-agent 脚本写入位置）。
-func DefaultAgents(baseDir string) []Agent {
+//   - shell：本机默认交互式 Shell
+//   - 主流 CLI coding agent（Claude Code / Codex / Gemini CLI / OpenCode / ...）：按本机环境自动探测，已安装即注册
+func DefaultAgents(_ string) []Agent {
 	sh := DefaultShell()
 	agents := []Agent{
-		{Name: "shell", Bin: sh, Interactive: ShellInteractiveArgs(sh),
+		{Name: "shell", DisplayName: "Shell", Bin: sh, Interactive: ShellInteractiveArgs(sh),
 			Desc: "本机默认交互式 Shell"},
-		{Name: "demo", Bin: "bash", Args: []string{filepath.Join(baseDir, "demo-agent.sh")},
-			Interactive: []string{filepath.Join(baseDir, "demo-agent.sh")},
-			Desc:        "内置模拟 agent：演示并行编排，不依赖外部 CLI"},
 	}
 
-	// 真实 CLI coding agent 的常见非交互用法。
-	// prompt 都会作为命令的最后一个参数注入（见 Agent.Command）。
-	known := []Agent{
-		{Name: "claude", Bin: "claude", Args: []string{"-p"}, KeepShell: true,
-			Desc: "Anthropic Claude Code（非交互 -p 模式）；自动写文件需自行加 --permission-mode acceptEdits 或 --dangerously-skip-permissions"},
-		{Name: "codex", Bin: "codex", Args: []string{"exec"}, KeepShell: true,
-			Desc: "OpenAI Codex CLI（exec 模式）"},
-		{Name: "opencode", Bin: "opencode", Args: []string{"run"}, KeepShell: true,
-			Desc: "opencode（run 模式）"},
-	}
-	for _, ag := range known {
-		if ag.Available() {
-			agents = append(agents, ag)
+	for _, entry := range MainstreamAgentCatalog() {
+		if resolved, ok := ResolveAgentBinary(entry.Bin); ok {
+			agents = append(agents, catalogEntryToAgent(entry, resolved))
 		}
 	}
 	return agents
+}
+
+// DemoAgent 返回仅在 `hivettyd -demo` 演示模式下注册的模拟 agent。
+func DemoAgent(baseDir string) Agent {
+	return Agent{
+		Name:        "demo",
+		Bin:         "bash",
+		Args:        []string{filepath.Join(baseDir, "demo-agent.sh")},
+		Interactive: []string{filepath.Join(baseDir, "demo-agent.sh")},
+		Desc:        "内置模拟 agent：仅在 -demo 演示模式下启用",
+	}
 }
 
 // NewTaskID 生成一个稳定的短任务 ID（前缀 + 时间戳十六进制，如 task-1a2b3c4d）。

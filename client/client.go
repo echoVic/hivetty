@@ -14,11 +14,14 @@ import (
 
 // Agent 是 daemon 注册的 agent 适配器（真实 CLI coding agent 的配置视图）。
 type Agent struct {
-	Name      string   `json:"name"`
-	Bin       string   `json:"bin"`
-	Args      []string `json:"args"`
-	Desc      string   `json:"desc"`
-	Available bool     `json:"available"`
+	Name        string   `json:"name"`
+	DisplayName string   `json:"display_name,omitempty"`
+	Bin         string   `json:"bin"`
+	Args        []string `json:"args"`
+	Desc        string   `json:"desc"`
+	InstallCmd  string   `json:"install_cmd,omitempty"`
+	DocsURL     string   `json:"docs_url,omitempty"`
+	Available   bool     `json:"available"`
 }
 
 // DiffFile 是一个改动的文件及其完整 diff 内容（供 GUI 逐文件预览）。

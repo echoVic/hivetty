@@ -132,6 +132,9 @@ func AddWorkspaceRoutes(mux *http.ServeMux, wm *engine.WorkspaceManager) {
 	mux.HandleFunc("GET /api/v1/agents", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, wm.Agents())
 	})
+	mux.HandleFunc("POST /api/v1/agents/rescan", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, wm.RescanAgents())
+	})
 
 	// hook：agent/脚本上报状态（working/blocked/idle）、通知与摘要控制，不触发合并/评审。
 	mux.HandleFunc("POST /api/v1/hook", func(w http.ResponseWriter, r *http.Request) {
@@ -184,6 +187,14 @@ func AddWorkspaceRoutes(mux *http.ServeMux, wm *engine.WorkspaceManager) {
 		for _, a := range agents {
 			if a.Name == body.Agent {
 				known = true
+			}
+		}
+		if !known {
+			for _, a := range wm.RescanAgents() {
+				if a.Name == body.Agent {
+					known = true
+					break
+				}
 			}
 		}
 		if !known {

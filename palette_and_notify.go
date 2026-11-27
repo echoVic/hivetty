@@ -150,6 +150,11 @@ func (a *app) paletteItems(query string) []paletteItem {
 			run: a.openFontModal,
 		},
 		{
+			id: "cmd-agent-settings", kind: "command",
+			title: "Agent 接入设置…", subtitle: "自动扫描本机已安装的 Claude Code / Codex / Gemini 等主流 Agent，支持一键安装", shortcut: "",
+			run: a.openAgentSettingsModal,
+		},
+		{
 			id: "cmd-rename", kind: "command",
 			title: "重命名当前工作区…", subtitle: "固定工作区显示名称", shortcut: "⇧⌘R",
 			run: a.openRenameCurrent,

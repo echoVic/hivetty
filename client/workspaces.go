@@ -193,6 +193,13 @@ func (c *Client) Agents() ([]Agent, error) {
 	return out, err
 }
 
+// RescanAgents 触发 daemon 重新扫描本机已安装的主流 CLI agent。
+func (c *Client) RescanAgents() ([]Agent, error) {
+	var out []Agent
+	err := c.doJSON(http.MethodPost, "/api/v1/agents/rescan", nil, &out)
+	return out, err
+}
+
 // ListWorkspaces 返回全部工作区。
 func (c *Client) ListWorkspaces() ([]Workspace, error) {
 	var out []Workspace

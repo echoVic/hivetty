@@ -73,12 +73,13 @@ func main() {
 		// -repo 指定主仓库目录：演示环境根目录取其父目录，保证 worktree 相邻
 		base = filepath.Dir(repoDir)
 	}
-	// 启动时把内嵌的 demo-agent.sh 写到磁盘（PTY 会话会直接跑这个脚本，
-	// 不能依赖旧的 demo 模式残留文件）。
-	if _, err := engine.WriteDemoAgent(base); err != nil {
-		log.Fatalf("hivettyd: 写入 demo-agent.sh: %v", err)
+	if *demo {
+		// 仅 -demo 模式写入内嵌的 demo-agent.sh 并注册 demo agent。
+		if _, err := engine.WriteDemoAgent(base); err != nil {
+			log.Fatalf("hivettyd: 写入 demo-agent.sh: %v", err)
+		}
 	}
-	agents, err := buildAgents(base, customAgents.specs, agentEnvFlag.specs)
+	agents, err := buildAgents(base, *demo, customAgents.specs, agentEnvFlag.specs)
 	if err != nil {
 		log.Fatalf("hivettyd: %v", err)
 	}
@@ -162,10 +163,13 @@ func main() {
 	}
 }
 
-// buildAgents 合并内置注册表（demo + PATH 探测的真实 agent）与 -agent 自定义项，
+// buildAgents 合并内置注册表（按需包含 demo + PATH 探测的真实 agent）与 -agent 自定义项，
 // 并应用 -agentenv 注入的环境变量（name=KEY=VAL，按 agent 名匹配）。
-func buildAgents(baseDir string, specs []string, envSpecs []string) ([]engine.Agent, error) {
+func buildAgents(baseDir string, includeDemo bool, specs []string, envSpecs []string) ([]engine.Agent, error) {
 	agents := engine.DefaultAgents(baseDir)
+	if includeDemo {
+		agents = append(agents, engine.DemoAgent(baseDir))
+	}
 	byName := make(map[string]bool, len(agents))
 	for _, a := range agents {
 		byName[a.Name] = true

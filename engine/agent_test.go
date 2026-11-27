@@ -56,8 +56,11 @@ func TestDefaultAgents(t *testing.T) {
 	for _, a := range agents {
 		got[a.Name] = a
 	}
-	if _, ok := got["demo"]; !ok {
-		t.Fatal("demo agent 应恒注册")
+	if _, ok := got["shell"]; !ok {
+		t.Fatal("shell agent 应恒注册")
+	}
+	if _, ok := got["demo"]; ok {
+		t.Fatal("DefaultAgents 不应再默认注册 demo agent")
 	}
 	cl, ok := got["claude"]
 	if !ok {

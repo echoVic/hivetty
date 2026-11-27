@@ -299,11 +299,7 @@ func buildDaemonComponents(repoDir, listenAddr string) (*engine.Orchestrator, *e
 	if err != nil {
 		return nil, nil, err
 	}
-	base := engine.DemoBaseDir()
-	if _, err := engine.WriteDemoAgent(base); err != nil {
-		log.Printf("hivetty: 写入 demo-agent 失败（非致命）: %v", err)
-	}
-	agents := engine.DefaultAgents(base)
+	agents := engine.DefaultAgents("")
 	wm := engine.NewWorkspaceManager(orch, agents)
 	wm.SetDaemonAddr(listenAddr)
 	if !isGoTestDaemon() && os.Getenv("HIVETTY_NO_STATE") != "1" {

@@ -130,6 +130,7 @@ type persistedLayout struct {
 	TermLineHeight  float32                         `json:"term_line_height,omitempty"`
 	TermLigatures   *bool                           `json:"term_ligatures,omitempty"`
 	TermFontThicken *bool                           `json:"term_font_thicken,omitempty"`
+	DisabledAgents  []string                        `json:"disabled_agents,omitempty"`
 	Workspaces      map[string]persistedWorkspaceUI `json:"workspaces,omitempty"`
 }
 
@@ -248,6 +249,7 @@ func (a *app) snapshotLayout() persistedLayout {
 		TermLineHeight:  a.currentTermLineHeight(),
 		TermLigatures:   &lig,
 		TermFontThicken: &thicken,
+		DisabledAgents:  a.sortedDisabledAgents(),
 	}
 	if len(out.WorkspaceOrder) == 0 && len(a.workspaces) > 0 {
 		out.WorkspaceOrder = workspaceIDs(a.workspaces)
@@ -312,6 +314,16 @@ func (a *app) loadLayoutState() {
 	}
 	if st.TermLigatures != nil {
 		a.termLigaturesOff = !*st.TermLigatures
+	}
+	if len(st.DisabledAgents) > 0 {
+		if a.disabledAgents == nil {
+			a.disabledAgents = map[string]bool{}
+		}
+		for _, name := range st.DisabledAgents {
+			if key := strings.ToLower(strings.TrimSpace(name)); key != "" {
+				a.disabledAgents[key] = true
+			}
+		}
 	}
 	if st.SelectedWID != "" {
 		a.selID = st.SelectedWID

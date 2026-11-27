@@ -194,13 +194,13 @@ func isDirUsable(dir string) bool {
 }
 
 func (m *WorkspaceManager) resolveAgentForRestore(name string) Agent {
-	if ag, ok := m.agents[name]; ok && ag.Available() {
+	if ag, ok := m.lookupAgent(name); ok && ag.Available() {
 		return ag
 	}
-	if ag, ok := m.agents[name]; ok && name == "demo" {
+	if ag, ok := m.lookupAgent(name); ok && name == "demo" {
 		return ag
 	}
-	if sh, ok := m.agents["shell"]; ok {
+	if sh, ok := m.lookupAgent("shell"); ok {
 		return sh
 	}
 	shBin := DefaultShell()
@@ -309,7 +309,7 @@ func (m *WorkspaceManager) Restore() (int, error) {
 		spawnArgv, spawnEnv := baseArgv, baseEnv
 		mainResumed := false
 		if mainSID != "" && SupportsNativeResume(mainResumeAg) {
-			if rAg, ok := m.agents[mainResumeAg]; ok && rAg.Available() {
+			if rAg, ok := m.lookupAgent(mainResumeAg); ok && rAg.Available() {
 				spawnArgv, spawnEnv = buildResumeInteractiveCommand(rAg, pw.Name, mainSID, DefaultShell())
 				mainResumed = true
 			}
@@ -384,7 +384,7 @@ func (m *WorkspaceManager) Restore() (int, error) {
 			var auxCmd, auxEnv []string
 			auxResumed := false
 			if pt.AgentSessionID != "" && SupportsNativeResume(pt.ResumeAgent) {
-				if rAg, ok := m.agents[pt.ResumeAgent]; ok && rAg.Available() {
+				if rAg, ok := m.lookupAgent(pt.ResumeAgent); ok && rAg.Available() {
 					auxCmd, auxEnv = buildResumeInteractiveCommand(rAg, pw.Name, pt.AgentSessionID, DefaultShell())
 					auxResumed = true
 				}

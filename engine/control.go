@@ -384,7 +384,7 @@ func (m *WorkspaceManager) RestartWithOptions(wid string, opts RestartOptions) (
 			}
 		}
 		if sid != "" && SupportsNativeResume(resumeAg) {
-			if ag, ok := m.agents[resumeAg]; ok && ag.Available() {
+			if ag, ok := m.lookupAgent(resumeAg); ok && ag.Available() {
 				spawnArgv, spawnEnv = buildResumeInteractiveCommand(ag, wsName, sid, DefaultShell())
 				resumed = true
 			}

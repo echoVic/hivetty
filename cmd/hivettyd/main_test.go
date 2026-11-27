@@ -46,8 +46,11 @@ func TestAgents(t *testing.T) {
 	for _, a := range got {
 		byName[a.Name] = a
 	}
-	if _, ok := byName["demo"]; !ok {
-		t.Fatalf("应包含 demo agent，got %v", byName)
+	if _, ok := byName["shell"]; !ok {
+		t.Fatalf("应包含 shell agent，got %v", byName)
+	}
+	if _, ok := byName["demo"]; ok {
+		t.Fatalf("默认不应包含 demo agent，got %v", byName)
 	}
 	fakeInfo, ok := byName["fake"]
 	if !ok {
@@ -65,7 +68,7 @@ func TestAgents(t *testing.T) {
 // （真实 agent 直连自定义端点的配置链路）。
 func TestAgentEnv(t *testing.T) {
 	base := t.TempDir()
-	agents, err := buildAgents(base, nil, []string{
+	agents, err := buildAgents(base, false, nil, []string{
 		"claude=ANTHROPIC_BASE_URL=http://127.0.0.1:9101",
 		"claude=ANTHROPIC_API_KEY=sk-test",
 	})
@@ -87,11 +90,11 @@ func TestAgentEnv(t *testing.T) {
 		t.Skip("本机 PATH 无 claude，跳过（env 注入逻辑已由 engine 测试覆盖）")
 	}
 	// 未知 agent 报错
-	if _, err := buildAgents(base, nil, []string{"nope=K=V"}); err == nil {
+	if _, err := buildAgents(base, false, nil, []string{"nope=K=V"}); err == nil {
 		t.Error("对未注册 agent 注入 env 应报错")
 	}
 	// 非法格式报错
-	if _, err := buildAgents(base, nil, []string{"claude=BROKEN"}); err == nil {
+	if _, err := buildAgents(base, false, nil, []string{"claude=BROKEN"}); err == nil {
 		t.Error("非法 -agentenv 格式应报错")
 	}
 }

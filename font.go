@@ -158,6 +158,7 @@ func (a *app) resetFontSettings() {
 func (a *app) openFontModal() {
 	a.notifyOpen = false
 	a.paletteOpen = false
+	a.settingsTab = 0
 	a.fontOpen = true
 	a.ensureFontCatalogLoaded()
 }
@@ -282,7 +283,33 @@ func (a *app) fontSettingsModal(c *ui.Context, t *ui.Theme) {
 	ligOn := a.currentTermLigatures()
 	thicken := a.currentTermThicken()
 
-	ui.Column(c).Width(460).Background(ui.Hex(tkSurface)).Radius(radiusLg).Padding(22).Gap(14).Children(func() {
+	modalW := float32(480)
+	if a.settingsTab == 1 {
+		modalW = 580
+	}
+
+	ui.Column(c).Width(modalW).Background(ui.Hex(tkSurface)).Radius(radiusLg).Padding(22).Gap(14).Children(func() {
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			seg := ui.Segmented(c.Key("settings-tab"), &a.settingsTab, "字体与排版", "Agent 接入").Label("设置分类")
+			if seg.Changed() && a.settingsTab == 1 && !a.agentScanned {
+				a.scanAgentsAsync()
+			}
+			ui.Spacer(c)
+			iconButton(c, "settings-close", iconClose, 12, 24, 24, "关闭设置", "关闭设置 Esc",
+				t.TextMuted, ui.Transparent, false, func() { a.fontOpen = false })
+		})
+
+		if a.settingsTab == 1 {
+			a.agentSettingsTab(c, t)
+			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Spacer(c)
+				ui.PrimaryButton(c.Key("agent-settings-done"), "完成").OnClick(func() {
+					a.fontOpen = false
+				})
+			})
+			return
+		}
+
 		ui.Column(c).FillWidth().Gap(3).Children(func() {
 			ui.Text(c, "字体与排版设置").FontSize(16).FontWeight(uiWeightSemibold)
 			ui.Text(c, "实时应用到全部终端与 Diff 评审视图（⌘+ / ⌘- / ⌘0 快捷缩放）").
