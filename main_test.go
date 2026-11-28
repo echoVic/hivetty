@@ -518,7 +518,7 @@ func TestTerminalShortcutsTabsSplitAndZoom(t *testing.T) {
 	}
 }
 
-func TestCmuxSidebarMetadataAndUnreadJump(t *testing.T) {
+func TestSidebarMetadataAndUnreadJump(t *testing.T) {
 	a := newTestWorkbench()
 	now := time.Now()
 	a.workspaces[0].Cwd = "/tmp/web-app"
@@ -544,7 +544,7 @@ func TestCmuxSidebarMetadataAndUnreadJump(t *testing.T) {
 	tt := ui.NewTester(a.view, 1200, 700)
 	for _, want := range []string{"/tmp/web-app", "dev*", "/tmp/api-srv", "main", ":3000 :5173", "· vite dev server", "● 2", "🔔 1", "Claude: 请确认文件写入"} {
 		if !tt.HasText(want) {
-			t.Errorf("cmux 侧栏/顶栏缺少 %q，实际: %q", want, tt.Texts())
+			t.Errorf("侧栏/顶栏缺少 %q，实际: %q", want, tt.Texts())
 		}
 	}
 
@@ -561,7 +561,7 @@ func TestCmuxSidebarMetadataAndUnreadJump(t *testing.T) {
 	}
 }
 
-func TestCmuxQuickNewAndRenameModal(t *testing.T) {
+func TestQuickNewAndRenameModal(t *testing.T) {
 	a := newTestWorkbench()
 	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
 
@@ -842,7 +842,7 @@ func TestSidebarDiffBadgeOpensDiffDrawer(t *testing.T) {
 
 	tt := ui.NewTester(a.view, 1200, 760)
 	if !tt.HasText("+14 −3") {
-		t.Fatalf("侧栏缺少 Orca Diff 徽章 '+14 −3'，实际: %q", tt.Texts())
+		t.Fatalf("侧栏缺少 Diff 徽章 '+14 −3'，实际: %q", tt.Texts())
 	}
 	if err := tt.Click("+14 −3"); err != nil {
 		t.Fatalf("点击侧栏 Diff 徽章失败: %v", err)

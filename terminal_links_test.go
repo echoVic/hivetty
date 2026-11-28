@@ -16,13 +16,13 @@ func TestSanitizeTerminalURL(t *testing.T) {
 	}{
 		{
 			name: "claude_code_dirty_mr_url",
-			in:   "https://code.byted.org/test_infra/cli/merge_requests/1711（!1711，`feat/desktop-libra-upstream-align`",
-			want: "https://code.byted.org/test_infra/cli/merge_requests/1711",
+			in:   "https://gitlab.example.com/team/cli/merge_requests/1711（!1711，`feat/mr-link-sanitize`",
+			want: "https://gitlab.example.com/team/cli/merge_requests/1711",
 		},
 		{
 			name: "percent_encoded_dirty_mr_url",
-			in:   "https://code.byted.org/test_infra/cli/merge_requests/1711（!1711",
-			want: "https://code.byted.org/test_infra/cli/merge_requests/1711",
+			in:   "https://gitlab.example.com/team/cli/merge_requests/1711（!1711",
+			want: "https://gitlab.example.com/team/cli/merge_requests/1711",
 		},
 		{
 			name: "cjk_prose_without_space",
@@ -76,9 +76,9 @@ func TestSanitizeTerminalURL(t *testing.T) {
 }
 
 func TestOSC8Sanitizer(t *testing.T) {
-	dirty := "https://code.byted.org/test_infra/cli/merge_requests/1711（!1711，`feat/desktop-libra-upstream-align`"
-	clean := "https://code.byted.org/test_infra/cli/merge_requests/1711"
-	suffix := "（!1711，`feat/desktop-libra-upstream-align`"
+	dirty := "https://gitlab.example.com/team/cli/merge_requests/1711（!1711，`feat/mr-link-sanitize`"
+	clean := "https://gitlab.example.com/team/cli/merge_requests/1711"
+	suffix := "（!1711，`feat/mr-link-sanitize`"
 
 	t.Run("claude_code_autolink_st", func(t *testing.T) {
 		in := "\x1b[1m\x1b]8;;" + dirty + "\x1b\\" + dirty + "\x1b]8;;\x1b\\\x1b[22m → release/desktop-1125）\n"
@@ -103,9 +103,9 @@ func TestOSC8Sanitizer(t *testing.T) {
 	})
 
 	t.Run("soft_wrapped_dirty_osc8_lines", func(t *testing.T) {
-		p1 := "https://code.byted.org/test_infra/"
+		p1 := "https://gitlab.example.com/team/"
 		p2 := "cli/merge_requests/1711（!1711，"
-		p3 := "`feat/desktop-libra-upstream-align`"
+		p3 := "`feat/mr-link-sanitize`"
 		in := "\x1b]8;;" + dirty + "\x1b\\" + p1 + "\x1b]8;;\x1b\\\r\n" +
 			"\x1b]8;;" + dirty + "\x1b\\" + p2 + "\x1b]8;;\x1b\\\r\n" +
 			"\x1b]8;;" + dirty + "\x1b\\" + p3 + "\x1b]8;;\x1b\\\r\n"
@@ -153,9 +153,9 @@ func TestOSC8Sanitizer(t *testing.T) {
 		}
 	})
 
-	liveDirty := "https://code.byted.org/stone/devclaw_skills_center/merge_requests/742（!742，`feat/desktop-libra-handoff`"
-	liveClean := "https://code.byted.org/stone/devclaw_skills_center/merge_requests/742"
-	liveSuffix := "（!742，`feat/desktop-libra-handoff`"
+	liveDirty := "https://gitlab.example.com/team/service/merge_requests/742（!742，`feat/panel-tabs`"
+	liveClean := "https://gitlab.example.com/team/service/merge_requests/742"
+	liveSuffix := "（!742，`feat/panel-tabs`"
 
 	t.Run("claude_code_sgr_underline_4m_24m", func(t *testing.T) {
 		in := "\x1b]8;id=zh4max;" + liveDirty + "\x07\x1b[4m" + liveDirty + "\x1b[24m\x1b]8;;\x07"
@@ -177,11 +177,11 @@ func TestOSC8Sanitizer(t *testing.T) {
 }
 
 func TestParseAndScanReviewLinks(t *testing.T) {
-	if ref, ok := parseReviewLink("https://code.byted.org/test_infra/cli/merge_requests/1711（!1711，`feat/x`"); !ok ||
-		ref.Kind != "MR" || ref.Number != 1711 || ref.Repo != "test_infra/cli" ||
-		ref.URL != "https://code.byted.org/test_infra/cli/merge_requests/1711" ||
+	if ref, ok := parseReviewLink("https://gitlab.example.com/team/cli/merge_requests/1711（!1711，`feat/x`"); !ok ||
+		ref.Kind != "MR" || ref.Number != 1711 || ref.Repo != "team/cli" ||
+		ref.URL != "https://gitlab.example.com/team/cli/merge_requests/1711" ||
 		ref.ShortLabel() != "MR !1711" {
-		t.Fatalf("parseReviewLink code.byted.org unexpected: ok=%v ref=%+v", ok, ref)
+		t.Fatalf("parseReviewLink gitlab unexpected: ok=%v ref=%+v", ok, ref)
 	}
 
 	if ref, ok := parseReviewLink("https://gitlab.example.com/group/sub/repo/-/merge_requests/42/diffs#123"); !ok ||
@@ -199,7 +199,7 @@ func TestParseAndScanReviewLinks(t *testing.T) {
 	scanner := newReviewLinkScanner(func(ref reviewLink) {
 		got = append(got, ref)
 	})
-	stream := "\x1b[32m• 新 MR：https://code.byted.org/test_infra/cli/merge_requests/1711（!1711，`feat/a`\x1b[0m\r\n" +
+	stream := "\x1b[32m• 新 MR：https://gitlab.example.com/team/cli/merge_requests/1711（!1711，`feat/a`\x1b[0m\r\n" +
 		"后续又提了一个 PR: https://github.com/echoVic/hivetty/pull/18 \r\n"
 	for i := 0; i < len(stream); i += 5 {
 		end := min(len(stream), i+5)
@@ -215,7 +215,7 @@ func TestParseAndScanReviewLinks(t *testing.T) {
 
 func TestHandleTerminalLinkSanitizesExternalURL(t *testing.T) {
 	a := newTestWorkbench()
-	dirty := "https://code.byted.org/test_infra/cli/merge_requests/1711（!1711，`feat/desktop-libra-upstream-align`"
+	dirty := "https://gitlab.example.com/team/cli/merge_requests/1711（!1711，`feat/mr-link-sanitize`"
 	if !a.handleTerminalLink(dirty, "/tmp") {
 		t.Fatalf("handleTerminalLink 应接管并处理外部 URL，避免回退给 MyGo 原生打开脏链接")
 	}
@@ -229,7 +229,7 @@ func TestPaneReviewPillAndSidebarMRBadge(t *testing.T) {
 	a.detectedMRs = map[string][]reviewLink{}
 	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
 
-	ref, ok := parseReviewLink("https://code.byted.org/test_infra/cli/merge_requests/1711（!1711")
+	ref, ok := parseReviewLink("https://gitlab.example.com/team/cli/merge_requests/1711（!1711")
 	if !ok {
 		t.Fatalf("parseReviewLink failed")
 	}

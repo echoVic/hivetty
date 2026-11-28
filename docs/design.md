@@ -1,14 +1,13 @@
 # Hivetty 产品 UI 设计语言 v2
 
 > 品牌身份（标记、字标、品牌色）见 [brand.md](brand.md)；本文约束 **App 内部界面**。
-> 旧 agentor 时代的 [ui-redesign.md](ui-redesign.md) 已标记为历史规格，不再作为实现依据。
 
 ## 1. 原则
 
-1. **温润石墨深灰表面**：窗口/侧栏/终端/面板采用 Ghostty / macOS 原生石墨深灰（`#1C1D22` / `#232429` / `#2C2E36`），对比柔和且有层级。
+1. **温润石墨深灰表面**：窗口/侧栏/终端/面板采用 macOS 原生石墨深灰（`#1C1D22` / `#232429` / `#2C2E36`），对比柔和且有层级。
 2. **中性高对比选中态 + 品牌色极简点缀**：侧栏选中与激活 Tab 采用中性抬升炭灰实底（`#343742` + 细描边 `#434756`）；品牌薄荷 `#45E3CD` 仅保留给小面积重点（`Working` 状态、光标、活跃 Tab 点、主按钮），蜂蜜 `#F7B844` 仅用于 `blocked`。
-3. **单色克制侧栏**：`[agent]` 徽标、状态摘要、分支名、端口号与侧栏 Diff 计数使用中性灰/白；Diff 红绿对比仅留在 Diff 抽屉内展示；未读通知只保留右上角蓝点与中性文本，不用大块蓝底/蓝框。
-4. **终端内容独占色彩舞台**：通过 `tkAnsi0`–`tkAnsi15` 为终端输出定制 Ghostty 风格 16 色盘，结合系统默认 `SF Mono / Menlo` + `PingFang SC`（`13 pt`、`LineHeight: 1.06`、默认开启 macOS `Thicken`）保持中英文清晰厚实。
+3. **单色克制侧栏**：`[agent]` 徽标、状态摘要、分支名、端口号与侧栏 Diff 计数使用中性灰/白；Diff 红绿对比仅留在 Diff 面板内展示；未读通知只保留右上角蓝点与中性文本，不用大块蓝底/蓝框。
+4. **终端内容独占色彩舞台**：通过 `tkAnsi0`–`tkAnsi15` 为终端输出定制高对比 16 色盘，结合系统默认 `SF Mono / Menlo` + `PingFang SC`（`13 pt`、`LineHeight: 1.06`、默认开启 macOS `Thicken`）保持中英文清晰厚实。
 
 ## 2. Token
 
@@ -20,7 +19,7 @@
 | --- | --- | --- |
 | `tkBg` / `tkTerminalBg` | `#1C1D22` | 窗口底、终端与代码底 |
 | `tkSidebarBg` | `#232429` | 侧栏、终端标签栏 |
-| `tkSurface` | `#2C2E36` | 面板、弹窗、Diff 抽屉 |
+| `tkSurface` | `#2C2E36` | 面板、弹窗、Diff 面板 |
 | `tkSurfaceHov` | `#2A2C34` | hover 行 |
 | `tkSurfaceSel` | `#343742` | 选中工作区、激活终端 Tab（抬升炭灰实底） |
 | `tkSelTrack` | `#434756` | 选中卡片 `1px` 细描边与进度条轨道 |
@@ -48,7 +47,7 @@
 | `tkSuccess` | `#3FB950` | `Done`、通过、Diff Added 底 |
 | `tkDanger` | `#F85149` | `Error`、打回、Diff Deleted 底 |
 | `tkNotify` | `#38BDF8` | 未读通知 `● N` 角标圆点 |
-| `tkDiffAdd` / `tkDiffDel` | `#7EE787` / `#FF7B72` | Diff 抽屉内行级增删文字 |
+| `tkDiffAdd` / `tkDiffDel` | `#7EE787` / `#FF7B72` | Diff 面板内行级增删文字 |
 
 ### 终端 ANSI 16 色
 

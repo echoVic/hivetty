@@ -610,7 +610,7 @@ func formatReviewLabel(u string, num int) string {
 	return fmt.Sprintf("PR #%d", num)
 }
 
-// parseReviewLink 解析 GitLab / code.byted.org MR 与 GitHub / Gitee / Bitbucket PR 链接。
+// parseReviewLink 解析 GitLab（含自建实例）MR 与 GitHub / Gitee / Bitbucket PR 链接。
 func parseReviewLink(rawURL string) (reviewLink, bool) {
 	clean := sanitizeTerminalURL(rawURL)
 	if clean == "" {

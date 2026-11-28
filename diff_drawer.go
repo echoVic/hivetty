@@ -239,7 +239,7 @@ func (a *app) savedComments(sid string) []*diffComment {
 	return out
 }
 
-// diffPanelBody 渲染统一 Panel Tab 中的 Orca Diff 评审内容（⇧⌘G 打开/切回）：
+// diffPanelBody 渲染统一 Panel Tab 中的 Diff 评审内容（⇧⌘G 打开/切回）：
 // 上下文信息栏 + 文件列表/DiffView + 行内批注 + 批注回流终端栏 + Worktree 裁决条。
 func (a *app) diffPanelBody(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 	pal := a.palette()

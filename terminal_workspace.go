@@ -1416,7 +1416,7 @@ func shortenTabTitle(title string, maxRunes int) string {
 	return string(rs[:maxRunes-1]) + "…"
 }
 
-// ── 终端工作区视图（cmux 分窗格标签条，无全局冗余顶栏）──
+// ── 终端工作区视图（分窗格标签条，无全局冗余顶栏）──
 
 func (a *app) termTabLabel(s *client.Workspace, tm *client.WorkspaceTerminal) string {
 	if tm == nil {

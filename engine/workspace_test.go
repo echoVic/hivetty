@@ -410,7 +410,7 @@ func TestWorkspaceMetadataNotifyRenameStatus(t *testing.T) {
 	})
 
 	// 验证 meaningfulTermTitle 过滤 user@host:path，采纳应用标题
-	if got := meaningfulTermTitle("bytedance@MacBook:~/Documents/GitHub/hivetty"); got != "" {
+	if got := meaningfulTermTitle("dev@MacBook:~/Documents/GitHub/hivetty"); got != "" {
 		t.Fatalf("user@host:path 应过滤: %q", got)
 	}
 	if got := meaningfulTermTitle("agy --conversation=abc"); got != "agy --conversation=abc" {

@@ -1,4 +1,4 @@
-// Package ctl 实现可在 `hivetty <cmd>` 与 `hivettyctl <cmd>` 中共用的 Rex 风格命令面：
+// Package ctl 实现可在 `hivetty <cmd>` 与 `hivettyctl <cmd>` 中共用的控制面 CLI 命令：
 // ls / split / run / capture / send / wait，支持环境变量上下文自感知与统一 --json 输出。
 package ctl
 

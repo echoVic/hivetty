@@ -12,7 +12,7 @@ import (
 	"github.com/echoVic/hivetty/server"
 )
 
-func TestCtlRexStyleCommandsAndContextAwareness(t *testing.T) {
+func TestCtlCommandsAndContextAwareness(t *testing.T) {
 	orch, err := engine.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

@@ -54,7 +54,7 @@ func TestUnifiedPanelTabsSplitBesideDragAndPersistence(t *testing.T) {
 
 	a.openDiffTab("s-1")
 	a.openNewWebTab("http://127.0.0.1:3000")
-	a.openNewWebTab("https://code.byted.org/stone/devclaw_skills_center/merge_requests/742")
+	a.openNewWebTab("https://gitlab.example.com/team/service/merge_requests/742")
 	a.openFilePreview(mdPath, 0)
 	tt.Frame()
 

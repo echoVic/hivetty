@@ -70,13 +70,13 @@ func TestStateColorSemantics(t *testing.T) {
 			t.Errorf("stateColor(%q) = %v，期望 %v", tc.state, got, want)
 		}
 	}
-	if _, _, got := cmuxStateMeta("working", "", nil); got != ui.Hex(tkAccent) {
-		t.Errorf("cmuxStateMeta working 应使用品牌薄荷，得到 %v", got)
+	if _, _, got := agentStateMeta("working", "", nil); got != ui.Hex(tkAccent) {
+		t.Errorf("agentStateMeta working 应使用品牌薄荷，得到 %v", got)
 	}
-	if _, _, got := cmuxStateMeta("done", "", nil); got != ui.Hex(tkSuccess) {
-		t.Errorf("cmuxStateMeta done 应使用完成绿，得到 %v", got)
+	if _, _, got := agentStateMeta("done", "", nil); got != ui.Hex(tkSuccess) {
+		t.Errorf("agentStateMeta done 应使用完成绿，得到 %v", got)
 	}
-	if _, _, got := cmuxStateMeta("blocked", "permission", nil); got != ui.Hex(tkWarn) {
-		t.Errorf("cmuxStateMeta blocked 应使用品牌蜂蜜，得到 %v", got)
+	if _, _, got := agentStateMeta("blocked", "permission", nil); got != ui.Hex(tkWarn) {
+		t.Errorf("agentStateMeta blocked 应使用品牌蜂蜜，得到 %v", got)
 	}
 }

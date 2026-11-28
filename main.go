@@ -1,8 +1,8 @@
 // Hivetty — 终端优先的轻量并行 agent 工作台（MyGo v0.10.0 native UI）。
 //
-// 定位：首先是一把开箱即用的原生终端（Ghostty VT + GPU 渲染 + 多 Tab/分屏），
-// 其次是轻量化的 herdr（daemon 持久托管 PTY、关窗不死、语义状态检测），
-// 再叠加轻量化的 Orca（Git Worktree 隔离、Diff 行内批注回流终端、安全合并与归档）。
+// 定位：开箱即用的原生工作区终端（多 Tab、递归分屏与统一 Panel Tab 架构），
+// 内置持久化 daemon（托管 PTY、关窗不中断、语义状态检测与会话恢复），
+// 结合按需 Git Worktree 隔离、Diff 行内批注回流终端、安全合并与归档。
 //
 // 用法：
 //
@@ -1715,8 +1715,8 @@ func (a *app) sidebar(c *ui.Context, t *ui.Theme) {
 	})
 }
 
-func cmuxStateMeta(st, kind string, progress *int) (sym, label string, col ui.Color) {
-	return cmuxStateMetaFor(darkPalette, st, kind, progress)
+func agentStateMeta(st, kind string, progress *int) (sym, label string, col ui.Color) {
+	return agentStateMetaFor(darkPalette, st, kind, progress)
 }
 
 func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, s *client.Workspace) {
@@ -1873,7 +1873,7 @@ func (a *app) renderWorkspaceCard(c *ui.Context, t *ui.Theme, s *client.Workspac
 			}
 
 			// 第 3 行：语义状态（🔐 Permission / ✕ Error / ✳ Working 65% / ✓ Done / ● Idle）+ 中性 Agent 徽标 + Hook/7501/进程摘要
-			sym, stLabel, stCol := cmuxStateMetaFor(pal, s.AgentState, s.StatusKind, s.StatusProgress)
+			sym, stLabel, stCol := agentStateMetaFor(pal, s.AgentState, s.StatusKind, s.StatusProgress)
 			if sel && (s.AgentState == "" || s.AgentState == "idle" || s.AgentState == "exited") {
 				stCol = subCol
 			}
@@ -1923,7 +1923,7 @@ func (a *app) renderWorkspaceCard(c *ui.Context, t *ui.Theme, s *client.Workspac
 				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 					for i := 0; i < limit; i++ {
 						sub := s.SubTasks[i]
-						_, _, subCol := cmuxStateMetaFor(pal, sub.State, sub.Kind, sub.Progress)
+						_, _, subCol := agentStateMetaFor(pal, sub.State, sub.Kind, sub.Progress)
 						lbl := sub.Title
 						if lbl == "" {
 							lbl = sub.ID

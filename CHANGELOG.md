@@ -7,7 +7,7 @@ All notable changes to Hivetty will be documented in this file.
 ### Added
 
 - **统一分屏 Panel Tab 架构（终端 / Diff / 多 WebView / 文件与 Markdown）**：将 Diff 评审、内置 WebView 预览与文件/Markdown 查看统一纳入递归分屏树的原生标签体系，支持跨窗格拖拽重组、`⌘W` 独立关闭、`⌘D`/`⇧⌘D` 任意分屏与持久化恢复；打开预览或 Diff 时自动在右侧拆出（或复用非主 Agent 的）对照分屏，关闭右侧全部 Tab 时自动合并回单屏，彻底移除互斥抽屉与阻塞式弹窗，并支持同工作区多开多个独立 Web 预览 Tab。
-- **终端 MR / PR 智能链接清洗与便捷直达**：在流式终端输出进入 Ghostty VT 前实时清洗误吞中文全角标点与反引号的 OSC 8 超链接（同步截断 ANSI 下划线 `\x1b[4m...\x1b[24m` 与光标 CSI 边界），彻底修复点击 URL 带入 `%EF%BC%88` / `%60` 乱码的问题；按住 `⌘` 悬停时自动在左下/右下角浮出真实目标预览胶囊；同时流式识别 GitLab / `code.byted.org` MR 与 GitHub PR，在终端右上角顶栏、侧栏卡片与 Diff 底栏常驻可点击与右键打开/复制/WebView 预览的 `MR !N` / `PR #N` 入口。
+- **终端 MR / PR 智能链接清洗与便捷直达**：在流式终端输出进入 Ghostty VT 前实时清洗误吞中文全角标点与反引号的 OSC 8 超链接（同步截断 ANSI 下划线 `\x1b[4m...\x1b[24m` 与光标 CSI 边界），彻底修复点击 URL 带入 `%EF%BC%88` / `%60` 乱码的问题；按住 `⌘` 悬停时自动在左下/右下角浮出真实目标预览胶囊；同时流式识别 GitLab（含自建实例）MR 与 GitHub PR，在终端右上角顶栏、侧栏卡片与 Diff 底栏常驻可点击与右键打开/复制/WebView 预览的 `MR !N` / `PR #N` 入口。
 
 ### Fixed
 
@@ -19,7 +19,7 @@ All notable changes to Hivetty will be documented in this file.
 
 - **工作区会话快照与 `--resume` 一键恢复（Session Restore）**：持久化每个工作区的目录、仓库根、分支、分屏拓扑（含标签顺序与聚焦窗格）以及捕获到的 Agent SessionID；即使整机或 daemon 重启，也可通过空态主按钮、命令面板或菜单一键重建工作区及分屏，并对 Claude Code / Codex / Gemini CLI 等工作区自动以 `--resume` 续接对话。
 - **Diff 抽屉真·块级还原与 Git / PR 集成**：每个改动块新增「`↩ 还原`」按钮（经由 daemon 调用 `git apply -R` 将单 Hunk 真实还原回工作区，兼容老版本 daemon 时本地安全回退）；抽屉底栏支持直接填写 Commit Message 一键提交，或弹出单层 Sheet 表单调用本机 `gh pr create` 自动推送分支并创建 Pull Request；侧栏卡片实时异步显示可点击的 `PR #N` 状态徽标。
-- **多仓库侧栏折叠分组**：工作区栏顶部新增按仓库分组切换按钮与菜单/命令面板入口，在同时开启多个仓库（如 `flux-gui` + `hivetty`）时支持按仓库聚合并记住折叠状态，也可随时切回平铺拖拽排序视图。
+- **多仓库侧栏折叠分组**：工作区栏顶部新增按仓库分组切换按钮与菜单/命令面板入口，在同时开启多个仓库（如同时开发多个前后端仓库）时支持按仓库聚合并记住折叠状态，也可随时切回平铺拖拽排序视图。
 - **浅色主题 / 跟随系统外观**：基于 `design_tokens.go` 新增完整语义化亮色 Token 与双主题调色板（`darkPalette` / `lightPalette`），支持设置弹窗、菜单、命令面板实时切换「深色 / 浅色 / 跟随系统」，同步刷新窗口、`ui.Theme`、`editor.DiffView`、Markdown 快览、品牌图标及所有终端 PTY 配色。
 
 ### Changed

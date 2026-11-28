@@ -68,7 +68,7 @@ type RestartOptions struct {
 	SessionID string `json:"session_id,omitempty"`
 }
 
-// RunOptions 描述在工作区内以可见窗格执行一条命令的参数（类似 `rex run --wait`）。
+// RunOptions 描述在工作区内以可见窗格执行一条命令的参数。
 type RunOptions struct {
 	Command   []string
 	ShellCmd  string

@@ -404,7 +404,7 @@ func stateColorFor(pal themePalette, st string) ui.Color {
 	}
 }
 
-func cmuxStateMetaFor(pal themePalette, st, kind string, progress *int) (sym, label string, col ui.Color) {
+func agentStateMetaFor(pal themePalette, st, kind string, progress *int) (sym, label string, col ui.Color) {
 	switch st {
 	case "blocked":
 		col = ui.Hex(pal.Warn)
