@@ -443,6 +443,61 @@ func TestMergeEnvStripsForeignTerminalShimsAndVars(t *testing.T) {
 	}
 }
 
+// 从 Claude Code 等 Agent 会话里启动 Hivetty 时，父会话的身份标记不能传进子 PTY：
+// 否则子 claude 会认定自己是子会话并关闭 transcript 保存（"inherited CLAUDE_CODE_CHILD_SESSION marker"）。
+func TestMergeEnvStripsParentAgentSessionMarkers(t *testing.T) {
+	base := []string{
+		"HOME=/Users/u",
+		"PATH=/usr/bin",
+		"CLAUDECODE=1",
+		"CLAUDE_CODE_ENTRYPOINT=cli",
+		"CLAUDE_CODE_SESSION_ID=448063dc-6b4a-4855-865f-6afa0512157e",
+		"CLAUDE_CODE_CHILD_SESSION=1",
+		"CLAUDE_CODE_CHILD_NOTES_DIR=/tmp/notes",
+		"CLAUDE_CODE_EXECPATH=/Users/u/.local/bin/claude",
+		"CLAUDE_CODE_MESSAGING_SOCKET=/tmp/claude.sock",
+		"CLAUDE_CODE_MESSAGING_TOKEN=secret",
+		"CLAUDE_CODE_SESSION_ATTENDED=1",
+		"CLAUDE_CODE_AUTO_MODE_SERVER=http://127.0.0.1:1234",
+		"CLAUDE_PID=4242",
+		"CLAUDE_PLUGIN_DATA=/Users/u/.claude/plugins/data/x",
+		"CODEX_COMPANION_SESSION_ID=448063dc",
+		"CODEX_COMPANION_TRANSCRIPT_PATH=/tmp/t.jsonl",
+		// 用户自己的 Claude Code 配置必须保留。
+		"CLAUDE_CODE_USE_BEDROCK=1",
+		"CLAUDE_CODE_MAX_OUTPUT_TOKENS=32000",
+		"CLAUDE_CONFIG_DIR=/Users/u/.claude-work",
+		"ANTHROPIC_API_KEY=sk-test",
+	}
+	got := make(map[string]string)
+	for _, kv := range mergeEnv(base, nil) {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			got[k] = v
+		}
+	}
+	for _, forbidden := range []string{
+		"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID",
+		"CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_CHILD_NOTES_DIR", "CLAUDE_CODE_EXECPATH",
+		"CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_CODE_SESSION_ATTENDED",
+		"CLAUDE_CODE_AUTO_MODE_SERVER", "CLAUDE_PID", "CLAUDE_PLUGIN_DATA",
+		"CODEX_COMPANION_SESSION_ID", "CODEX_COMPANION_TRANSCRIPT_PATH",
+	} {
+		if v, exists := got[forbidden]; exists {
+			t.Fatalf("mergeEnv 应剔除父 Agent 会话标记 %s，实际保留 %q", forbidden, v)
+		}
+	}
+	for k, want := range map[string]string{
+		"CLAUDE_CODE_USE_BEDROCK":       "1",
+		"CLAUDE_CODE_MAX_OUTPUT_TOKENS": "32000",
+		"CLAUDE_CONFIG_DIR":             "/Users/u/.claude-work",
+		"ANTHROPIC_API_KEY":             "sk-test",
+	} {
+		if got[k] != want {
+			t.Fatalf("mergeEnv 应保留用户配置 %s=%q，实际 %q", k, want, got[k])
+		}
+	}
+}
+
 type mockScreen struct {
 	mu      sync.Mutex
 	cols    int

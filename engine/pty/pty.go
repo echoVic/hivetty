@@ -170,14 +170,22 @@ func hasEnvFlag(env []string, key string) bool {
 }
 
 // isForeignTerminalEnv 识别并隔离父终端复用器（如 cmux / ghostty / herdr / orca / tmux）
-// 继承下来的上下文变量，避免子 PTY 里的 CLI wrapper 误接入宿主终端会话。
+// 以及父 Agent 会话（如 Claude Code）继承下来的上下文变量，避免子 PTY 里的 CLI wrapper
+// 误接入宿主终端会话、子 claude 误判为子会话而关闭 transcript 保存。
+// 只剔除会话身份类标记，CLAUDE_CODE_USE_BEDROCK / CLAUDE_CONFIG_DIR 等用户配置原样保留。
 func isForeignTerminalEnv(k, v string) bool {
-	if strings.HasPrefix(k, "CMUX_") || strings.HasPrefix(k, "GHOSTTY_") || strings.HasPrefix(k, "HERDR_") {
+	if strings.HasPrefix(k, "CMUX_") || strings.HasPrefix(k, "GHOSTTY_") || strings.HasPrefix(k, "HERDR_") ||
+		strings.HasPrefix(k, "CODEX_COMPANION_") {
 		return true
 	}
 	switch k {
 	case "ORCA_WORKTREE_ID", "ORCA_TAB_ID", "ORCA_PANE_KEY", "ORCA_AGENT_HOOK_PORT",
 		"TMUX", "TMUX_PANE", "TERM_PROGRAM_VERSION":
+		return true
+	case "CLAUDECODE", "CLAUDE_PID", "CLAUDE_PLUGIN_DATA",
+		"CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_SESSION_ATTENDED",
+		"CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_CHILD_NOTES_DIR", "CLAUDE_CODE_EXECPATH",
+		"CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_CODE_AUTO_MODE_SERVER":
 		return true
 	case "TERMINFO":
 		low := strings.ToLower(filepath.ToSlash(v))
