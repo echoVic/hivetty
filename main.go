@@ -25,6 +25,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -217,10 +218,13 @@ type app struct {
 	connecting    bool
 	errMsg        string
 	pendingToasts []ui.Toast
-	prevStates    map[string]string
-	blockedNotify map[string]time.Time
-	errorNotify   map[string]time.Time
-	pendingSplits map[string]splitDir
+	// 无窗口（单测）时 a.update 投递的回调，由下一帧 view 在渲染 goroutine 中执行。
+	updateMu       sync.Mutex
+	pendingUpdates []func()
+	prevStates     map[string]string
+	blockedNotify  map[string]time.Time
+	errorNotify    map[string]time.Time
+	pendingSplits  map[string]splitDir
 
 	// 原生自动更新状态
 	appUpdater  updateBackend
@@ -262,12 +266,26 @@ type app struct {
 	cancel context.CancelFunc
 }
 
+// update 把 fn 投递到 UI 线程执行。无窗口时（单测）先排队，由下一帧 view 统一执行，
+// 避免后台 goroutine 直接改写 app 状态、与渲染并发读写 map。
 func (a *app) update(fn func()) {
 	if a.win != nil {
 		a.win.Update(fn)
 		return
 	}
-	fn()
+	a.updateMu.Lock()
+	a.pendingUpdates = append(a.pendingUpdates, fn)
+	a.updateMu.Unlock()
+}
+
+func (a *app) runPendingUpdates() {
+	a.updateMu.Lock()
+	fns := a.pendingUpdates
+	a.pendingUpdates = nil
+	a.updateMu.Unlock()
+	for _, fn := range fns {
+		fn()
+	}
 }
 
 func (a *app) notify(message string) {
@@ -1309,6 +1327,7 @@ func iconButton(c *ui.Context, key string, ic uiIcon, iconSize, w, h float32, la
 // ── 主视图 ──
 
 func (a *app) view(c *ui.Context) {
+	a.runPendingUpdates()
 	isDark := a.resolveDarkMode(c)
 	t := parallelThemeFor(isDark)
 	c.SetTheme(t)

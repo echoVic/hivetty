@@ -18,7 +18,8 @@ import (
 
 func newTestWorkbench() *app {
 	return &app{
-		cli:         client.New("127.0.0.1:18080"),
+		// 指向不可达端口：测试绝不能连到开发机上真实运行的 127.0.0.1:18080 daemon。
+		cli:         client.New("127.0.0.1:1"),
 		listenAddr:  "127.0.0.1:18080",
 		repoDir:     "/tmp/demo-repo",
 		repoIsGit:   true,
@@ -1492,7 +1493,6 @@ func TestWorkspaceReorderAndPersistence(t *testing.T) {
 func TestDiffFileFilterSearchField(t *testing.T) {
 	a := newTestWorkbench()
 	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
-	a.openDiffTab("s-1")
 	a.diffMap = map[string]*client.Diff{
 		"s-1": {
 			TaskID: "s-1",
@@ -1507,6 +1507,8 @@ func TestDiffFileFilterSearchField(t *testing.T) {
 			Del: 3,
 		},
 	}
+	// 先注入 diff 再打开 Tab，避免 loadDiff 起后台请求与首帧渲染竞争。
+	a.openDiffTab("s-1")
 
 	tt := ui.NewTester(a.view, 1280, 760)
 	if _, ok := tt.Access("筛选改动文件"); !ok {
@@ -1627,7 +1629,6 @@ func TestDiffFileTreeOutlineAndToggle(t *testing.T) {
 	a := newTestWorkbench()
 	a.diffTreeView = true
 	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
-	a.openDiffTab("s-1")
 	samplePatch := func(p string) string {
 		return "--- a/" + p + "\n+++ b/" + p + "\n@@ -1 +1 @@\n-old\n+new"
 	}
@@ -1645,6 +1646,8 @@ func TestDiffFileTreeOutlineAndToggle(t *testing.T) {
 			},
 		},
 	}
+	// 先注入 diff 再打开 Tab，避免 loadDiff 起后台请求与首帧渲染竞争。
+	a.openDiffTab("s-1")
 
 	tt := ui.NewTester(a.view, 1280, 760)
 	if !tt.HasText("a/b") || !tt.HasText("c.go") || !tt.HasText("README.md") {
@@ -1948,7 +1951,6 @@ func TestDiffOutlineSelectedRowAndDeletedFileMinimap(t *testing.T) {
 	a := newTestWorkbench()
 	a.diffTreeView = true
 	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
-	a.openDiffTab("s-1")
 	a.diffMap = map[string]*client.Diff{
 		"s-1": {
 			TaskID: "s-1",
@@ -1963,6 +1965,8 @@ func TestDiffOutlineSelectedRowAndDeletedFileMinimap(t *testing.T) {
 		},
 	}
 	a.diffFile = map[string]string{"s-1": ".changeset/old-note.md"}
+	// 先注入 diff 再打开 Tab，避免 loadDiff 起后台请求与首帧渲染竞争。
+	a.openDiffTab("s-1")
 
 	tt := ui.NewTester(a.view, 1240, 760)
 	if !tt.HasText(".changeset") || !tt.HasText("old-note.md") {
@@ -2015,5 +2019,26 @@ func TestDemoAgentHiddenFromGUIAndDefaultAgents(t *testing.T) {
 	tt.Frame()
 	if strings.Contains(a.fAgent, "demo") {
 		t.Fatalf("新建弹窗默认 Agent 不应为 demo: %q", a.fAgent)
+	}
+}
+
+func TestUpdateWithoutWindowRunsOnNextFrame(t *testing.T) {
+	a := newTestWorkbench()
+	tt := ui.NewTester(a.view, 1280, 760)
+
+	applied := false
+	done := make(chan struct{})
+	go func() {
+		a.update(func() { applied = true })
+		close(done)
+	}()
+	<-done
+	if applied {
+		t.Fatal("无窗口时 a.update 不应在调用方 goroutine 中直接执行回调（会与渲染并发改写 app 状态）")
+	}
+
+	tt.Frame()
+	if !applied {
+		t.Fatal("下一帧渲染时应在渲染 goroutine 中执行排队的 a.update 回调")
 	}
 }
