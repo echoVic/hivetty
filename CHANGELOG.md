@@ -2,6 +2,19 @@
 
 All notable changes to Hivetty will be documented in this file.
 
+## [0.3.1] - 2026-11-28
+
+### Changed
+
+- **终端改用 MyGo `terminal.Mirror` 增量帧同步**：daemon 以无头 libghostty-vt 镜像向 GUI 推送屏幕帧（首帧即完整屏幕，之后只发增量），配合 `ResizeByConn` 按连接同步终端尺寸，清屏由 daemon 统一执行后经镜像帧同步，避免两端状态分叉；无 vtscreen 的环境自动回退为原始字节流。升级后需重启 daemon（或重启电脑）才会启用，此前仍走原始字节流。
+- **分组侧栏改为单一原生列表与吸顶仓库组头**：按仓库分组模式改用带 `ListState.Header` 的 `ui.List`，仓库组头在滚动时吸顶，所有工作区统一复用同一套行组件与点击选中逻辑。
+- **弹窗直接基于 `ui.Modal` 定制样式**：移除自研 `sheetModal` 封装，重命名、新建工作区、设置与创建 PR 弹窗统一由 `ui.Modal` 承载。
+- **终端链接改为打开时清洗**：不再流式改写终端输出中的 OSC 8 超链接，改为在 `⌘+Click` 打开与悬停预览时清洗误吞中文全角标点与反引号的 URL，终端输出保持原样。
+
+### Fixed
+
+- **从 Claude Code 中启动时 Agent 会话不再关闭 transcript 保存**：在 Claude Code 会话里启动 Hivetty 时，`CLAUDECODE`、`CLAUDE_CODE_CHILD_SESSION`、`CLAUDE_CODE_SESSION_ID` 等父会话标记会一路传进工作区终端，导致其中的 claude 误判为子会话、关闭 transcript 保存并无法 `--resume`；现在子终端会剔除这些会话标记，同时保留 `CLAUDE_CODE_USE_BEDROCK`、`CLAUDE_CONFIG_DIR` 等用户配置。
+
 ## [0.3.0] - 2026-11-28
 
 ### Added

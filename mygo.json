@@ -2,13 +2,13 @@
   "name": "Hivetty",
   "slug": "hivetty",
   "identifier": "dev.hivetty.app",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "license": "MIT",
   "icon": "resources/icon.png",
   "out": "build",
   "macos": {
     "minimumSystemVersion": "13.0",
-    "dmgTitle": "Hivetty 0.3.0",
+    "dmgTitle": "Hivetty 0.3.1",
     "signingIdentity": "Developer ID Application: Zijie Hu (8LH7PFQJ89)",
     "notarize": {
       "keychainProfile": "clipnest-notary"
