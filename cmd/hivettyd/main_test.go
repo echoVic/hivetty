@@ -67,6 +67,12 @@ func TestAgents(t *testing.T) {
 // TestAgentEnv 验证 -agentenv 环境变量注入到已注册 agent
 // （真实 agent 直连自定义端点的配置链路）。
 func TestAgentEnv(t *testing.T) {
+	binDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(binDir, "claude"), []byte("#!/bin/sh\necho claude 1.0.0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
 	base := t.TempDir()
 	agents, err := buildAgents(base, false, nil, []string{
 		"claude=ANTHROPIC_BASE_URL=http://127.0.0.1:9101",
@@ -87,7 +93,7 @@ func TestAgentEnv(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Skip("本机 PATH 无 claude，跳过（env 注入逻辑已由 engine 测试覆盖）")
+		t.Fatalf("期望注册 claude agent，但未找到")
 	}
 	// 未知 agent 报错
 	if _, err := buildAgents(base, false, nil, []string{"nope=K=V"}); err == nil {
