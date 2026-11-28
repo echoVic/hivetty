@@ -239,9 +239,9 @@ func (a *app) savedComments(sid string) []*diffComment {
 	return out
 }
 
-// diffDrawer 渲染右侧轻量 Orca Diff 评审抽屉（⇧⌘G 开合）：
-// 统计工具栏 + 文件列表/DiffView + 行内批注 + 批注回流终端栏 + Worktree 裁决条。
-func (a *app) diffDrawer(c *ui.Context, t *ui.Theme, s *client.Workspace) {
+// diffPanelBody 渲染统一 Panel Tab 中的 Orca Diff 评审内容（⇧⌘G 打开/切回）：
+// 上下文信息栏 + 文件列表/DiffView + 行内批注 + 批注回流终端栏 + Worktree 裁决条。
+func (a *app) diffPanelBody(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 	pal := a.palette()
 	curDir := liveWorkspaceDir(s)
 	if a.diffCwd == nil {
@@ -254,12 +254,11 @@ func (a *app) diffDrawer(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 	a.loadDiff(s.ID)
 	d := a.diffMap[s.ID]
 
-	ui.Column(c).FillHeight().Background(ui.Hex(pal.Surface)).
-		BorderWidth(0, 0, 0, 1).BorderColor(t.Border).Children(func() {
-		// 抽屉头（与左侧栏及顶部终端标签栏 38px 齐平）
-		ui.Row(c).FillWidth().Height(titleBarHeight).Padding(0, 10, 0, 12).Gap(6).AlignItems(ui.Center).
-			BorderWidth(0, 0, 1, 0).BorderColor(t.Border).DragWindow().Children(func() {
-			ui.Text(c, "Diff 评审").FontSize(13).FontWeight(uiWeightSemibold).Shrink(0)
+	ui.Column(c).Grow(1).FillWidth().Background(ui.Hex(pal.Surface)).Children(func() {
+		// 评审上下文信息栏
+		ui.Row(c).FillWidth().Padding(5, 10, 5, 12).Gap(6).AlignItems(ui.Center).
+			BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
+			ui.Text(c, "Diff 评审").FontSize(12).FontWeight(uiWeightSemibold).Shrink(0)
 			if curDir != "" {
 				dirLabel := a.shortHomePath(curDir)
 				if s.Branch != "" {
@@ -277,13 +276,11 @@ func (a *app) diffDrawer(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 				if previewRel == "" {
 					previewRel = d.Files[0].Path
 				}
-				iconButton(c, "diff-preview", iconPreview, 13, 24, 24, "预览完整文件", "以 Markdown / 代码高亮预览当前完整文件",
+				iconButton(c, "diff-preview", iconPreview, 13, 24, 24, "预览完整文件", "以 Markdown / 代码高亮 Tab 打开当前完整文件",
 					t.TextMuted, ui.Transparent, false, func() {
 						a.openFilePreview(filepath.Join(curDir, previewRel), 0)
 					})
 			}
-			iconButton(c, "diff-close", iconClose, 12, 24, 24, "关闭 Diff 抽屉", "收起 Diff 抽屉 ⇧⌘G",
-				t.TextMuted, ui.Transparent, false, func() { a.diffOpen = false })
 		})
 
 		if a.diffLoad[s.ID] {
@@ -468,7 +465,7 @@ func (a *app) diffDrawer(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 
 func (a *app) diffGitActionBar(c *ui.Context, t *ui.Theme, s *client.Workspace, hasDiff bool) {
 	pal := a.palette()
-	pr := a.prMap[s.ID]
+	pr := a.workspacePrimaryPR(s.ID)
 	ui.Row(c).FillWidth().Padding(6, 10, 6, 10).Gap(6).AlignItems(ui.Center).
 		Background(ui.Hex(pal.SidebarBg)).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
 		if hasDiff {
@@ -486,13 +483,28 @@ func (a *app) diffGitActionBar(c *ui.Context, t *ui.Theme, s *client.Workspace, 
 		}
 
 		if pr != nil && pr.URL != "" {
-			prLbl := fmt.Sprintf("PR #%d", pr.Number)
+			prLbl := formatReviewLabel(pr.URL, pr.Number)
 			if pr.State != "" && pr.State != "OPEN" {
 				prLbl += " · " + pr.State
 			}
+			prTip := pr.URL + " — 在浏览器打开（右键更多）"
+			if strings.TrimSpace(pr.Title) != "" {
+				prTip = pr.Title + " — " + prTip
+			}
 			ui.Button(c.Key("diff-open-pr"), prLbl).Height(26).Radius(radiusSm).FontSize(11).
 				Background(ui.Hex(pal.Accent).Alpha(0.14)).TextColor(ui.Hex(pal.Accent)).
-				Tooltip(pr.Title + " — 在浏览器打开 PR").
+				Tooltip(prTip).
+				ContextMenu(func(m *ui.Menu) {
+					if m.Item("在浏览器打开 "+prLbl).Chosen() && !a.skipDial {
+						_ = mygo.Shell.OpenExternal(pr.URL)
+					}
+					if m.Item("复制链接").Chosen() {
+						a.copyReviewURL(c, pr.URL)
+					}
+					if m.Item("在 Web Tab 打开").Chosen() {
+						a.openWebPreview(pr.URL)
+					}
+				}).
 				OnClick(func() {
 					if !a.skipDial {
 						_ = mygo.Shell.OpenExternal(pr.URL)

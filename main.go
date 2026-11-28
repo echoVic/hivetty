@@ -33,7 +33,6 @@ import (
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
-	"github.com/egoist/mygo/ui/markdown"
 
 	"github.com/echoVic/hivetty/client"
 	"github.com/echoVic/hivetty/ctl"
@@ -51,9 +50,6 @@ const (
 	sidebarDefaultWidth = float32(240)
 	sidebarMinWidth     = float32(200)
 	sidebarMaxWidth     = float32(440)
-	diffDefaultPct      = float32(60)
-	diffMinPct          = float32(30)
-	diffMaxPct          = float32(80)
 	paneMinPct          = float32(15)
 	paneMaxPct          = float32(85)
 )
@@ -73,13 +69,6 @@ func clampSidebarWidth(v float32) float32 {
 		return sidebarDefaultWidth
 	}
 	return clampFloat32(v, sidebarMinWidth, sidebarMaxWidth)
-}
-
-func clampDiffPct(v float32) float32 {
-	if v <= 0 || v >= 100 {
-		return diffDefaultPct
-	}
-	return clampFloat32(v, diffMinPct, diffMaxPct)
 }
 
 func clampPanePct(v float32) float32 {
@@ -134,12 +123,12 @@ type app struct {
 	// 布局状态
 	sidebarOpen bool
 	leftSize    float32
-	diffOpen    bool
-	centerPct   float32
 
-	// 终端多 Tab / 分屏缓存与字体排版偏好
+	// 终端与统一 Panel Tab（Diff / WebView / 文件）及字体排版偏好
 	termViews          map[string]*termEntry
 	workspaceUIs       map[string]*workspaceUI
+	panelTabs          map[string]map[string]*panelTab
+	panelTabSeq        int
 	termFontFamily     string
 	termFontSize       float32
 	termLineHeight     float32
@@ -174,25 +163,6 @@ type app struct {
 	diffTreeSig    string
 	comments       map[string][]*diffComment
 	commentSeq     int
-
-	// 内嵌文件快览弹窗（Markdown / 代码高亮）
-	previewOpen    bool
-	previewPath    string
-	previewTitle   string
-	previewContent string
-	previewIsMD    bool
-	previewMDMode  int // 0=渲染, 1=源码
-	previewWrap    bool
-	previewErr     string
-	previewEditor  *editor.State
-	previewMDOpts  markdown.Options
-
-	// 内嵌 WebView 本地端口预览抽屉
-	webOpen     bool
-	webURL      string
-	webURLInput string
-	webView     *mygo.WebView
-	webErr      string
 
 	// 新建 Worktree / Agent 工作区弹窗（⇧⌘N）
 	createOpen     bool
@@ -282,6 +252,7 @@ type app struct {
 	prMap            map[string]*client.PRStatus
 	prCheckedAt      map[string]time.Time
 	prChecking       map[string]bool
+	detectedMRs      map[string][]reviewLink
 
 	win    *mygo.Window
 	ctx    context.Context
@@ -414,9 +385,12 @@ func (a *app) upsertWorkspace(s client.Workspace) {
 
 func (a *app) removeWorkspaceLocal(sid string) {
 	a.closeWorkspaceTermEntries(sid)
+	a.closeWorkspacePanelTabs(sid)
 	delete(a.workspaceUIs, sid)
 	delete(a.comments, sid)
 	delete(a.diffCwd, sid)
+	delete(a.prMap, sid)
+	delete(a.detectedMRs, sid)
 	a.invalidateDiff(sid)
 	out := a.workspaces[:0]
 	for _, s := range a.workspaces {
@@ -1210,7 +1184,7 @@ func (a *app) refreshAll() {
 			if len(ags) > 0 {
 				a.agents = filterVisibleAgents(ags)
 			}
-			if s := a.selWorkspace(); s != nil && a.diffOpen {
+			if s := a.selWorkspace(); s != nil && a.hasDiffTab(s.ID) {
 				a.invalidateDiff(s.ID)
 			}
 		})
@@ -1272,6 +1246,7 @@ var (
 	svgChevronRight = svgIcon(`<path d="M6 4l4 4-4 4"/>`)
 	svgExternal     = svgIcon(`<path d="M9.5 2.5h4v4M13.5 2.5L7.5 8.5M12 9v3.5a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1H7"/>`)
 	svgGear         = svgIcon(`<circle cx="8" cy="8" r="2.2"/><path d="M8 2.2v1.3M8 12.5v1.3M3.9 3.9l.9.9M11.2 11.2l.9.9M2.2 8h1.3M12.5 8h1.3M3.9 12.1l.9-.9M11.2 4.8l.9-.9"/>`)
+	svgGitDiff      = svgIcon(`<path d="M5 4.2v4.6M2.7 6.5h4.6M2.7 11.5h4.6M10.5 3.5v9M13.5 5.5l-3 2.5 3 2.5"/>`)
 
 	iconSidebar      = uiIcon{sf: "sidebar.left", svg: svgSidebar}
 	iconPlus         = uiIcon{sf: "plus", svg: svgPlus}
@@ -1293,6 +1268,7 @@ var (
 	iconChevronRight = uiIcon{sf: "chevron.right", svg: svgChevronRight}
 	iconExternal     = uiIcon{sf: "arrow.up.right.square", svg: svgExternal}
 	iconGear         = uiIcon{sf: "gearshape", svg: svgGear}
+	iconGitDiff      = uiIcon{sf: "plus.forwardslash.minus", svg: svgGitDiff}
 )
 
 func renderUIIcon(c *ui.Context, ic uiIcon, size float32, col ui.Color) {
@@ -1326,7 +1302,6 @@ func (a *app) view(c *ui.Context) {
 	c.SetTheme(t)
 
 	a.leftSize = clampSidebarWidth(a.leftSize)
-	a.centerPct = clampDiffPct(a.centerPct)
 
 	// 在 UI 主线程安全排空异步入队的 Toast。
 	for _, toast := range a.pendingToasts {
@@ -1370,9 +1345,6 @@ func (a *app) view(c *ui.Context) {
 	if a.fontOpen {
 		a.fontSettingsModal(c, t)
 	}
-	if a.previewOpen {
-		a.filePreviewModal(c, t)
-	}
 	if a.prModalOpen {
 		a.prCreateModal(c, t)
 	}
@@ -1388,9 +1360,8 @@ func (a *app) view(c *ui.Context) {
 		a.dirtyArchiveMsg = ""
 		if wid != "" && a.findWorkspace(wid) != nil {
 			a.selectWorkspace(wid)
-			a.diffOpen = true
 			a.invalidateDiff(wid)
-			a.loadDiff(wid)
+			a.openDiffTab(wid)
 		}
 	case 0, ui.AlertDismissed:
 		a.dirtyArchiveWID = ""
@@ -1434,10 +1405,7 @@ func (a *app) registerShortcuts(c *ui.Context) {
 		a.focusPaneDirection(0, 1)
 	})
 	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyG, func() {
-		a.diffOpen = !a.diffOpen
-		if a.diffOpen {
-			a.webOpen = false
-		}
+		a.toggleDiffTab()
 	})
 	c.OnWindowShortcut(ui.Cmd, ui.KeyN, func() {
 		a.quickNewWorkspace()
@@ -1483,14 +1451,22 @@ func (a *app) registerShortcuts(c *ui.Context) {
 	c.OnWindowShortcut(ui.Cmd, ui.KeyF, func() {
 		if a.activeTerminal() != nil {
 			a.termFinding = true
-		} else if a.diffOpen {
-			if s := a.selWorkspace(); s != nil {
-				if d := a.diffMap[s.ID]; d != nil {
+		} else if pt := a.activePanelTab(); pt != nil {
+			switch pt.Kind {
+			case panelTabDiff:
+				if s := a.selWorkspace(); s != nil {
 					if path := a.diffFile[s.ID]; path != "" {
 						if pd := a.diffStates[s.ID+"\x00"+path]; pd != nil && pd.state != nil {
 							pd.state.Run(editor.Find)
 						}
 					}
+				}
+			case panelTabFile:
+				if pt.FileIsMD && pt.FileMDMode == 0 {
+					pt.FileMDMode = 1
+				}
+				if pt.FileEditor != nil {
+					pt.FileEditor.Run(editor.Find)
 				}
 			}
 		}
@@ -1793,7 +1769,7 @@ func (a *app) renderWorkspaceCard(c *ui.Context, t *ui.Theme, s *client.Workspac
 		}
 		if m.Item("查看 Diff 评审").Chosen() {
 			a.selectWorkspace(s.ID)
-			a.diffOpen = true
+			a.openDiffTab(s.ID)
 		}
 		if s.AgentSessionID != "" {
 			if m.Item("续接 Agent 对话 (Resume)").Chosen() {
@@ -1848,7 +1824,7 @@ func (a *app) renderWorkspaceCard(c *ui.Context, t *ui.Theme, s *client.Workspac
 		dirs = dirs[:4]
 	}
 	portsStr := formatPortsCompact(s.Ports)
-	pr := a.prMap[s.ID]
+	pr := a.workspacePrimaryPR(s.ID)
 
 	card.Children(func() {
 		ui.Column(c).Gap(4).Grow(1).Children(func() {
@@ -2028,10 +2004,15 @@ func (a *app) sidebarPRBadge(c *ui.Context, wid string, pr *client.PRStatus, sel
 	if sel {
 		prCol = ui.Hex(pal.SelTitle)
 	}
-	lbl := fmt.Sprintf("PR #%d", pr.Number)
-	tip := fmt.Sprintf("%s (%s)", pr.Title, pr.State)
+	lbl := formatReviewLabel(pr.URL, pr.Number)
+	var tip string
+	if strings.TrimSpace(pr.Title) != "" {
+		tip = fmt.Sprintf("%s (%s)", pr.Title, pr.State)
+	} else {
+		tip = lbl
+	}
 	if pr.URL != "" {
-		tip += " · 点击在浏览器打开"
+		tip += " · " + pr.URL + " · 点击在浏览器打开（右键更多）"
 	}
 	btn := ui.ButtonBase(c.Key("sb-pr-"+wid)).Height(16).Shrink(0).Padding(0, 5, 0, 5).Radius(radiusXs).
 		Background(prCol.Alpha(0.14)).AlignItems(ui.Center).Label(lbl).Tooltip(tip)
@@ -2039,6 +2020,19 @@ func (a *app) sidebarPRBadge(c *ui.Context, wid string, pr *client.PRStatus, sel
 		ui.Text(c, lbl).FontSize(10).FontWeight(uiWeightMedium).
 			Font(uiMonoFontFamily).FontFeatures("tnum").TextColor(prCol)
 	})
+	if pr.URL != "" {
+		btn.ContextMenu(func(m *ui.Menu) {
+			if m.Item("在浏览器打开 "+lbl).Chosen() && !a.skipDial {
+				_ = mygo.Shell.OpenExternal(pr.URL)
+			}
+			if m.Item("复制链接").Chosen() {
+				a.copyReviewURL(c, pr.URL)
+			}
+			if m.Item("在 Web Tab 打开").Chosen() {
+				a.openWebPreview(pr.URL)
+			}
+		})
+	}
 	if btn.Clicked() && !a.skipDial && pr.URL != "" {
 		_ = mygo.Shell.OpenExternal(pr.URL)
 	}
@@ -2094,9 +2088,8 @@ func (a *app) sidebarDiffBadge(c *ui.Context, s *client.Workspace, sel bool) {
 	})
 	if btn.Clicked() {
 		a.selectWorkspace(wid)
-		a.diffOpen = true
 		a.invalidateDiff(wid)
-		a.loadDiff(wid)
+		a.openDiffTab(wid)
 	}
 }
 
@@ -2137,22 +2130,6 @@ func (a *app) mainArea(c *ui.Context, t *ui.Theme) {
 		return
 	}
 
-	if a.diffOpen || a.webOpen {
-		a.centerPct = clampDiffPct(a.centerPct)
-		rightFn := func() { a.diffDrawer(c, t, s) }
-		if a.webOpen && !a.diffOpen {
-			rightFn = func() { a.webPreviewDrawer(c, t, s) }
-		}
-		sp := ui.SplitPercent(c.Key("center-diff-split"), &a.centerPct,
-			func() { a.terminalWorkspace(c, t, s) },
-			rightFn,
-		).SplitReset(diffDefaultPct).Fill()
-		if sp.Changed() {
-			a.centerPct = clampDiffPct(a.centerPct)
-			a.saveLayoutIfChanged()
-		}
-		return
-	}
 	a.terminalWorkspace(c, t, s)
 }
 
@@ -2276,9 +2253,9 @@ func main() {
 		autostart:             !*noAutostart,
 		sidebarOpen:           true,
 		leftSize:              240,
-		centerPct:             60,
 		termViews:             map[string]*termEntry{},
 		workspaceUIs:          map[string]*workspaceUI{},
+		panelTabs:             map[string]map[string]*panelTab{},
 		termFontSize:          defaultTermFontSize,
 		termLineHeight:        defaultTermLineHeight,
 		diffMap:               map[string]*client.Diff{},
@@ -2300,6 +2277,7 @@ func main() {
 		prMap:                 map[string]*client.PRStatus{},
 		prCheckedAt:           map[string]time.Time{},
 		prChecking:            map[string]bool{},
+		detectedMRs:           map[string][]reviewLink{},
 	}
 	a.loadLayoutState()
 	mygo.Theme.SetSource(themeSourceFor(a.themeMode))
@@ -2441,13 +2419,8 @@ func main() {
 				{Label: "切换外观主题（深色 / 浅色 / 跟随系统）", Click: func(*mygo.MenuItem, *mygo.Window) {
 					a.update(a.cycleThemeMode)
 				}},
-				{Label: "切换 Diff 评审抽屉", Accelerator: "CmdOrCtrl+Shift+G", Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.update(func() {
-						a.diffOpen = !a.diffOpen
-						if a.diffOpen {
-							a.webOpen = false
-						}
-					})
+				{Label: "打开/关闭 Diff 评审标签页", Accelerator: "CmdOrCtrl+Shift+G", Click: func(*mygo.MenuItem, *mygo.Window) {
+					a.update(a.toggleDiffTab)
 				}},
 				mygo.Separator(),
 				{Label: "字体与排版设置…", Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -2492,8 +2465,8 @@ func main() {
 			if a.cancel != nil {
 				a.cancel()
 			}
-			if a.webView != nil && !a.webView.IsDestroyed() {
-				a.webView.Destroy()
+			for wid := range a.panelTabs {
+				a.closeWorkspacePanelTabs(wid)
 			}
 			for k := range a.termViews {
 				a.closeTermEntry(k)

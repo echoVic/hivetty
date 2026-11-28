@@ -2,6 +2,17 @@
 
 All notable changes to Hivetty will be documented in this file.
 
+## [0.3.0] - 2026-11-28
+
+### Added
+
+- **统一分屏 Panel Tab 架构（终端 / Diff / 多 WebView / 文件与 Markdown）**：将 Diff 评审、内置 WebView 预览与文件/Markdown 查看统一纳入递归分屏树的原生标签体系，支持跨窗格拖拽重组、`⌘W` 独立关闭、`⌘D`/`⇧⌘D` 任意分屏与持久化恢复；打开预览或 Diff 时自动在右侧拆出（或复用非主 Agent 的）对照分屏，关闭右侧全部 Tab 时自动合并回单屏，彻底移除互斥抽屉与阻塞式弹窗，并支持同工作区多开多个独立 Web 预览 Tab。
+- **终端 MR / PR 智能链接清洗与便捷直达**：在流式终端输出进入 Ghostty VT 前实时清洗误吞中文全角标点与反引号的 OSC 8 超链接（同步截断 ANSI 下划线 `\x1b[4m...\x1b[24m` 与光标 CSI 边界），彻底修复点击 URL 带入 `%EF%BC%88` / `%60` 乱码的问题；按住 `⌘` 悬停时自动在左下/右下角浮出真实目标预览胶囊；同时流式识别 GitLab / `code.byted.org` MR 与 GitHub PR，在终端右上角顶栏、侧栏卡片与 Diff 底栏常驻可点击与右键打开/复制/WebView 预览的 `MR !N` / `PR #N` 入口。
+
+### Fixed
+
+- **多仓库分组模式工作区切换修复**：修复侧栏开启按仓库分组后，点击未选中工作区卡片标题区域被内部输入拦截导致无法切换工作区的问题。
+
 ## [0.2.0] - 2026-11-27
 
 ### Added

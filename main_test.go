@@ -26,7 +26,7 @@ func newTestWorkbench() *app {
 		skipDial:    true,
 		sidebarOpen: true,
 		leftSize:    240,
-		centerPct:   60,
+		panelTabs:   map[string]map[string]*panelTab{},
 		agents: []client.Agent{
 			{Name: "shell", Bin: "/bin/zsh", Available: true},
 			{Name: "claude", Bin: "claude", Available: true},
@@ -243,8 +243,8 @@ func TestTerminalTabsAndSplitPane(t *testing.T) {
 	if err := tt.Click("Diff"); err != nil {
 		t.Fatalf("点击 Diff 按钮失败: %v", err)
 	}
-	if !a.diffOpen {
-		t.Fatalf("点击 Diff 按钮应打开 Diff 抽屉")
+	if !a.isDiffTabActive("s-1") {
+		t.Fatalf("点击 Diff 按钮应在当前窗格打开 Diff 标签页")
 	}
 }
 
@@ -279,13 +279,13 @@ func TestDiffDrawerAndInlineAnnotations(t *testing.T) {
 
 	tt := ui.NewTester(a.view, 1240, 760)
 
-	// ⇧⌘G 呼出右侧 Diff 评审抽屉
+	// ⇧⌘G 在当前窗格打开 Diff 评审 Tab
 	tt.Key(ui.Cmd|ui.Shift, ui.KeyG)
-	if !a.diffOpen {
-		t.Fatalf("⇧⌘G 应打开右侧 Diff 抽屉")
+	if !a.isDiffTabActive("s-2") {
+		t.Fatalf("⇧⌘G 应在当前窗格打开 Diff 标签页")
 	}
 	if !tt.HasText("Diff 评审") || !tt.HasText("1 文件 · +2 −0") {
-		t.Errorf("缺少 Diff 抽屉标题或统计，文本: %q", tt.Texts())
+		t.Errorf("缺少 Diff 面板标题或统计，文本: %q", tt.Texts())
 	}
 
 	pd := a.diffStates["s-2\x00main.go"]
@@ -378,8 +378,8 @@ func TestNewWorkspaceModal(t *testing.T) {
 
 	// 弹窗关闭后外部快捷键（⇧⌘G）仍正常生效
 	tt.Key(ui.Cmd|ui.Shift, ui.KeyG)
-	if !a.diffOpen {
-		t.Fatalf("关闭弹窗后 ⇧⌘G 应正常切换 Diff 抽屉")
+	if !a.isDiffTabActive("s-1") {
+		t.Fatalf("关闭弹窗后 ⇧⌘G 应正常切换 Diff 标签页")
 	}
 }
 
@@ -847,8 +847,8 @@ func TestSidebarDiffBadgeOpensDiffDrawer(t *testing.T) {
 	if err := tt.Click("+14 −3"); err != nil {
 		t.Fatalf("点击侧栏 Diff 徽章失败: %v", err)
 	}
-	if a.selID != "s-2" || !a.diffOpen {
-		t.Fatalf("点击 Diff 徽章应选中 s-2 并展开 Diff 抽屉，selID=%q diffOpen=%v", a.selID, a.diffOpen)
+	if a.selID != "s-2" || !a.isDiffTabActive("s-2") {
+		t.Fatalf("点击 Diff 徽章应选中 s-2 并打开 Diff 标签页，selID=%q diffActive=%v", a.selID, a.isDiffTabActive("s-2"))
 	}
 }
 
@@ -1346,31 +1346,22 @@ func TestSidebarAndSplitMinWidthClamp(t *testing.T) {
 	su := a.workspaceViewState(&a.workspaces[0])
 	su.splitLeaf(su.focusedPaneID, splitHorizontal, "t-2")
 
-	// 1. view() 应把过窄/过宽的 leftSize、centerPct 以及分屏 pct 钳制在安全边界内
+	// 1. view() 应把过窄/过宽的 leftSize 以及分屏 pct 钳制在安全边界内
 	a.leftSize = 60
-	a.centerPct = 10
-	a.diffOpen = true
 	su.root.pct = 5
 	tt := ui.NewTester(a.view, 1200, 760)
 	if a.leftSize != sidebarMinWidth {
 		t.Fatalf("leftSize=60 应被钳制到 %v，实际 %v", sidebarMinWidth, a.leftSize)
-	}
-	if a.centerPct != diffMinPct {
-		t.Fatalf("centerPct=10 应被钳制到 %v，实际 %v", diffMinPct, a.centerPct)
 	}
 	if su.root.pct != paneMinPct {
 		t.Fatalf("分屏 pct=5 应被钳制到 %v，实际 %v", paneMinPct, su.root.pct)
 	}
 
 	a.leftSize = 900
-	a.centerPct = 92
 	su.root.pct = 95
 	tt.Frame()
 	if a.leftSize != sidebarMaxWidth {
 		t.Fatalf("leftSize=900 应被钳制到 %v，实际 %v", sidebarMaxWidth, a.leftSize)
-	}
-	if a.centerPct != diffMaxPct {
-		t.Fatalf("centerPct=92 应被钳制到 %v，实际 %v", diffMaxPct, a.centerPct)
 	}
 	if su.root.pct != paneMaxPct {
 		t.Fatalf("分屏 pct=95 应被钳制到 %v，实际 %v", paneMaxPct, su.root.pct)
@@ -1378,7 +1369,7 @@ func TestSidebarAndSplitMinWidthClamp(t *testing.T) {
 
 	// 2. loadLayoutState() 读取越界持久化尺寸时也应钳制到安全下限
 	layoutFile := filepath.Join(t.TempDir(), "layout.json")
-	if err := os.WriteFile(layoutFile, []byte(`{"version":1,"left_size":75,"center_pct":12}`), 0o600); err != nil {
+	if err := os.WriteFile(layoutFile, []byte(`{"version":3,"left_size":75}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	b := newTestWorkbench()
@@ -1386,9 +1377,6 @@ func TestSidebarAndSplitMinWidthClamp(t *testing.T) {
 	b.loadLayoutState()
 	if b.leftSize != sidebarMinWidth {
 		t.Fatalf("持久化 left_size=75 应钳制到 %v，实际 %v", sidebarMinWidth, b.leftSize)
-	}
-	if b.centerPct != diffMinPct {
-		t.Fatalf("持久化 center_pct=12 应钳制到 %v，实际 %v", diffMinPct, b.centerPct)
 	}
 }
 
@@ -1504,7 +1492,7 @@ func TestWorkspaceReorderAndPersistence(t *testing.T) {
 func TestDiffFileFilterSearchField(t *testing.T) {
 	a := newTestWorkbench()
 	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
-	a.diffOpen = true
+	a.openDiffTab("s-1")
 	a.diffMap = map[string]*client.Diff{
 		"s-1": {
 			TaskID: "s-1",
@@ -1560,8 +1548,8 @@ func TestDirtyArchiveAlertDialogAndJumpToDiff(t *testing.T) {
 	if a.dirtyArchiveOpen {
 		t.Fatalf("点击查看 Diff 评审后警告弹窗应关闭")
 	}
-	if a.selID != "s-2" || !a.diffOpen {
-		t.Fatalf("点击查看 Diff 评审后应切到 s-2 并打开 Diff 抽屉，实际 sel=%q diffOpen=%v", a.selID, a.diffOpen)
+	if a.selID != "s-2" || !a.isDiffTabActive("s-2") {
+		t.Fatalf("点击查看 Diff 评审后应切到 s-2 并打开 Diff 标签页，实际 sel=%q diffActive=%v", a.selID, a.isDiffTabActive("s-2"))
 	}
 
 	// 验证 Escape 可关闭 AlertDialog 并清理待处理状态
@@ -1638,8 +1626,8 @@ func TestDiffFileTreeOutlineAndToggle(t *testing.T) {
 
 	a := newTestWorkbench()
 	a.diffTreeView = true
-	a.diffOpen = true
 	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+	a.openDiffTab("s-1")
 	samplePatch := func(p string) string {
 		return "--- a/" + p + "\n+++ b/" + p + "\n@@ -1 +1 @@\n-old\n+new"
 	}
@@ -1715,7 +1703,7 @@ func TestDiffHunkNavMinimapAndHunkActions(t *testing.T) {
 			},
 		},
 	}
-	a.diffOpen = true
+	a.openDiffTab("s-2")
 
 	tt := ui.NewTester(a.view, 1280, 760)
 	pd := a.diffStates["s-2\x00main.go"]
@@ -1783,11 +1771,15 @@ func TestFilePreviewModalMarkdownAndCode(t *testing.T) {
 	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
 	tt := ui.NewTester(a.view, 1200, 760)
 
-	// 2. Markdown 渲染模式与源码切换 + Escape 关闭
+	// 2. Markdown 渲染模式与源码切换 + ⌘W 关闭标签页（单窗格自动拆出右侧分屏，关闭后自动收拢）
 	a.openFilePreview(mdPath, 0)
 	tt.Frame()
-	if !a.previewOpen || !a.previewIsMD || a.previewMDMode != 0 {
-		t.Fatalf("应打开 Markdown 渲染预览: open=%v isMD=%v mode=%d", a.previewOpen, a.previewIsMD, a.previewMDMode)
+	mdTab := a.activePanelTab()
+	if mdTab == nil || mdTab.Kind != panelTabFile || !mdTab.FileIsMD || mdTab.FileMDMode != 0 {
+		t.Fatalf("应作为 Panel Tab 打开 Markdown 渲染预览: %+v", mdTab)
+	}
+	if su := a.workspaceViewState(&a.workspaces[0]); !su.isSplit() {
+		t.Fatalf("单窗格打开文件预览应自动分屏显示")
 	}
 	if !tt.HasText("架构方案") || !tt.HasText("渲染") || !tt.HasText("源码") {
 		t.Fatalf("Markdown 预览应渲染标题与模式切换按钮，实际: %q", tt.Texts())
@@ -1795,32 +1787,34 @@ func TestFilePreviewModalMarkdownAndCode(t *testing.T) {
 	if err := tt.Click("源码"); err != nil {
 		t.Fatalf("切换源码模式失败: %v", err)
 	}
-	if a.previewMDMode != 1 {
-		t.Fatalf("切换后 previewMDMode 应为 1，实际 %d", a.previewMDMode)
+	if mdTab.FileMDMode != 1 {
+		t.Fatalf("切换后 FileMDMode 应为 1，实际 %d", mdTab.FileMDMode)
 	}
-	tt.Key(0, ui.KeyEscape)
-	if a.previewOpen {
-		t.Fatalf("Escape 应关闭文件预览弹窗")
+	tt.Key(ui.Cmd, ui.KeyW)
+	if a.activePanelTab() != nil || a.panelTab("s-1", mdTab.ID) != nil || a.workspaceViewState(&a.workspaces[0]).isSplit() {
+		t.Fatalf("⌘W 应关闭文件预览 Tab 并自动收拢回单窗格终端")
 	}
 
 	// 3. Go 源码预览 + 行号跳转
 	a.openFilePreview(goPath, 3)
 	tt.Frame()
-	if !a.previewOpen || a.previewIsMD || a.previewEditor == nil {
-		t.Fatalf("应打开 Go 源码预览")
+	goTab := a.activePanelTab()
+	if goTab == nil || goTab.Kind != panelTabFile || goTab.FileIsMD || goTab.FileEditor == nil {
+		t.Fatalf("应打开 Go 源码预览 Tab: %+v", goTab)
 	}
-	if lang := a.previewEditor.Buffer.Language(); lang == nil || lang.Name != "Go" {
+	if lang := goTab.FileEditor.Buffer.Language(); lang == nil || lang.Name != "Go" {
 		t.Fatalf("应自动识别 Go 语法高亮，实际 %v", lang)
 	}
-	if pos := a.previewEditor.CursorPos(); pos.Line != 2 {
+	if pos := goTab.FileEditor.CursorPos(); pos.Line != 2 {
 		t.Fatalf("传入 targetLine=3 应跳转到 0-based 行 2，实际 %d", pos.Line)
 	}
 
 	// 4. 二进制文件应拒绝文本预览并给出提示
 	a.openFilePreview(binPath, 0)
 	tt.Frame()
-	if a.previewErr == "" || !tt.HasText("二进制文件不支持内嵌文本预览") {
-		t.Fatalf("二进制文件应提示不支持文本预览，err=%q texts=%q", a.previewErr, tt.Texts())
+	binTab := a.activePanelTab()
+	if binTab == nil || binTab.FileErr == "" || !tt.HasText("二进制文件不支持内嵌文本预览") {
+		t.Fatalf("二进制文件应提示不支持文本预览，tab=%+v texts=%q", binTab, tt.Texts())
 	}
 }
 
@@ -1851,29 +1845,40 @@ func TestWebPreviewDrawerAndPortClick(t *testing.T) {
 		t.Fatalf("侧栏应保留 ':3000 :5173' 端口串文本，实际: %q", tt.Texts())
 	}
 
-	// 点击侧栏端口 :5173 应在右侧打开内嵌 WebView 预览抽屉
+	// 点击侧栏端口 :5173 应自动拆出分屏打开 WebView 预览 Tab
 	if err := tt.Click(":5173"); err != nil {
 		t.Fatalf("点击侧栏端口 :5173 失败: %v", err)
 	}
-	if !a.webOpen || a.diffOpen || a.webURL != "http://127.0.0.1:5173" {
-		t.Fatalf("点击 :5173 应打开 Web 预览抽屉，实际 webOpen=%v diffOpen=%v url=%q", a.webOpen, a.diffOpen, a.webURL)
+	w1 := a.activePanelTab()
+	if w1 == nil || w1.Kind != panelTabWeb || w1.WebURL != "http://127.0.0.1:5173" {
+		t.Fatalf("点击 :5173 应打开 Web 预览 Tab，实际 %+v", w1)
 	}
-	if !tt.HasText("Web 预览") {
-		t.Fatalf("右侧应展示 Web 预览抽屉，实际: %q", tt.Texts())
+	if !a.workspaceViewState(&a.workspaces[0]).isSplit() {
+		t.Fatalf("单窗格打开 Web Tab 应自动分屏显示")
+	}
+	if !tt.HasText("检查") {
+		t.Fatalf("Web Tab 应渲染导航与检查按钮，实际: %q", tt.Texts())
 	}
 
-	// ⇧⌘G 切换到 Diff 抽屉时应互斥收起 Web 预览
+	// 支持同工作区多开第二个 Web Tab（例如 :3000）
+	a.openNewWebTab("http://127.0.0.1:3000")
+	tt.Frame()
+	if len(a.panelTabs["s-1"]) != 2 {
+		t.Fatalf("应允许同工作区多开 Web Tab，实际数量=%d", len(a.panelTabs["s-1"]))
+	}
+
+	// ⇧⌘G 打开 Diff Tab 时与 Web Tab 共存而不互相关闭
 	tt.Key(ui.Cmd|ui.Shift, ui.KeyG)
-	if !a.diffOpen || a.webOpen {
-		t.Fatalf("打开 Diff 时应互斥关闭 Web 预览，实际 diffOpen=%v webOpen=%v", a.diffOpen, a.webOpen)
+	if !a.isDiffTabActive("s-1") || len(a.panelTabs["s-1"]) != 3 {
+		t.Fatalf("打开 Diff Tab 后应与两个 Web Tab 共存，active=%v count=%d", a.isDiffTabActive("s-1"), len(a.panelTabs["s-1"]))
 	}
 
-	// 点击顶栏 Web 预览按钮应重新打开 Web 预览并收起 Diff
+	// 点击顶栏 Web 预览按钮应切回 Web Tab 并保留 Diff Tab
 	if err := tt.Click("Web 预览"); err != nil {
 		t.Fatalf("点击顶栏 Web 预览按钮失败: %v", err)
 	}
-	if !a.webOpen || a.diffOpen {
-		t.Fatalf("点击 Web 预览按钮应重开 Web 预览并关闭 Diff，实际 webOpen=%v diffOpen=%v", a.webOpen, a.diffOpen)
+	if !a.isWebTabActive("s-1") || !a.hasDiffTab("s-1") {
+		t.Fatalf("点击 Web 预览按钮应激活 Web Tab 且保留 Diff Tab，webActive=%v hasDiff=%v", a.isWebTabActive("s-1"), a.hasDiffTab("s-1"))
 	}
 }
 
@@ -1942,8 +1947,8 @@ func TestDiffOutlineSelectedRowAndDeletedFileMinimap(t *testing.T) {
 
 	a := newTestWorkbench()
 	a.diffTreeView = true
-	a.diffOpen = true
 	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+	a.openDiffTab("s-1")
 	a.diffMap = map[string]*client.Diff{
 		"s-1": {
 			TaskID: "s-1",

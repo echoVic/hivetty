@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
 
+	"github.com/echoVic/hivetty/client"
 	"github.com/echoVic/hivetty/engine"
 )
 
@@ -72,6 +73,7 @@ func markdownTheme(t *ui.Theme, pal themePalette, codeFont string) *markdown.The
 	return mt
 }
 
+// openFilePreview 在当前工作区聚焦窗格内新建或复用对应文件/Markdown 预览 Tab。
 func (a *app) openFilePreview(rawPath string, targetLine int) {
 	p := engine.ExpandHomePath(strings.TrimSpace(rawPath))
 	if p == "" {
@@ -79,40 +81,70 @@ func (a *app) openFilePreview(rawPath string, targetLine int) {
 	}
 	p = filepath.Clean(p)
 	st, err := os.Stat(p)
-	if err != nil {
-		a.previewPath = p
-		a.previewTitle = filepath.Base(p)
-		a.previewContent = ""
-		a.previewEditor = nil
-		a.previewErr = "无法读取文件：" + err.Error()
-		a.previewOpen = true
-		return
-	}
-	if st.IsDir() {
+	if err == nil && st.IsDir() {
 		if !a.skipDial {
 			_ = mygo.Shell.OpenPath(p)
 		}
 		return
 	}
 
-	a.previewPath = p
-	a.previewTitle = filepath.Base(p)
-	a.previewIsMD = isMarkdownPath(p)
-	a.previewMDMode = 0
-	a.previewErr = ""
-	a.previewContent = ""
-	a.previewEditor = nil
+	s := a.selWorkspace()
+	if s == nil {
+		return
+	}
+	wid := s.ID
+	m := a.workspacePanelMap(wid)
 
+	var pt *panelTab
+	for _, item := range m {
+		if item != nil && item.Kind == panelTabFile && item.FilePath == p {
+			pt = item
+			break
+		}
+	}
+	if pt == nil {
+		pt = &panelTab{
+			ID:       a.nextPanelTabID(panelTabFile),
+			Kind:     panelTabFile,
+			Title:    filepath.Base(p),
+			FilePath: p,
+		}
+	}
+	a.loadFileTabContent(pt, targetLine, false)
+	a.attachPanelTab(wid, pt)
+}
+
+func (a *app) loadFileTabContent(pt *panelTab, targetLine int, keepMDMode bool) {
+	if pt == nil || pt.FilePath == "" {
+		return
+	}
+	p := pt.FilePath
+	pt.Title = filepath.Base(p)
+	pt.FileIsMD = isMarkdownPath(p)
+	if !keepMDMode {
+		pt.FileMDMode = 0
+	}
+	pt.FileErr = ""
+	pt.FileContent = ""
+	pt.FileEditor = nil
+
+	st, err := os.Stat(p)
+	if err != nil {
+		pt.FileErr = "无法读取文件：" + err.Error()
+		return
+	}
+	if st.IsDir() {
+		pt.FileErr = "目标为目录，请点击「外部打开」在访达中查看"
+		return
+	}
 	if st.Size() > maxPreviewBytes {
-		a.previewErr = "文件超过 2 MB，请点击「外部打开」在默认编辑器中查看"
-		a.previewOpen = true
+		pt.FileErr = "文件超过 2 MB，请点击「外部打开」在默认编辑器中查看"
 		return
 	}
 
 	data, err := os.ReadFile(p)
 	if err != nil {
-		a.previewErr = "读取文件失败：" + err.Error()
-		a.previewOpen = true
+		pt.FileErr = "读取文件失败：" + err.Error()
 		return
 	}
 	sample := data
@@ -120,13 +152,12 @@ func (a *app) openFilePreview(rawPath string, targetLine int) {
 		sample = sample[:8192]
 	}
 	if bytes.IndexByte(sample, 0) >= 0 {
-		a.previewErr = "二进制文件不支持内嵌文本预览，请点击「外部打开」查看"
-		a.previewOpen = true
+		pt.FileErr = "二进制文件不支持内嵌文本预览，请点击「外部打开」查看"
 		return
 	}
 
-	a.previewContent = string(data)
-	buf := editor.NewBuffer(a.previewContent)
+	pt.FileContent = string(data)
+	buf := editor.NewBuffer(pt.FileContent)
 	if lang := editor.LanguageFor(p); lang != nil {
 		buf.SetLanguage(lang)
 	}
@@ -134,31 +165,31 @@ func (a *app) openFilePreview(rawPath string, targetLine int) {
 		Buffer:         buf,
 		ReadOnly:       true,
 		KeepScrollbars: true,
-		SoftWrap:       a.previewWrap,
+		SoftWrap:       pt.FileWrap,
 		Label:          filepath.Base(p),
 	}
 	if targetLine > 0 && buf.LineCount() > 0 {
-		if a.previewIsMD {
-			a.previewMDMode = 1
+		if pt.FileIsMD && !keepMDMode {
+			pt.FileMDMode = 1
 		}
 		ln := max(0, min(targetLine-1, buf.LineCount()-1))
 		ed.GoTo(editor.Pos{Line: ln, Col: 0})
 		ed.ScrollTo(ln)
 	}
-	a.previewEditor = ed
+	pt.FileEditor = ed
 
 	baseDir := filepath.Dir(p)
-	a.previewMDOpts = markdown.Options{
+	pt.FileMDOpts = markdown.Options{
 		LoadImage: markdown.FileImages(baseDir),
 		OnLink: func(dest string) {
 			if strings.HasPrefix(dest, "#") {
-				a.previewMDOpts.Anchor = dest
-				a.previewMDOpts.AnchorVersion++
+				pt.FileMDOpts.Anchor = dest
+				pt.FileMDOpts.AnchorVersion++
 				return
 			}
-			if strings.HasPrefix(dest, "http://") || strings.HasPrefix(dest, "https://") || strings.HasPrefix(dest, "mailto:") {
+			if isExternalLink(dest) {
 				if !a.skipDial {
-					_ = mygo.Shell.OpenExternal(dest)
+					_ = mygo.Shell.OpenExternal(sanitizeTerminalURL(dest))
 				}
 				return
 			}
@@ -177,7 +208,6 @@ func (a *app) openFilePreview(rawPath string, targetLine int) {
 			}
 		},
 	}
-	a.previewOpen = true
 }
 
 func (a *app) openFileDialogForPreview() {
@@ -207,44 +237,49 @@ func (a *app) openFileDialogForPreview() {
 	}()
 }
 
-func (a *app) filePreviewModal(c *ui.Context, t *ui.Theme) {
-	pal := a.palette()
-	winW, winH := c.Size()
-	modalW := clampFloat32(winW*0.78, 560, 960)
-	modalH := clampFloat32(winH*0.80, 420, 740)
+func (a *app) filePanelBody(c *ui.Context, t *ui.Theme, _ *client.Workspace, pt *panelTab) {
+	if pt == nil {
+		return
+	}
+	if pt.FilePath != "" && pt.FileContent == "" && pt.FileErr == "" && pt.FileEditor == nil {
+		a.loadFileTabContent(pt, 0, true)
+	}
 
-	a.sheetModal(c, &a.previewOpen, modalW, func(panel ui.Element) {
-		panel.Height(modalH)
-		// 顶部标题与操作栏
-		ui.Row(c).FillWidth().Height(42).Padding(0, 12, 0, 14).Gap(8).AlignItems(ui.Center).
+	pal := a.palette()
+	ui.Column(c).Grow(1).FillWidth().Background(ui.Hex(pal.Surface)).Children(func() {
+		// 顶部路径与视图切换栏
+		ui.Row(c).FillWidth().Padding(5, 10, 5, 12).Gap(8).AlignItems(ui.Center).
 			BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
-			renderUIIcon(c, iconDocText, 14, ui.Hex(pal.Accent))
-			title := a.previewTitle
-			if title == "" {
-				title = "文件预览"
-			}
-			ui.Text(c, title).FontSize(13).FontWeight(uiWeightSemibold).SingleLine()
-			if a.previewPath != "" {
-				ui.Text(c, a.shortHomePath(a.previewPath)).FontSize(11).Font(uiMonoFontFamily).
-					TextColor(t.TextMuted).SingleLine().Tooltip(a.previewPath).Grow(1)
+			renderUIIcon(c, iconDocText, 13, ui.Hex(pal.Accent))
+			if pt.FilePath != "" {
+				ui.Text(c, a.shortHomePath(pt.FilePath)).FontSize(11).Font(uiMonoFontFamily).
+					TextColor(t.TextMuted).SingleLine().Tooltip(pt.FilePath).Grow(1)
 			} else {
 				ui.Spacer(c)
 			}
 
-			if a.previewIsMD && a.previewErr == "" {
-				ui.Segmented(c.Key("pv-md-mode"), &a.previewMDMode, "渲染", "源码").Label("Markdown 预览模式")
+			if pt.FileIsMD && pt.FileErr == "" {
+				prevMode := pt.FileMDMode
+				ui.Segmented(c.Key("pv-md-mode-"+pt.ID), &pt.FileMDMode, "渲染", "源码").Label("Markdown 预览模式")
+				if pt.FileMDMode != prevMode {
+					a.saveLayoutIfChanged()
+				}
 			}
-			if (!a.previewIsMD || a.previewMDMode == 1) && a.previewEditor != nil && a.previewErr == "" {
-				ui.Toggle(c.Key("pv-wrap"), &a.previewWrap, "换行").FontSize(11)
-				ui.Button(c.Key("pv-find"), "查找").Height(24).Radius(radiusSm).FontSize(11).
+			if (!pt.FileIsMD || pt.FileMDMode == 1) && pt.FileEditor != nil && pt.FileErr == "" {
+				ui.Toggle(c.Key("pv-wrap-"+pt.ID), &pt.FileWrap, "换行").FontSize(11)
+				ui.Button(c.Key("pv-find-"+pt.ID), "查找").Height(24).Radius(radiusSm).FontSize(11).
 					OnClick(func() {
-						a.previewEditor.Run(editor.Find)
+						pt.FileEditor.Run(editor.Find)
 					})
 			}
-			if a.previewPath != "" {
-				if ui.Button(c.Key("pv-copy-path"), "复制路径").Height(24).Radius(radiusSm).FontSize(11).
+			iconButton(c, "pv-reload-"+pt.ID, iconRefresh, 12, 24, 24, "重新加载文件", "从磁盘重新读取当前文件",
+				t.TextMuted, ui.Transparent, pt.FilePath == "", func() {
+					a.loadFileTabContent(pt, 0, true)
+				})
+			if pt.FilePath != "" {
+				if ui.Button(c.Key("pv-copy-path-"+pt.ID), "复制路径").Height(24).Radius(radiusSm).FontSize(11).
 					Tooltip("复制完整文件路径").Clicked() {
-					c.WriteClipboardThen(a.previewPath, func(err error) {
+					c.WriteClipboardThen(pt.FilePath, func(err error) {
 						if err != nil {
 							a.notifyErr("复制路径失败", err)
 						} else {
@@ -252,30 +287,28 @@ func (a *app) filePreviewModal(c *ui.Context, t *ui.Theme) {
 						}
 					})
 				}
-				ui.Button(c.Key("pv-open-ext"), "外部打开").Height(24).Radius(radiusSm).FontSize(11).
+				ui.Button(c.Key("pv-open-ext-"+pt.ID), "外部打开").Height(24).Radius(radiusSm).FontSize(11).
 					Disabled(a.skipDial).
 					Tooltip("使用系统默认应用打开").
 					OnClick(func() {
 						if !a.skipDial {
-							if err := mygo.Shell.OpenPath(a.previewPath); err != nil {
+							if err := mygo.Shell.OpenPath(pt.FilePath); err != nil {
 								a.notifyErr("打开文件失败", err)
 							}
 						}
 					})
 			}
-			iconButton(c, "pv-close", iconClose, 12, 24, 24, "关闭预览", "关闭文件预览 (Esc)",
-				t.TextMuted, ui.Transparent, false, func() { a.previewOpen = false })
 		})
 
 		// 主内容区
-		if a.previewErr != "" {
+		if pt.FileErr != "" {
 			ui.Column(c).Grow(1).FillWidth().Center().Gap(10).Padding(24).Children(func() {
-				ui.Text(c, a.previewErr).FontSize(13).TextColor(t.TextMuted)
-				if a.previewPath != "" {
-					ui.PrimaryButton(c.Key("pv-err-ext"), "用系统默认应用打开").Disabled(a.skipDial).
+				ui.Text(c, pt.FileErr).FontSize(13).TextColor(t.TextMuted)
+				if pt.FilePath != "" {
+					ui.PrimaryButton(c.Key("pv-err-ext-"+pt.ID), "用系统默认应用打开").Disabled(a.skipDial).
 						OnClick(func() {
 							if !a.skipDial {
-								_ = mygo.Shell.OpenPath(a.previewPath)
+								_ = mygo.Shell.OpenPath(pt.FilePath)
 							}
 						})
 				}
@@ -283,21 +316,21 @@ func (a *app) filePreviewModal(c *ui.Context, t *ui.Theme) {
 			return
 		}
 
-		if a.previewIsMD && a.previewMDMode == 0 {
-			a.previewMDOpts.Theme = markdownTheme(t, pal, a.codeFontFamily())
-			ui.Scroll(c.Key("pv-md-scroll")).Grow(1).FillWidth().
+		if pt.FileIsMD && pt.FileMDMode == 0 {
+			pt.FileMDOpts.Theme = markdownTheme(t, pal, a.codeFontFamily())
+			ui.Scroll(c.Key("pv-md-scroll-"+pt.ID)).Grow(1).FillWidth().
 				Background(ui.Hex(pal.TerminalBg)).Padding(18, 24, 24, 24).Children(func() {
-				markdown.View(c, a.previewContent, &a.previewMDOpts).FillWidth()
+				markdown.View(c, pt.FileContent, &pt.FileMDOpts).FillWidth()
 			})
 			return
 		}
 
-		if a.previewEditor != nil {
-			a.previewEditor.Font = a.diffFont()
-			a.previewEditor.LineHeight = 1.5
-			a.previewEditor.Theme = diffTheme(t, pal)
-			a.previewEditor.SoftWrap = a.previewWrap
-			editor.View(c.Key("pv-code-"+a.previewPath), a.previewEditor).Grow(1).FillWidth()
+		if pt.FileEditor != nil {
+			pt.FileEditor.Font = a.diffFont()
+			pt.FileEditor.LineHeight = 1.5
+			pt.FileEditor.Theme = diffTheme(t, pal)
+			pt.FileEditor.SoftWrap = pt.FileWrap
+			editor.View(c.Key("pv-code-"+pt.ID), pt.FileEditor).Grow(1).FillWidth()
 		}
 	})
 }

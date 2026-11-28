@@ -118,18 +118,13 @@ func (a *app) paletteItems(query string) []paletteItem {
 		},
 		{
 			id: "cmd-diff", kind: "command",
-			title: "展开/收起 Diff 评审抽屉", subtitle: "查看当前目录或 Worktree 改动", shortcut: "⇧⌘G",
-			run: func() {
-				a.diffOpen = !a.diffOpen
-				if a.diffOpen {
-					a.webOpen = false
-				}
-			},
+			title: "打开/关闭 Diff 评审标签页", subtitle: "自动分屏打开或切换工作区 Diff 评审 Tab", shortcut: "⇧⌘G",
+			run: a.toggleDiffTab,
 		},
 		{
 			id: "cmd-web-preview", kind: "command",
-			title: "打开内嵌 Web 预览 (Localhost)", subtitle: "在右侧 WebView 预览本地开发端口或网页", shortcut: "",
-			run: func() { a.openWebPreview(a.defaultWebPreviewURL()) },
+			title: "新建 Web 预览标签页", subtitle: "自动分屏新建内嵌 WebView 预览本地端口或网页", shortcut: "",
+			run: func() { a.openNewWebTab(a.defaultWebPreviewURL()) },
 		},
 		{
 			id: "cmd-diff-tree", kind: "command",

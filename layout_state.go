@@ -109,11 +109,21 @@ type persistedPane struct {
 	ActiveTID string         `json:"active_tid,omitempty"`
 }
 
+type persistedPanelTab struct {
+	ID       string       `json:"id"`
+	Kind     panelTabKind `json:"kind"`
+	Title    string       `json:"title,omitempty"`
+	URL      string       `json:"url,omitempty"`
+	FilePath string       `json:"file_path,omitempty"`
+	MDMode   int          `json:"md_mode,omitempty"`
+}
+
 type persistedWorkspaceUI struct {
-	Root          *persistedPane `json:"root,omitempty"`
-	FocusedPaneID string         `json:"focused_pane_id,omitempty"`
-	ZoomedPaneID  string         `json:"zoomed_pane_id,omitempty"`
-	PaneSeq       int            `json:"pane_seq,omitempty"`
+	Root          *persistedPane      `json:"root,omitempty"`
+	FocusedPaneID string              `json:"focused_pane_id,omitempty"`
+	ZoomedPaneID  string              `json:"zoomed_pane_id,omitempty"`
+	PaneSeq       int                 `json:"pane_seq,omitempty"`
+	PanelTabs     []persistedPanelTab `json:"panel_tabs,omitempty"`
 }
 
 type persistedSessionTerminal struct {
@@ -152,7 +162,6 @@ type persistedLayout struct {
 	DiffTreeView    *bool                           `json:"diff_tree_view,omitempty"`
 	ThemeMode       string                          `json:"theme_mode,omitempty"`
 	LeftSize        float32                         `json:"left_size,omitempty"`
-	CenterPct       float32                         `json:"center_pct,omitempty"`
 	TermFontFamily  string                          `json:"term_font_family,omitempty"`
 	TermFontSize    float32                         `json:"term_font_size,omitempty"`
 	TermLineHeight  float32                         `json:"term_line_height,omitempty"`
@@ -276,7 +285,6 @@ func (a *app) snapshotLayout() persistedLayout {
 		DiffTreeView:    &dt,
 		ThemeMode:       normalizeThemeMode(a.themeMode),
 		LeftSize:        a.leftSize,
-		CenterPct:       a.centerPct,
 		TermFontFamily:  strings.TrimSpace(a.termFontFamily),
 		TermFontSize:    a.currentTermFontSize(),
 		TermLineHeight:  a.currentTermLineHeight(),
@@ -293,11 +301,36 @@ func (a *app) snapshotLayout() persistedLayout {
 			if wu == nil || wu.root == nil {
 				continue
 			}
+			var ptabs []persistedPanelTab
+			if m := a.panelTabs[wid]; len(m) > 0 {
+				seen := map[string]bool{}
+				for _, l := range wu.leaves() {
+					for _, tid := range l.tabs {
+						if !isPanelTabID(tid) || seen[tid] {
+							continue
+						}
+						pt := m[tid]
+						if pt == nil {
+							continue
+						}
+						seen[tid] = true
+						ptabs = append(ptabs, persistedPanelTab{
+							ID:       pt.ID,
+							Kind:     pt.Kind,
+							Title:    pt.Title,
+							URL:      pt.WebURL,
+							FilePath: pt.FilePath,
+							MDMode:   pt.FileMDMode,
+						})
+					}
+				}
+			}
 			out.Workspaces[wid] = persistedWorkspaceUI{
 				Root:          toPersistedPane(wu.root),
 				FocusedPaneID: wu.focusedPaneID,
 				ZoomedPaneID:  wu.zoomedPaneID,
 				PaneSeq:       wu.paneSeq,
+				PanelTabs:     ptabs,
 			}
 		}
 	}
@@ -351,9 +384,6 @@ func (a *app) loadLayoutState() {
 	}
 	if st.LeftSize > 0 {
 		a.leftSize = clampSidebarWidth(st.LeftSize)
-	}
-	if st.CenterPct > 0 && st.CenterPct < 100 {
-		a.centerPct = clampDiffPct(st.CenterPct)
 	}
 	untouchedLegacyFont := strings.TrimSpace(st.TermFontFamily) == "" &&
 		((st.Version < 2 && abs32(st.TermFontSize-13) < 0.01 && abs32(st.TermLineHeight-1.24) < 0.01) ||
@@ -413,9 +443,46 @@ func (a *app) loadLayoutState() {
 				zoomedPaneID:  ps.ZoomedPaneID,
 				paneSeq:       seq,
 			}
+			if len(ps.PanelTabs) > 0 {
+				m := a.workspacePanelMap(wid)
+				for _, item := range ps.PanelTabs {
+					if !isPanelTabID(item.ID) {
+						continue
+					}
+					if n := parsePanelTabSeq(item.ID); n > a.panelTabSeq {
+						a.panelTabSeq = n
+					}
+					pt := &panelTab{
+						ID:          item.ID,
+						Kind:        item.Kind,
+						Title:       item.Title,
+						WebURL:      item.URL,
+						WebURLInput: item.URL,
+						FilePath:    item.FilePath,
+						FileIsMD:    item.FilePath != "" && isMarkdownPath(item.FilePath),
+						FileMDMode:  item.MDMode,
+					}
+					if pt.Kind == panelTabWeb && pt.Title == "" {
+						pt.Title = webTabTitle(pt.WebURL)
+					}
+					m[pt.ID] = pt
+				}
+			}
 		}
 	}
 	a.lastLayoutJSON = string(raw)
+}
+
+func parsePanelTabSeq(id string) int {
+	i := strings.LastIndexByte(id, ':')
+	if i < 0 {
+		return 0
+	}
+	n, err := strconv.Atoi(id[i+1:])
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
 }
 
 func (a *app) reconcileLoadedLayout(wsList []client.Workspace) {
@@ -426,6 +493,11 @@ func (a *app) reconcileLoadedLayout(wsList []client.Workspace) {
 	for wid := range a.workspaceUIs {
 		if !alive[wid] {
 			delete(a.workspaceUIs, wid)
+		}
+	}
+	for wid := range a.panelTabs {
+		if !alive[wid] {
+			a.closeWorkspacePanelTabs(wid)
 		}
 	}
 	if a.selID != "" && !alive[a.selID] {

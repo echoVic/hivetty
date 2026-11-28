@@ -336,14 +336,17 @@ func (su *workspaceUI) closeLeafKeepMain(leafID string) []string {
 	return toClose
 }
 
-func (su *workspaceUI) reconcile(terms []client.WorkspaceTerminal) {
+func (su *workspaceUI) reconcile(terms []client.WorkspaceTerminal, panels map[string]*panelTab) {
 	if su.root == nil {
 		su.root = &paneNode{id: su.nextPaneID(), pct: 50}
 		su.focusedPaneID = su.root.id
 	}
-	valid := make(map[string]bool, len(terms))
+	valid := make(map[string]bool, len(terms)+len(panels))
 	for _, tm := range terms {
 		valid[tm.ID] = true
+	}
+	for id := range panels {
+		valid[id] = true
 	}
 
 	var filter func(*paneNode) *paneNode
@@ -490,7 +493,7 @@ func (a *app) workspaceViewState(s *client.Workspace) *workspaceUI {
 				}
 			}
 			if len(base) > 0 {
-				su.reconcile(base)
+				su.reconcile(base, a.panelTabs[s.ID])
 				for _, sp := range splitAfter {
 					if targetLeaf := su.focusedLeaf(); targetLeaf != nil && len(targetLeaf.tabs) > 0 {
 						su.splitLeaf(targetLeaf.id, sp.dir, sp.tid)
@@ -499,7 +502,7 @@ func (a *app) workspaceViewState(s *client.Workspace) *workspaceUI {
 			}
 		}
 	}
-	su.reconcile(s.Terminals)
+	su.reconcile(s.Terminals, a.panelTabs[s.ID])
 	return su
 }
 
@@ -553,7 +556,11 @@ func (a *app) dialTermEntry(e *termEntry, wsDir string) {
 	sid, tid, key, gen := e.sid, e.tid, e.key, e.gen
 
 	go func() {
-		conn, err := newWSConnContext(parent, base, sid, tid)
+		conn, err := newWSConnContextWithLinks(parent, base, sid, tid, func(ref reviewLink) {
+			a.update(func() {
+				a.recordDetectedReviewLink(sid, ref)
+			})
+		})
 		if err != nil {
 			a.update(func() {
 				cur, ok := a.termViews[key]
@@ -670,10 +677,19 @@ func (a *app) dialTermEntry(e *termEntry, wsDir string) {
 }
 
 // handleTerminalLink 让 ⌘+点击 终端里的本地源码/Markdown 路径直接弹出内嵌预览并跳转到对应行号；
-// 其他文件用系统默认应用打开；URL 交给默认处理器。
+// 外部 URL 在清洗掉误吞的非 ASCII 标点/反引号后交由系统浏览器打开；其余文件用系统默认应用打开。
 func (a *app) handleTerminalLink(link, wsDir string) bool {
-	if strings.HasPrefix(link, "http://") || strings.HasPrefix(link, "https://") || strings.HasPrefix(link, "mailto:") {
-		return false
+	if isExternalLink(link) {
+		clean := sanitizeTerminalURL(link)
+		if clean == "" {
+			return false
+		}
+		if !a.skipDial {
+			if err := mygo.Shell.OpenExternal(clean); err != nil {
+				a.update(func() { a.notifyErr("打开链接失败", err) })
+			}
+		}
+		return true
 	}
 	p, line := parseLinkPathAndLine(link)
 	if p == "" {
@@ -1028,7 +1044,7 @@ func (a *app) splitPane(sid, paneID string, dir splitDir) {
 			})
 		}
 		su.splitLeaf(targetPaneID, dir, splitTID)
-		su.reconcile(s.Terminals)
+		su.reconcile(s.Terminals, a.panelTabs[sid])
 		a.saveLayoutIfChanged()
 		return
 	}
@@ -1064,7 +1080,7 @@ func (a *app) closeSpecificPane(sid, paneID string) {
 	su := a.workspaceViewState(s)
 	closed := su.closeLeafKeepMain(paneID)
 	for _, tid := range closed {
-		a.closeTerminalTab(sid, tid)
+		a.closeTab(sid, tid)
 	}
 	a.saveLayoutIfChanged()
 }
@@ -1201,6 +1217,10 @@ func (a *app) closeActivePaneOrTab() {
 	su := a.workspaceViewState(s)
 	leaf := su.focusedLeaf()
 	if leaf == nil {
+		return
+	}
+	if leaf.activeTID != "" && isPanelTabID(leaf.activeTID) {
+		a.closePanelTab(s.ID, leaf.activeTID)
 		return
 	}
 	if len(leaf.tabs) > 1 && leaf.activeTID != "" && leaf.activeTID != "agent" {
@@ -1463,7 +1483,7 @@ func (a *app) terminalWorkspace(c *ui.Context, t *ui.Theme, s *client.Workspace)
 	su := a.workspaceViewState(s)
 
 	ui.Column(c).Fill().Background(ui.Hex(pal.TerminalBg)).Children(func() {
-		if len(s.Terminals) == 0 {
+		if len(s.Terminals) == 0 && len(a.panelTabs[s.ID]) == 0 {
 			ui.Column(c).Grow(1).FillWidth().Center().Children(func() {
 				ui.Text(c, "工作区暂无终端").TextColor(t.TextMuted)
 			})
@@ -1471,8 +1491,7 @@ func (a *app) terminalWorkspace(c *ui.Context, t *ui.Theme, s *client.Workspace)
 		}
 		if su.zoomedPaneID != "" && su.isSplit() {
 			if leaf := su.findLeaf(su.zoomedPaneID); leaf != nil {
-				tm := a.findTerminal(s, leaf.activeTID)
-				a.renderTermPane(c, t, s, su, leaf, tm, false, true, true, true)
+				a.renderTermPane(c, t, s, su, leaf, leaf.activeTID, false, true, true, true)
 				return
 			}
 			su.zoomedPaneID = ""
@@ -1486,8 +1505,7 @@ func (a *app) renderPaneTree(c *ui.Context, t *ui.Theme, s *client.Workspace, su
 		return
 	}
 	if node.dir == splitNone {
-		tm := a.findTerminal(s, node.activeTID)
-		a.renderTermPane(c, t, s, su, node, tm, multiPane, atTop, atLeft, atRight)
+		a.renderTermPane(c, t, s, su, node, node.activeTID, multiPane, atTop, atLeft, atRight)
 		return
 	}
 	var first, second func()
@@ -1553,6 +1571,50 @@ func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Workspace, 
 		tabs := ui.TabsBase(c.Key("pane-tabs-"+s.ID+"-"+leaf.id), &activeIdx, len(leaf.tabs))
 		tabs.List.Gap(4).AlignItems(ui.Center).Children(func() {
 			for i, tid := range leaf.tabs {
+				if pt := a.panelTab(s.ID, tid); pt != nil {
+					label := a.panelTabLabel(s, pt)
+					tip := a.panelTabTooltip(s, pt)
+					tab := tabs.Tab(i).Padding(2, 8, 2, 8).Radius(radiusSm).Gap(5).AlignItems(ui.Center)
+					if tip != "" && tip != label {
+						tab.Tooltip(tip)
+					}
+					if i == prevIdx {
+						tab.Background(ui.Hex(pal.SurfaceSel))
+					}
+					tab.Drag(draggedTermTab{wid: s.ID, paneID: leaf.id, tid: pt.ID})
+					if tab.Dragging() {
+						tab.Opacity(0.55)
+					}
+					if p, over := ui.DragOver[draggedTermTab](tab); over && p.wid == s.ID && p.tid != pt.ID {
+						tab.BorderWidth(0, 0, 0, 2).BorderColor(ui.Hex(pal.Accent))
+					}
+					tab.Children(func() {
+						icCol := t.TextMuted
+						fg := t.TextMuted
+						tabW := uiWeightRegular
+						if i == prevIdx {
+							icCol = ui.Hex(pal.Accent)
+							fg = ui.Hex(pal.Text)
+							tabW = uiWeightMedium
+						}
+						a.renderPanelTabBarIcon(c, pt, icCol)
+						ui.Text(c, label).FontSize(12).FontWeight(tabW).TextColor(fg).SingleLine()
+						ui.Button(c.Key("close-tab-"+leaf.id+"-"+pt.ID), "×").Size(16, 16).Radius(radiusXs).FontSize(11).
+							Background(ui.Transparent).TextColor(t.TextMuted).
+							Label("关闭标签页 " + label).
+							OnClick(func() { a.closePanelTab(s.ID, pt.ID) })
+					})
+					if p, ok := ui.Drop[draggedTermTab](tab); ok && p.wid == s.ID {
+						if p.paneID == leaf.id {
+							if su.moveTabInPane(leaf.id, p.tid, i) {
+								a.saveLayoutIfChanged()
+							}
+						} else if su.moveTabToPane(p.paneID, p.tid, leaf.id, i) {
+							a.saveLayoutIfChanged()
+						}
+					}
+					continue
+				}
 				item := a.findTerminal(s, tid)
 				if item == nil {
 					continue
@@ -1645,11 +1707,27 @@ func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Workspace, 
 			a.saveLayoutIfChanged()
 		}
 
-		iconButton(c, "pane-add-"+leaf.id, iconPlus, 13, 22, 22, "新建终端标签页", "在此窗格新建标签页 ⌘T",
+		addBtn := iconButton(c, "pane-add-"+leaf.id, iconPlus, 13, 22, 22, "新建终端标签页", "在此窗格新建终端 ⌘T（右键可新建 Web / Diff / 文件 Tab）",
 			t.TextMuted, ui.Transparent, false, func() {
 				su.focusedPaneID = leaf.id
 				a.addShellTabInPane(s.ID, leaf.id)
 			})
+		addBtn.ContextMenu(func(m *ui.Menu) {
+			if m.Item("新建终端标签页 (⌘T)").Chosen() {
+				su.focusedPaneID = leaf.id
+				a.addShellTabInPane(s.ID, leaf.id)
+			}
+			if m.Item("打开 Diff 评审 (⇧⌘G)").Chosen() {
+				a.openDiffTabInPane(s.ID, leaf.id)
+			}
+			if m.Item("新建 Web 预览 Tab").Chosen() {
+				a.openNewWebTabInPane(s.ID, leaf.id, a.defaultWebPreviewURL())
+			}
+			if m.Item("打开文件 / Markdown…").Chosen() {
+				su.focusedPaneID = leaf.id
+				a.openFileDialogForPreview()
+			}
+		})
 
 		ui.Spacer(c)
 
@@ -1683,45 +1761,45 @@ func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Workspace, 
 		}
 
 		if atTop && atRight {
-			if a.webOpen || len(s.Ports) > 0 {
-				webBg := ui.Transparent
-				webFg := t.TextMuted
-				if a.webOpen {
-					webBg = ui.Hex(pal.Accent).Alpha(0.18)
-					webFg = ui.Hex(pal.Accent)
-				}
-				webLbl := "Web"
-				if len(s.Ports) > 0 {
-					webLbl = fmt.Sprintf(":%d", s.Ports[0])
-				}
-				ui.Button(c.Key("pane-web"), webLbl).Height(24).Radius(radiusSm).FontSize(11).FontWeight(uiWeightMedium).
-					Background(webBg).TextColor(webFg).
-					Disabled(!a.connOK).
-					Label("Web 预览").Tooltip("展开/收起内嵌 WebView 预览").
-					OnClick(func() {
-						if a.webOpen {
-							a.webOpen = false
-						} else {
-							a.openWebPreview(a.defaultWebPreviewURL())
-						}
-					})
+			if links := a.workspaceReviewLinks(s.ID); len(links) > 0 {
+				a.paneReviewPill(c, t, s.ID, links)
 			}
+			webActive := a.isWebTabActive(s.ID)
+			webBg := ui.Transparent
+			webFg := t.TextMuted
+			if webActive {
+				webBg = ui.Hex(pal.Accent).Alpha(0.18)
+				webFg = ui.Hex(pal.Accent)
+			}
+			webLbl := "Web"
+			if len(s.Ports) > 0 {
+				webLbl = fmt.Sprintf(":%d", s.Ports[0])
+			}
+			ui.Button(c.Key("pane-web"), webLbl).Height(24).Radius(radiusSm).FontSize(11).FontWeight(uiWeightMedium).
+				Background(webBg).TextColor(webFg).
+				Disabled(!a.connOK).
+				Label("Web 预览").Tooltip("分屏打开 WebView 预览 Tab（右键再开一个）").
+				ContextMenu(func(m *ui.Menu) {
+					if m.Item("新建独立 Web 预览 Tab").Chosen() {
+						a.openNewWebTab(a.defaultWebPreviewURL())
+					}
+				}).
+				OnClick(func() {
+					a.openWebPreview(a.defaultWebPreviewURL())
+				})
 
 			diffBg := ui.Transparent
 			diffFg := t.TextMuted
-			if a.diffOpen {
+			if a.isDiffTabActive(s.ID) {
 				diffBg = ui.Hex(pal.Accent).Alpha(0.18)
 				diffFg = ui.Hex(pal.Accent)
 			}
 			ui.Button(c.Key("pane-diff"), "Diff").Height(24).Radius(radiusSm).FontSize(11).FontWeight(uiWeightMedium).
 				Background(diffBg).TextColor(diffFg).
 				Disabled(!a.connOK).
-				Tooltip("展开/收起右侧 Diff 评审抽屉 ⇧⌘G").
+				Tooltip("分屏打开/切换 Diff 评审 Tab ⇧⌘G").
 				OnClick(func() {
-					a.diffOpen = !a.diffOpen
-					if a.diffOpen {
-						a.webOpen = false
-					}
+					a.toggleDiffTab()
 				})
 		}
 	})
@@ -1732,13 +1810,19 @@ func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Workspace, 
 	}
 }
 
-func (a *app) renderTermPane(c *ui.Context, t *ui.Theme, s *client.Workspace, su *workspaceUI, leaf *paneNode, tm *client.WorkspaceTerminal, multiPane, atTop, atLeft, atRight bool) {
+func (a *app) renderTermPane(c *ui.Context, t *ui.Theme, s *client.Workspace, su *workspaceUI, leaf *paneNode, activeTabID string, multiPane, atTop, atLeft, atRight bool) {
 	pal := a.palette()
-	if tm == nil {
-		return
+	pt := a.panelTab(s.ID, activeTabID)
+	var tm *client.WorkspaceTerminal
+	var entry *termEntry
+	if pt == nil {
+		tm = a.findTerminal(s, activeTabID)
+		if tm == nil {
+			return
+		}
+		entry = a.ensureTermEntry(s, tm)
 	}
 	focused := su.focusedPaneID == leaf.id
-	entry := a.ensureTermEntry(s, tm)
 
 	hasNotifyRing := entry != nil && !entry.notifyRingUntil.IsZero() && c.Now().Before(entry.notifyRingUntil)
 	if hasNotifyRing {
@@ -1748,7 +1832,11 @@ func (a *app) renderTermPane(c *ui.Context, t *ui.Theme, s *client.Workspace, su
 	}
 
 	hasTopAccent := hasNotifyRing || (multiPane && focused)
-	col := ui.Column(c.Key(fmt.Sprintf("pane-%s-%s", s.ID, leaf.id))).Fill().Background(ui.Hex(pal.TerminalBg))
+	paneBg := ui.Hex(pal.TerminalBg)
+	if pt != nil {
+		paneBg = ui.Hex(pal.Surface)
+	}
+	col := ui.Column(c.Key(fmt.Sprintf("pane-%s-%s", s.ID, leaf.id))).Fill().Background(paneBg)
 	if hasNotifyRing {
 		col.BorderWidth(2, 0, 0, 0).BorderColor(ui.Hex(pal.Notify))
 	} else if multiPane && focused {
@@ -1770,6 +1858,18 @@ func (a *app) renderTermPane(c *ui.Context, t *ui.Theme, s *client.Workspace, su
 
 	col.Children(func() {
 		a.renderPaneTabBar(c, t, s, su, leaf, multiPane, atTop, atLeft, atRight, hasTopAccent)
+
+		if pt != nil {
+			switch pt.Kind {
+			case panelTabDiff:
+				a.diffPanelBody(c, t, s)
+			case panelTabWeb:
+				a.webPanelBody(c, t, s, pt)
+			case panelTabFile:
+				a.filePanelBody(c, t, s, pt)
+			}
+			return
+		}
 
 		if entry != nil && entry.term != nil && a.termFinding && (!multiPane || focused) {
 			a.terminalFindBar(c, entry.term)
@@ -1806,10 +1906,19 @@ func (a *app) renderTermPane(c *ui.Context, t *ui.Theme, s *client.Workspace, su
 			return
 		}
 
-		view := terminal.View(c.Key("tv-"+entry.key), entry.term).Grow(1).FillWidth()
-		if !multiPane || focused {
-			view.AutoFocus()
-		}
+		ui.Box(c.Key("tv-wrap-" + entry.key)).Grow(1).FillWidth().Children(func() {
+			view := terminal.View(c.Key("tv-"+entry.key), entry.term).Fill()
+			if !multiPane || focused {
+				view.AutoFocus()
+			}
+			if link, isPath, at := entry.term.HoveredLink(); link != "" {
+				dir := liveWorkspaceDir(s)
+				if d := entry.term.Dir(); d != "" {
+					dir = d
+				}
+				a.renderHoveredLinkPreview(c, t, dir, link, isPath, at, view.Bounds())
+			}
+		})
 
 		isExited := !tm.Alive || entry.exited
 		if isExited {

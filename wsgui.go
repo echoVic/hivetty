@@ -51,17 +51,23 @@ type wsConn struct {
 
 	writeMu   sync.Mutex
 	closeOnce sync.Once
+	osc8      osc8Sanitizer
+	mrScanner *reviewLinkScanner
 }
 
 func newWSConn(base, wid string) (*wsConn, error) {
-	return dialWSConn(context.Background(), base, wid, "agent", false)
+	return dialWSConn(context.Background(), base, wid, "agent", false, nil)
 }
 
 func newWSConnContext(parent context.Context, base, wid, tid string) (*wsConn, error) {
-	return dialWSConn(parent, base, wid, tid, true)
+	return dialWSConn(parent, base, wid, tid, true, nil)
 }
 
-func dialWSConn(parent context.Context, base, wid, tid string, holdRead bool) (*wsConn, error) {
+func newWSConnContextWithLinks(parent context.Context, base, wid, tid string, onReviewLink func(reviewLink)) (*wsConn, error) {
+	return dialWSConn(parent, base, wid, tid, true, onReviewLink)
+}
+
+func dialWSConn(parent context.Context, base, wid, tid string, holdRead bool, onReviewLink func(reviewLink)) (*wsConn, error) {
 	if tid == "" {
 		tid = "agent"
 	}
@@ -98,6 +104,10 @@ func dialWSConn(parent context.Context, base, wid, tid string, holdRead bool) (*
 	}
 
 	ctx, cancel := context.WithCancel(parent)
+	var scanner *reviewLinkScanner
+	if onReviewLink != nil {
+		scanner = newReviewLinkScanner(onReviewLink)
+	}
 	w := &wsConn{
 		conn:         c,
 		ctx:          ctx,
@@ -108,6 +118,7 @@ func dialWSConn(parent context.Context, base, wid, tid string, holdRead bool) (*
 		trimFirstRaw: ready.Format != "snapshot" && ready.ScrollbackBytes >= (1<<20),
 		attached:     !holdRead,
 		wake:         make(chan struct{}, 1),
+		mrScanner:    scanner,
 	}
 	go w.readPump()
 	return w, nil
@@ -168,6 +179,7 @@ func (w *wsConn) wakeUp() {
 func (w *wsConn) readPump() {
 	for {
 		typ, data, err := w.conn.Read(w.ctx)
+		var scanData []byte
 		w.mu.Lock()
 		if err != nil {
 			w.readErr = err
@@ -182,6 +194,12 @@ func (w *wsConn) readPump() {
 				w.trimFirstRaw = false
 			}
 			if len(data) > 0 {
+				data = w.osc8.Process(data)
+			}
+			if len(data) > 0 {
+				if w.mrScanner != nil {
+					scanData = append([]byte(nil), data...)
+				}
 				if n := len(w.events); n > 0 && w.events[n-1].kind == wsEventData {
 					w.events[n-1].data = append(w.events[n-1].data, data...)
 				} else {
@@ -212,6 +230,9 @@ func (w *wsConn) readPump() {
 			}
 		}
 		w.mu.Unlock()
+		if len(scanData) > 0 && w.mrScanner != nil {
+			w.mrScanner.Feed(scanData)
+		}
 		w.wakeUp()
 	}
 }
