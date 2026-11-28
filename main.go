@@ -119,6 +119,9 @@ type app struct {
 	selID          string
 	selRow         int
 	listSt         ui.ListState
+	groupedSelRow  int
+	groupedListSt  ui.ListState
+	openExternal   func(string) error
 
 	// 布局状态
 	sidebarOpen bool
@@ -919,7 +922,14 @@ func (a *app) openRenameCurrent() {
 
 func (a *app) renameModal(c *ui.Context, t *ui.Theme) {
 	pal := a.palette()
-	a.sheetModal(c, &a.renameOpen, 420, func(_ ui.Element) {
+	winW, winH := c.Size()
+	maxW := max(float32(320), winW-40)
+	maxH := max(float32(280), winH-40)
+	shadowAlpha := float32(0.45)
+	if !pal.Dark {
+		shadowAlpha = 0.20
+	}
+	ui.Modal(c, &a.renameOpen, func() {
 		ui.Row(c).FillWidth().Padding(14, 18, 12, 18).Gap(8).AlignItems(ui.Center).
 			BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
 			ui.Text(c, "重命名工作区").FontSize(15).FontWeight(uiWeightSemibold).Grow(1)
@@ -945,7 +955,9 @@ func (a *app) renameModal(c *ui.Context, t *ui.Theme) {
 				Disabled(strings.TrimSpace(a.renameName) == "").
 				OnClick(a.submitRename)
 		})
-	})
+	}).Padding(0).Gap(0).Width(min(420, maxW)).MaxWidth(maxW).MaxHeight(maxH).
+		Background(ui.Hex(pal.Surface)).Border(1, ui.Hex(pal.BorderStrong)).
+		Radius(radiusLg).Clip().NoShadow().Shadow(0, 18, 42, 0, ui.RGBA(0, 0, 0, shadowAlpha))
 }
 
 func (a *app) submitRename() {
@@ -1334,7 +1346,7 @@ func (a *app) view(c *ui.Context) {
 	}
 
 	if a.createOpen {
-		a.sheetModal(c, &a.createOpen, 540, func(_ ui.Element) { a.newWorkspaceModal(c, t) })
+		a.newWorkspaceModal(c, t)
 	}
 	if a.renameOpen {
 		a.renameModal(c, t)
@@ -1591,44 +1603,51 @@ func (a *app) sidebar(c *ui.Context, t *ui.Theme) {
 				}
 			})
 		} else if a.sidebarGrouped {
-			groups := groupWorkspacesByRepo(a.workspaces)
-			ui.Scroll(c.Key("workspace-grouped-list")).Grow(1).FillWidth().Padding(4, 8, 4, 8).Children(func() {
-				ui.Column(c).FillWidth().Gap(6).Children(func() {
-					for _, g := range groups {
-						group := g
-						collapsed := a.collapsedRepos[group.key]
-						chev := iconChevronDown
-						if collapsed {
-							chev = iconChevronRight
-						}
-						hdr := ui.ButtonBase(c.Key("sb-repo-hdr-"+group.key)).
-							FillWidth().Height(24).Padding(0, 6, 0, 6).Gap(5).Radius(radiusSm).
-							AlignItems(ui.Center).Label(group.label).Tooltip(group.key)
-						if hdr.Hovered() {
-							hdr.Background(ui.Hex(pal.SurfaceHov))
-						}
-						hdr.Children(func() {
-							renderUIIcon(c, chev, 10, t.TextMuted)
-							renderUIIcon(c, iconFolder, 12, ui.Hex(pal.Branch))
-							ui.Text(c, group.label).FontSize(11).FontWeight(uiWeightSemibold).
-								TextColor(t.TextMuted).SingleLine().Grow(1)
-							ui.Textf(c, "%d", len(group.indices)).FontSize(10).Font(uiMonoFontFamily).
-								FontFeatures("tnum").TextColor(ui.Hex(pal.TextFaint)).Shrink(0)
-						})
-						if hdr.Clicked() {
-							a.toggleRepoCollapsed(group.key)
-						}
-						if !collapsed {
-							ui.Column(c).FillWidth().Gap(2).Children(func() {
-								for _, idx := range group.indices {
-									ws := &a.workspaces[idx]
-									a.renderWorkspaceCard(c, t, ws, ws.ID == a.selID, false, false)
-								}
-							})
-						}
+			rows := buildGroupedSidebarRows(a.workspaces, a.collapsedRepos)
+			a.groupedSelRow = -1
+			for i, item := range rows {
+				if !item.isHeader && a.workspaces[item.wsIdx].ID == a.selID {
+					a.groupedSelRow = i
+					break
+				}
+			}
+			a.groupedListSt.Selected = &a.groupedSelRow
+			a.groupedListSt.Header = func(i int) bool {
+				return i >= 0 && i < len(rows) && rows[i].isHeader
+			}
+			a.groupedListSt.Key = func(i int) any {
+				if i < 0 || i >= len(rows) {
+					return nil
+				}
+				if rows[i].isHeader {
+					return "hdr:" + rows[i].group.key
+				}
+				return "ws:" + a.workspaces[rows[i].wsIdx].ID
+			}
+			a.groupedListSt.Label = func(i int) string {
+				if i < 0 || i >= len(rows) {
+					return ""
+				}
+				if rows[i].isHeader {
+					return rows[i].group.label
+				}
+				return a.workspaces[rows[i].wsIdx].Name
+			}
+
+			list := ui.List(c.Key("workspace-grouped-list"), &a.groupedListSt, len(rows)).
+				Grow(1).FillWidth().Padding(4, 8, 4, 8).Gap(2).
+				Rows(func(row ui.ListRow) {
+					item := rows[row.Index]
+					if item.isHeader {
+						a.repoGroupHeaderRow(row.Context, t, item.group)
+						return
 					}
+					a.workspaceRow(row, t, &a.workspaces[item.wsIdx])
 				})
-			})
+
+			if list.Changed() && a.groupedSelRow >= 0 && a.groupedSelRow < len(rows) && !rows[a.groupedSelRow].isHeader {
+				a.selectWorkspace(a.workspaces[rows[a.groupedSelRow].wsIdx].ID)
+			}
 		} else {
 			a.selRow = -1
 			for i, s := range a.workspaces {
@@ -1719,11 +1738,38 @@ func agentStateMeta(st, kind string, progress *int) (sym, label string, col ui.C
 	return agentStateMetaFor(darkPalette, st, kind, progress)
 }
 
-func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, s *client.Workspace) {
-	a.renderWorkspaceCard(row.Context, t, s, row.Selected(), row.Hovered(), true)
+func (a *app) repoGroupHeaderRow(c *ui.Context, t *ui.Theme, group repoGroup) {
+	pal := a.palette()
+	collapsed := a.collapsedRepos[group.key]
+	chev := iconChevronDown
+	if collapsed {
+		chev = iconChevronRight
+	}
+	bg := ui.Hex(pal.SidebarBg)
+	hdr := ui.ButtonBase(c.Key("sb-repo-hdr-"+group.key)).
+		FillWidth().Height(24).Padding(0, 6, 0, 6).Gap(5).Radius(radiusSm).
+		Background(bg).AlignItems(ui.Center).Label(group.label).Tooltip(group.key)
+	if hdr.Hovered() {
+		hdr.Background(ui.Hex(pal.SurfaceHov))
+	}
+	hdr.Children(func() {
+		renderUIIcon(c, chev, 10, t.TextMuted)
+		renderUIIcon(c, iconFolder, 12, ui.Hex(pal.Branch))
+		ui.Text(c, group.label).FontSize(11).FontWeight(uiWeightSemibold).
+			TextColor(t.TextMuted).SingleLine().Grow(1)
+		ui.Textf(c, "%d", len(group.indices)).FontSize(10).Font(uiMonoFontFamily).
+			FontFeatures("tnum").TextColor(ui.Hex(pal.TextFaint)).Shrink(0)
+	})
+	if hdr.Clicked() {
+		a.toggleRepoCollapsed(group.key)
+	}
 }
 
-func (a *app) renderWorkspaceCard(c *ui.Context, t *ui.Theme, s *client.Workspace, sel, hovered, inList bool) {
+func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, s *client.Workspace) {
+	a.renderWorkspaceCard(row.Context, t, s, row.Selected(), row.Hovered())
+}
+
+func (a *app) renderWorkspaceCard(c *ui.Context, t *ui.Theme, s *client.Workspace, sel, hovered bool) {
 	pal := a.palette()
 	unread := s.UnreadCount > 0 && !sel
 	if a.connOK && !a.skipDial && (s.Kind == "worktree" || strings.TrimSpace(s.Branch) != "") {
@@ -1834,16 +1880,11 @@ func (a *app) renderWorkspaceCard(c *ui.Context, t *ui.Theme, s *client.Workspac
 				if title == "" {
 					title = s.Branch
 				}
-				if inList || sel {
-					titleDraft := title
-					ed := ui.EditableText(c.Key("sb-title-"+s.ID), &titleDraft).
-						FontSize(13).FontWeight(uiWeightSemibold).TextColor(titleCol).Grow(1)
-					if ed.Changed() {
-						a.renameWorkspaceInline(s.ID, titleDraft)
-					}
-				} else {
-					ui.Text(c, title).FontSize(13).FontWeight(uiWeightSemibold).
-						TextColor(titleCol).SingleLine().Grow(1)
+				titleDraft := title
+				ed := ui.EditableText(c.Key("sb-title-"+s.ID), &titleDraft).
+					FontSize(13).FontWeight(uiWeightSemibold).TextColor(titleCol).Grow(1)
+				if ed.Changed() {
+					a.renameWorkspaceInline(s.ID, titleDraft)
 				}
 
 				if s.UnreadCount > 0 {
@@ -1976,11 +2017,7 @@ func (a *app) renderWorkspaceCard(c *ui.Context, t *ui.Theme, s *client.Workspac
 		})
 	})
 
-	if inList {
-		if card.RowClicked() {
-			a.selectWorkspace(s.ID)
-		}
-	} else if card.Clicked() {
+	if card.RowClicked() {
 		a.selectWorkspace(s.ID)
 	}
 }

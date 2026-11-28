@@ -62,3 +62,65 @@ func TestVTScreenSnapshotReconnect(t *testing.T) {
 		}
 	}
 }
+
+func TestVTScreenMirrorIncrementalAndResize(t *testing.T) {
+	if err := terminal.Load(); err != nil {
+		t.Fatalf("terminal.Load: %v", err)
+	}
+	scr, err := New(95, 24)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer scr.Close()
+
+	scr.Write([]byte("line-one\r\nline-two\r\n"))
+	m, err := scr.NewMirror()
+	if err != nil {
+		t.Fatalf("NewMirror: %v", err)
+	}
+	defer m.Close()
+
+	dst, err := terminal.New(terminal.Options{
+		Conn:          testConn{},
+		ResizeByConn:  true,
+		NoExitMessage: true,
+	})
+	if err != nil {
+		t.Fatalf("terminal.New: %v", err)
+	}
+	defer dst.Close()
+	dst.Resize(95, 24)
+
+	f1, _ := m.Frame()
+	if len(f1) == 0 {
+		t.Fatal("首帧镜像不应为空")
+	}
+	dst.Feed(f1)
+	if !strings.Contains(dst.Text(), "line-one") || !strings.Contains(dst.Text(), "line-two") {
+		t.Fatalf("首帧镜像缺少已有内容:\n%s", dst.Text())
+	}
+
+	scr.Write([]byte("line-three\r\n"))
+	f2, _ := m.Frame()
+	dst.Feed(f2)
+	if !strings.Contains(dst.Text(), "line-three") {
+		t.Fatalf("增量帧缺少 line-three:\n%s", dst.Text())
+	}
+
+	scr.Resize(70, 18)
+	dst.Resize(70, 18)
+	f3, _ := m.Frame()
+	dst.Feed(f3)
+	if c, r := dst.Size(); c != 70 || r != 18 {
+		t.Fatalf("镜像 resize 后尺寸 = %dx%d, 期望 70x18", c, r)
+	}
+
+	if !scr.ClearScreen() {
+		t.Fatal("ClearScreen 应返回 true")
+	}
+	f4, _ := m.Frame()
+	dst.Feed(f4)
+	if strings.Contains(dst.Text(), "line-one") {
+		t.Fatalf("ClearScreen 镜像后不应残留旧行:\n%s", dst.Text())
+	}
+}

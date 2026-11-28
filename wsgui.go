@@ -51,7 +51,6 @@ type wsConn struct {
 
 	writeMu   sync.Mutex
 	closeOnce sync.Once
-	osc8      osc8Sanitizer
 	mrScanner *reviewLinkScanner
 }
 
@@ -192,9 +191,6 @@ func (w *wsConn) readPump() {
 			if w.trimFirstRaw {
 				data = pty.TrimWrappedRawScrollback(data)
 				w.trimFirstRaw = false
-			}
-			if len(data) > 0 {
-				data = w.osc8.Process(data)
 			}
 			if len(data) > 0 {
 				if w.mrScanner != nil {

@@ -63,10 +63,25 @@ func New(cols, rows int) (pty.ScreenEmulator, error) {
 	return &vtScreen{term: term}, nil
 }
 
+type vtMirror struct {
+	m *terminal.Mirror
+}
+
+func (m *vtMirror) Frame() ([]byte, bool) { return m.m.Frame() }
+func (m *vtMirror) Close()                { m.m.Close() }
+
 func (s *vtScreen) Write(p []byte)        { s.term.Feed(p) }
 func (s *vtScreen) Resize(cols, rows int) { s.term.Resize(cols, rows) }
 func (s *vtScreen) Snapshot() []byte      { return s.term.Snapshot() }
 func (s *vtScreen) ClearScreen() bool     { return s.term.ClearScreen() }
+
+func (s *vtScreen) NewMirror() (pty.ScreenMirror, error) {
+	m, err := s.term.NewMirror()
+	if err != nil {
+		return nil, err
+	}
+	return &vtMirror{m: m}, nil
+}
 
 func (s *vtScreen) Close() error {
 	var err error

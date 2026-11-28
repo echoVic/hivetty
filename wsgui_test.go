@@ -131,8 +131,8 @@ func TestWSConnReconnectExactSizeAndResizeEcho(t *testing.T) {
 	}
 	defer conn.Close()
 
-	if conn.Format() != "snapshot" {
-		t.Fatalf("ready.format = %q, 期望 snapshot", conn.Format())
+	if conn.Format() != "mirror" {
+		t.Fatalf("ready.format = %q, 期望 mirror", conn.Format())
 	}
 	if cols, rows := conn.InitialSize(); cols != 100 || rows != 30 {
 		t.Fatalf("InitialSize = %dx%d, 期望 100x30", cols, rows)
@@ -171,6 +171,21 @@ func TestWSConnReconnectExactSizeAndResizeEcho(t *testing.T) {
 		}
 	}
 
+	// 验证 Mirror 持续实时同步新输出。
+	if _, err := rawWS.PTY().Write([]byte("echo mirror-live-check\n")); err != nil {
+		t.Fatalf("write live pty: %v", err)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if strings.Contains(term.Text(), "mirror-live-check") {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	if !strings.Contains(term.Text(), "mirror-live-check") {
+		t.Fatalf("镜像实时输出未同步:\n%s", term.Text())
+	}
+
 	// 验证 ResizeByConn 下客户端上行 resize -> 服务端 resize_echo -> 客户端生效。
 	if err := conn.Resize(64, 22); err != nil {
 		t.Fatalf("conn.Resize: %v", err)
@@ -178,10 +193,24 @@ func TestWSConnReconnectExactSizeAndResizeEcho(t *testing.T) {
 	deadline = time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if c, r := term.Size(); c == 64 && r == 22 {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	if c, r := term.Size(); c != 64 || r != 22 {
+		t.Fatalf("resize_echo 后终端尺寸 = %dx%d, 期望 64x22", c, r)
+	}
+
+	// 验证 ClearScreen 经服务端 Mirror 同步清屏。
+	if err := conn.ClearScreen(); err != nil {
+		t.Fatalf("conn.ClearScreen: %v", err)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if !strings.Contains(term.Text(), "mirror-live-check") {
 			return
 		}
 		time.Sleep(30 * time.Millisecond)
 	}
-	c, r := term.Size()
-	t.Fatalf("resize_echo 后终端尺寸 = %dx%d, 期望 64x22", c, r)
+	t.Fatalf("ClearScreen 后客户端镜像仍残留旧输出:\n%s", term.Text())
 }

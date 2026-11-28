@@ -297,7 +297,16 @@ func (a *app) fontSettingsModal(c *ui.Context, t *ui.Theme) {
 		modalW = 580
 	}
 
-	a.sheetModal(c, &a.fontOpen, modalW, func(_ ui.Element) {
+	pal := a.palette()
+	winW, winH := c.Size()
+	maxW := max(float32(320), winW-40)
+	maxH := max(float32(280), winH-40)
+	shadowAlpha := float32(0.45)
+	if !pal.Dark {
+		shadowAlpha = 0.20
+	}
+
+	ui.Modal(c, &a.fontOpen, func() {
 		ui.Column(c).FillWidth().Padding(18, 22, 18, 22).Gap(14).Children(func() {
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 				seg := ui.Segmented(c.Key("settings-tab"), &a.settingsTab, "字体与排版", "Agent 接入").Label("设置分类")
@@ -440,5 +449,7 @@ func (a *app) fontSettingsModal(c *ui.Context, t *ui.Theme) {
 				})
 			})
 		})
-	})
+	}).Padding(0).Gap(0).Width(min(modalW, maxW)).MaxWidth(maxW).MaxHeight(maxH).
+		Background(ui.Hex(pal.Surface)).Border(1, ui.Hex(pal.BorderStrong)).
+		Radius(radiusLg).Clip().NoShadow().Shadow(0, 18, 42, 0, ui.RGBA(0, 0, 0, shadowAlpha))
 }

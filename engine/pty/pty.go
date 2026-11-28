@@ -20,6 +20,13 @@ import (
 	"github.com/creack/pty"
 )
 
+// ScreenMirror 表示服务端虚拟屏幕的增量镜像句柄（对应 mygo terminal.Mirror），
+// 为客户端输出逐帧最小化的 VT 同步序列。
+type ScreenMirror interface {
+	Frame() (frame []byte, due bool)
+	Close()
+}
+
 // ScreenEmulator 为 daemon 持有的服务端终端屏幕仿真器，用于在 WS 重连时直接导出
 // 精确的 VT 状态快照（含 scrollback、软换行、样式、光标、备用屏与模式），避免原始字节回放错乱。
 type ScreenEmulator interface {
@@ -27,6 +34,7 @@ type ScreenEmulator interface {
 	Resize(cols, rows int)
 	Snapshot() []byte
 	ClearScreen() bool
+	NewMirror() (ScreenMirror, error)
 	Close() error
 }
 
@@ -79,6 +87,7 @@ type Session struct {
 	screenClosed bool
 	subs         map[chan []byte]struct{}
 	streamSubs   map[chan StreamEvent]struct{}
+	mirrorSubs   map[chan struct{}]struct{}
 	ctrlSubs     map[chan CtrlMsg]struct{}
 	exited       bool
 	exitCode     int
@@ -140,6 +149,7 @@ func Spawn(dir string, env []string, cols, rows int, argv []string) (*Session, e
 		screen:     newScreen(cols, rows),
 		subs:       make(map[chan []byte]struct{}),
 		streamSubs: make(map[chan StreamEvent]struct{}),
+		mirrorSubs: make(map[chan struct{}]struct{}),
 		ctrlSubs:   make(map[chan CtrlMsg]struct{}),
 		done:       make(chan struct{}),
 		cleanupDir: cleanupDir,
@@ -393,6 +403,7 @@ func (s *Session) copyLoop() {
 			s.scroll.Write(data)
 			if s.screen != nil && !s.screenClosed {
 				s.screen.Write(data)
+				s.notifyMirrorsLocked()
 			}
 			s.totalWritten += int64(n)
 			s.lastOutputAt = now
@@ -488,6 +499,10 @@ func (s *Session) waitLoop() {
 		close(ch)
 		delete(s.streamSubs, ch)
 	}
+	for ch := range s.mirrorSubs {
+		close(ch)
+		delete(s.mirrorSubs, ch)
+	}
 	for ch := range s.ctrlSubs {
 		close(ch)
 		delete(s.ctrlSubs, ch)
@@ -519,6 +534,7 @@ func (s *Session) Resize(cols, rows int) error {
 	s.cols, s.rows = cols, rows
 	if s.screen != nil && !s.screenClosed {
 		s.screen.Resize(cols, rows)
+		s.notifyMirrorsLocked()
 	}
 	if !s.exited {
 		ev := StreamEvent{Cols: cols, Rows: rows}
@@ -553,12 +569,66 @@ func (s *Session) Resize(cols, rows int) error {
 func (s *Session) ClearScreen() {
 	s.mu.Lock()
 	if s.screen != nil && !s.screenClosed {
-		s.screen.ClearScreen()
+		if s.screen.ClearScreen() {
+			s.notifyMirrorsLocked()
+		}
 	}
 	if s.scroll != nil {
 		s.scroll.Reset()
 	}
 	s.mu.Unlock()
+}
+
+func (s *Session) notifyMirrorsLocked() {
+	for ch := range s.mirrorSubs {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// SubscribeMirror 订阅基于 ScreenMirror 的增量帧流：返回镜像句柄、当前行列尺寸、
+// 变更通知 channel、清理函数，以及是否成功（未加载 vtscreen 时返回 ok=false）。
+func (s *Session) SubscribeMirror() (m ScreenMirror, cols, rows int, notify <-chan struct{}, unsub func(), ok bool) {
+	s.mu.Lock()
+	if s.screen == nil || s.screenClosed {
+		s.mu.Unlock()
+		return nil, 0, 0, nil, nil, false
+	}
+	m, err := s.screen.NewMirror()
+	if err != nil || m == nil {
+		s.mu.Unlock()
+		return nil, 0, 0, nil, nil, false
+	}
+	cols, rows = s.cols, s.rows
+	ch := make(chan struct{}, 1)
+	if s.exited {
+		close(ch)
+		s.mu.Unlock()
+		return m, cols, rows, ch, func() { m.Close() }, true
+	}
+	s.mirrorSubs[ch] = struct{}{}
+	s.mu.Unlock()
+	unsub = func() {
+		s.mu.Lock()
+		delete(s.mirrorSubs, ch)
+		s.mu.Unlock()
+		m.Close()
+	}
+	return m, cols, rows, ch, unsub, true
+}
+
+// MirrorFrame 在同一把会话锁内读取下一帧镜像 VT 序列及匹配的当前行列尺寸。
+func (s *Session) MirrorFrame(m ScreenMirror) (frame []byte, cols, rows int, due bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cols, rows = s.cols, s.rows
+	if m == nil || s.screen == nil || s.screenClosed {
+		return nil, cols, rows, false
+	}
+	frame, due = m.Frame()
+	return frame, cols, rows, due
 }
 
 // Size 返回当前终端尺寸。

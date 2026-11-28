@@ -823,68 +823,167 @@ func serveTerminalWS(w http.ResponseWriter, r *http.Request, term *engine.Worksp
 	c.SetReadLimit(wsReadLimit)
 
 	pt := term.PTY
-
-	snap, cols, rows, format, streamCh, unsub := pt.SubscribeStream()
-	defer unsub()
-
-	ready := map[string]any{
-		"type":             "ready",
-		"cols":             cols,
-		"rows":             rows,
-		"format":           format,
-		"scrollback_bytes": len(snap),
-	}
-	if err := c.Write(r.Context(), websocket.MessageText, MustJSON(ready)); err != nil {
-		return
-	}
-	if len(snap) > 0 {
-		if err := c.Write(r.Context(), websocket.MessageBinary, snap); err != nil {
-			return
-		}
-	}
-
 	errCh := make(chan error, 4)
 	pongCh := make(chan struct{}, 4)
 
-	// 单写者 goroutine：严格按服务端顺序串行下发二进制字节流、resize_echo 与 pong，
-	// 防止并发写导致尺寸变更与字节流乱序，也确保 WS 写入线程安全。
-	go func() {
-		for {
-			select {
-			case <-r.Context().Done():
-				errCh <- r.Context().Err()
-				return
-			case <-pongCh:
-				pong := map[string]any{"type": "pong"}
-				if err := c.Write(r.Context(), websocket.MessageText, MustJSON(pong)); err != nil {
-					errCh <- err
+	if m, cols, rows, notifyCh, unsub, ok := pt.SubscribeMirror(); ok {
+		defer unsub()
+		ready := map[string]any{
+			"type":   "ready",
+			"cols":   cols,
+			"rows":   rows,
+			"format": "mirror",
+		}
+		if err := c.Write(r.Context(), websocket.MessageText, MustJSON(ready)); err != nil {
+			return
+		}
+		sentCols, sentRows := cols, rows
+		sendFrame := func() (bool, error) {
+			frame, fCols, fRows, due := pt.MirrorFrame(m)
+			if fCols > 0 && fRows > 0 && (fCols != sentCols || fRows != sentRows) {
+				b, _ := json.Marshal(map[string]any{"type": "resize_echo", "cols": fCols, "rows": fRows})
+				if err := c.Write(r.Context(), websocket.MessageText, b); err != nil {
+					return false, err
+				}
+				sentCols, sentRows = fCols, fRows
+			}
+			if len(frame) > 0 {
+				if err := c.Write(r.Context(), websocket.MessageBinary, frame); err != nil {
+					return false, err
+				}
+			}
+			return due, nil
+		}
+		initialDue, err := sendFrame()
+		if err != nil {
+			return
+		}
+
+		// 单写者 goroutine：按镜像帧变更串行下发 resize_echo、镜像帧、pong 与退出通知。
+		go func() {
+			var dueTimer *time.Timer
+			var dueCh <-chan time.Time
+			defer func() {
+				if dueTimer != nil {
+					dueTimer.Stop()
+				}
+			}()
+			armDue := func(due bool) {
+				if !due {
 					return
 				}
-			case ev, ok := <-streamCh:
-				if !ok {
-					_, code := pt.Exited()
-					exitMsg := map[string]any{"type": "exit", "code": code}
-					_ = c.Write(r.Context(), websocket.MessageText, MustJSON(exitMsg))
-					errCh <- nil
-					return
+				if dueTimer == nil {
+					dueTimer = time.NewTimer(25 * time.Millisecond)
+				} else {
+					if !dueTimer.Stop() {
+						select {
+						case <-dueTimer.C:
+						default:
+						}
+					}
+					dueTimer.Reset(25 * time.Millisecond)
 				}
-				if ev.Cols > 0 && ev.Rows > 0 {
-					b, _ := json.Marshal(map[string]any{"type": "resize_echo", "cols": ev.Cols, "rows": ev.Rows})
-					if err := c.Write(r.Context(), websocket.MessageText, b); err != nil {
+				dueCh = dueTimer.C
+			}
+			armDue(initialDue)
+
+			for {
+				select {
+				case <-r.Context().Done():
+					errCh <- r.Context().Err()
+					return
+				case <-pongCh:
+					pong := map[string]any{"type": "pong"}
+					if err := c.Write(r.Context(), websocket.MessageText, MustJSON(pong)); err != nil {
 						errCh <- err
 						return
 					}
-					continue
-				}
-				if len(ev.Data) > 0 {
-					if err := c.Write(r.Context(), websocket.MessageBinary, ev.Data); err != nil {
+				case <-dueCh:
+					dueCh = nil
+					due, err := sendFrame()
+					if err != nil {
 						errCh <- err
 						return
+					}
+					armDue(due)
+				case _, open := <-notifyCh:
+					if !open {
+						_, _ = sendFrame()
+						_, code := pt.Exited()
+						exitMsg := map[string]any{"type": "exit", "code": code}
+						_ = c.Write(r.Context(), websocket.MessageText, MustJSON(exitMsg))
+						errCh <- nil
+						return
+					}
+					due, err := sendFrame()
+					if err != nil {
+						errCh <- err
+						return
+					}
+					armDue(due)
+				}
+			}
+		}()
+	} else {
+		snap, cols, rows, format, streamCh, unsub := pt.SubscribeStream()
+		defer unsub()
+
+		ready := map[string]any{
+			"type":             "ready",
+			"cols":             cols,
+			"rows":             rows,
+			"format":           format,
+			"scrollback_bytes": len(snap),
+		}
+		if err := c.Write(r.Context(), websocket.MessageText, MustJSON(ready)); err != nil {
+			return
+		}
+		if len(snap) > 0 {
+			if err := c.Write(r.Context(), websocket.MessageBinary, snap); err != nil {
+				return
+			}
+		}
+
+		// 单写者 goroutine：严格按服务端顺序串行下发二进制字节流、resize_echo 与 pong，
+		// 防止并发写导致尺寸变更与字节流乱序，也确保 WS 写入线程安全。
+		go func() {
+			for {
+				select {
+				case <-r.Context().Done():
+					errCh <- r.Context().Err()
+					return
+				case <-pongCh:
+					pong := map[string]any{"type": "pong"}
+					if err := c.Write(r.Context(), websocket.MessageText, MustJSON(pong)); err != nil {
+						errCh <- err
+						return
+					}
+				case ev, ok := <-streamCh:
+					if !ok {
+						_, code := pt.Exited()
+						exitMsg := map[string]any{"type": "exit", "code": code}
+						_ = c.Write(r.Context(), websocket.MessageText, MustJSON(exitMsg))
+						errCh <- nil
+						return
+					}
+					if ev.Cols > 0 && ev.Rows > 0 {
+						b, _ := json.Marshal(map[string]any{"type": "resize_echo", "cols": ev.Cols, "rows": ev.Rows})
+						if err := c.Write(r.Context(), websocket.MessageText, b); err != nil {
+							errCh <- err
+							return
+						}
+						continue
+					}
+					if len(ev.Data) > 0 {
+						if err := c.Write(r.Context(), websocket.MessageBinary, ev.Data); err != nil {
+							errCh <- err
+							return
+						}
 					}
 				}
 			}
-		}
-	}()
+		}()
+	}
 
 	go func() {
 		for {

@@ -11,33 +11,6 @@ import (
 	"github.com/echoVic/hivetty/client"
 )
 
-// sheetModal 以无双层套壳的轻量 macOS Sheet 风格弹出弹窗。
-// ui.DialogBase 已在内部包裹 panel.Children(...)，这里不要再重复调用 panel.Children。
-func (a *app) sheetModal(c *ui.Context, open *bool, width float32, fn func(panel ui.Element)) {
-	if !*open {
-		return
-	}
-	pal := a.palette()
-	winW, winH := c.Size()
-	maxW := max(float32(320), winW-40)
-	maxH := max(float32(280), winH-40)
-	backAlpha := float32(0.52)
-	shadowAlpha := float32(0.45)
-	if !pal.Dark {
-		backAlpha = 0.24
-		shadowAlpha = 0.20
-	}
-	ui.DialogBase(c, open, func(back, panel ui.Element) {
-		back.Background(ui.RGBA(0, 0, 0, backAlpha))
-		panel.Width(min(width, maxW)).MaxWidth(maxW).MaxHeight(maxH).
-			Background(ui.Hex(pal.Surface)).
-			Border(1, ui.Hex(pal.BorderStrong)).
-			Radius(radiusLg).Clip().
-			Shadow(0, 18, 42, 0, ui.RGBA(0, 0, 0, shadowAlpha))
-		fn(panel)
-	})
-}
-
 func (a *app) resolveDarkMode(c *ui.Context) bool {
 	mode := normalizeThemeMode(a.themeMode)
 	var isDark bool
@@ -219,4 +192,35 @@ func groupWorkspacesByRepo(workspaces []client.Workspace) []repoGroup {
 		})
 	}
 	return groups
+}
+
+type groupedSidebarRow struct {
+	isHeader bool
+	group    repoGroup
+	wsIdx    int
+}
+
+func buildGroupedSidebarRows(workspaces []client.Workspace, collapsed map[string]bool) []groupedSidebarRow {
+	groups := groupWorkspacesByRepo(workspaces)
+	if len(groups) == 0 {
+		return nil
+	}
+	rows := make([]groupedSidebarRow, 0, len(groups)+len(workspaces))
+	for _, g := range groups {
+		rows = append(rows, groupedSidebarRow{
+			isHeader: true,
+			group:    g,
+			wsIdx:    -1,
+		})
+		if collapsed[g.key] {
+			continue
+		}
+		for _, idx := range g.indices {
+			rows = append(rows, groupedSidebarRow{
+				group: g,
+				wsIdx: idx,
+			})
+		}
+	}
+	return rows
 }

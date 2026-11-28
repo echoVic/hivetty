@@ -478,6 +478,10 @@ func (m *mockScreen) ClearScreen() bool {
 	return true
 }
 
+func (m *mockScreen) NewMirror() (ScreenMirror, error) {
+	return nil, fmt.Errorf("mock mirror disabled")
+}
+
 func (m *mockScreen) Close() error {
 	m.mu.Lock()
 	m.closed = true

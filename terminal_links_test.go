@@ -75,107 +75,6 @@ func TestSanitizeTerminalURL(t *testing.T) {
 	}
 }
 
-func TestOSC8Sanitizer(t *testing.T) {
-	dirty := "https://gitlab.example.com/team/cli/merge_requests/1711（!1711，`feat/mr-link-sanitize`"
-	clean := "https://gitlab.example.com/team/cli/merge_requests/1711"
-	suffix := "（!1711，`feat/mr-link-sanitize`"
-
-	t.Run("claude_code_autolink_st", func(t *testing.T) {
-		in := "\x1b[1m\x1b]8;;" + dirty + "\x1b\\" + dirty + "\x1b]8;;\x1b\\\x1b[22m → release/desktop-1125）\n"
-		want := "\x1b[1m\x1b]8;;" + clean + "\x1b\\" + clean + "\x1b]8;;\x1b\\" + suffix + "\x1b[22m → release/desktop-1125）\n"
-
-		var s osc8Sanitizer
-		got := string(s.Process([]byte(in)))
-		if got != want {
-			t.Fatalf("Process mismatch:\ngot:  %q\nwant: %q", got, want)
-		}
-	})
-
-	t.Run("bel_terminator_and_interleaved_sgr", func(t *testing.T) {
-		in := "\x1b]8;id=1;" + dirty + "\x07\x1b[36m" + clean + "\x1b[39m" + suffix + "\x1b]8;;\x07\n"
-		want := "\x1b]8;id=1;" + clean + "\x07\x1b[36m" + clean + "\x1b]8;;\x07\x1b[39m" + suffix + "\n"
-
-		var s osc8Sanitizer
-		got := string(s.Process([]byte(in)))
-		if got != want {
-			t.Fatalf("Process mismatch:\ngot:  %q\nwant: %q", got, want)
-		}
-	})
-
-	t.Run("soft_wrapped_dirty_osc8_lines", func(t *testing.T) {
-		p1 := "https://gitlab.example.com/team/"
-		p2 := "cli/merge_requests/1711（!1711，"
-		p3 := "`feat/mr-link-sanitize`"
-		in := "\x1b]8;;" + dirty + "\x1b\\" + p1 + "\x1b]8;;\x1b\\\r\n" +
-			"\x1b]8;;" + dirty + "\x1b\\" + p2 + "\x1b]8;;\x1b\\\r\n" +
-			"\x1b]8;;" + dirty + "\x1b\\" + p3 + "\x1b]8;;\x1b\\\r\n"
-		want := "\x1b]8;;" + clean + "\x1b\\" + p1 + "\x1b]8;;\x1b\\\r\n" +
-			"\x1b]8;;" + clean + "\x1b\\" + "cli/merge_requests/1711" + "\x1b]8;;\x1b\\（!1711，\r\n" +
-			p3 + "\r\n"
-
-		var s osc8Sanitizer
-		got := string(s.Process([]byte(in)))
-		if got != want {
-			t.Fatalf("wrapped Process mismatch:\ngot:  %q\nwant: %q", got, want)
-		}
-	})
-
-	t.Run("streaming_arbitrary_chunk_sizes", func(t *testing.T) {
-		in := "before \x1b]8;;" + dirty + "\x1b\\" + dirty + "\x1b]8;;\x1b\\ after\n"
-		want := "before \x1b]8;;" + clean + "\x1b\\" + clean + "\x1b]8;;\x1b\\" + suffix + " after\n"
-		for _, step := range []int{1, 2, 3, 7, 19} {
-			var s osc8Sanitizer
-			var b strings.Builder
-			for i := 0; i < len(in); i += step {
-				end := min(len(in), i+step)
-				b.Write(s.Process([]byte(in[i:end])))
-			}
-			if got := b.String(); got != want {
-				t.Fatalf("chunk size %d mismatch:\ngot:  %q\nwant: %q", step, got, want)
-			}
-		}
-	})
-
-	t.Run("clean_and_file_osc8_untouched", func(t *testing.T) {
-		in := "\x1b]8;;https://github.com/echoVic/hivetty\x1b\\hivetty\x1b]8;;\x1b\\ \x1b]8;;file:///tmp/a.go\x1b\\a.go\x1b]8;;\x1b\\\n"
-		var s osc8Sanitizer
-		if got := string(s.Process([]byte(in))); got != in {
-			t.Fatalf("clean OSC 8 altered:\ngot:  %q\nwant: %q", got, in)
-		}
-	})
-
-	t.Run("custom_label_with_dirty_uri", func(t *testing.T) {
-		in := "\x1b]8;;" + dirty + "\x1b\\查看 MR\x1b]8;;\x1b\\\n"
-		want := "\x1b]8;;" + clean + "\x1b\\查看 MR\x1b]8;;\x1b\\\n"
-		var s osc8Sanitizer
-		if got := string(s.Process([]byte(in))); got != want {
-			t.Fatalf("custom label mismatch:\ngot:  %q\nwant: %q", got, want)
-		}
-	})
-
-	liveDirty := "https://gitlab.example.com/team/service/merge_requests/742（!742，`feat/panel-tabs`"
-	liveClean := "https://gitlab.example.com/team/service/merge_requests/742"
-	liveSuffix := "（!742，`feat/panel-tabs`"
-
-	t.Run("claude_code_sgr_underline_4m_24m", func(t *testing.T) {
-		in := "\x1b]8;id=zh4max;" + liveDirty + "\x07\x1b[4m" + liveDirty + "\x1b[24m\x1b]8;;\x07"
-		want := "\x1b]8;id=zh4max;" + liveClean + "\x07\x1b[4m" + liveClean + "\x1b]8;;\x07\x1b[24m" + liveSuffix + "\x1b[24m"
-		var s osc8Sanitizer
-		if got := string(s.Process([]byte(in))); got != want {
-			t.Fatalf("underline mismatch:\ngot:  %q\nwant: %q", got, want)
-		}
-	})
-
-	t.Run("claude_code_csi_127G_before_osc8_close", func(t *testing.T) {
-		in := "\x1b]8;id=zh4max;" + liveDirty + "\x07" + liveDirty + "\x1b[127G\x1b]8;;\x07→\n"
-		want := "\x1b]8;id=zh4max;" + liveClean + "\x07" + liveClean + "\x1b]8;;\x07" + liveSuffix + "\x1b[127G\x1b]8;;\x07→\n"
-		var s osc8Sanitizer
-		if got := string(s.Process([]byte(in))); got != want {
-			t.Fatalf("csi 127G mismatch:\ngot:  %q\nwant: %q", got, want)
-		}
-	})
-}
-
 func TestParseAndScanReviewLinks(t *testing.T) {
 	if ref, ok := parseReviewLink("https://gitlab.example.com/team/cli/merge_requests/1711（!1711，`feat/x`"); !ok ||
 		ref.Kind != "MR" || ref.Number != 1711 || ref.Repo != "team/cli" ||
@@ -215,9 +114,18 @@ func TestParseAndScanReviewLinks(t *testing.T) {
 
 func TestHandleTerminalLinkSanitizesExternalURL(t *testing.T) {
 	a := newTestWorkbench()
+	var opened []string
+	a.openExternal = func(u string) error {
+		opened = append(opened, u)
+		return nil
+	}
 	dirty := "https://gitlab.example.com/team/cli/merge_requests/1711（!1711，`feat/mr-link-sanitize`"
+	want := "https://gitlab.example.com/team/cli/merge_requests/1711"
 	if !a.handleTerminalLink(dirty, "/tmp") {
 		t.Fatalf("handleTerminalLink 应接管并处理外部 URL，避免回退给 MyGo 原生打开脏链接")
+	}
+	if len(opened) != 1 || opened[0] != want {
+		t.Fatalf("OpenLink 传出的清洗后 URL = %v, 期望 [%q]", opened, want)
 	}
 	if a.handleTerminalLink("https://", "/tmp") {
 		t.Fatalf("空 scheme 不应视为有效外部链接")

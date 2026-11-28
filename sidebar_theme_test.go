@@ -170,4 +170,21 @@ func TestMultiRepoGroupingClickSelectsWorkspace(t *testing.T) {
 	if a.selID != "w1" {
 		t.Fatalf("点击 hivetty-main 后 selID 应切换回 w1，实际 %q", a.selID)
 	}
+
+	// 验证分组列表使用 ListState.Header 渲染，且点击组头可折叠/展开
+	if err := tt.Click("demo-web"); err != nil {
+		t.Fatalf("点击仓库组头 demo-web 失败: %v", err)
+	}
+	if !a.collapsedRepos["/tmp/work/demo-web"] {
+		t.Fatalf("点击 demo-web 组头后应折叠该组")
+	}
+	if tt.HasText("demo-fix") {
+		t.Fatalf("折叠 demo-web 后不应显示 demo-fix，实际: %q", tt.Texts())
+	}
+	if err := tt.Click("demo-web"); err != nil {
+		t.Fatalf("再次点击仓库组头 demo-web 展开失败: %v", err)
+	}
+	if a.collapsedRepos["/tmp/work/demo-web"] || !tt.HasText("demo-fix") {
+		t.Fatalf("展开 demo-web 后应重新显示 demo-fix")
+	}
 }

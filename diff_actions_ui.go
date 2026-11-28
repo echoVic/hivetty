@@ -282,7 +282,14 @@ func (a *app) refreshPRStatusAsync(s *client.Workspace) {
 
 func (a *app) prCreateModal(c *ui.Context, t *ui.Theme) {
 	pal := a.palette()
-	a.sheetModal(c, &a.prModalOpen, 500, func(_ ui.Element) {
+	winW, winH := c.Size()
+	maxW := max(float32(320), winW-40)
+	maxH := max(float32(280), winH-40)
+	shadowAlpha := float32(0.45)
+	if !pal.Dark {
+		shadowAlpha = 0.20
+	}
+	ui.Modal(c, &a.prModalOpen, func() {
 		ui.Row(c).FillWidth().Padding(14, 18, 12, 18).Gap(8).AlignItems(ui.Center).
 			BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
 			ui.Text(c, "创建 Pull Request (gh)").FontSize(15).FontWeight(uiWeightSemibold).Grow(1)
@@ -318,7 +325,9 @@ func (a *app) prCreateModal(c *ui.Context, t *ui.Theme) {
 				Disabled(a.prSubmitting || strings.TrimSpace(a.prTitle) == "").
 				OnClick(a.createPullRequestAction)
 		})
-	})
+	}).Padding(0).Gap(0).Width(min(500, maxW)).MaxWidth(maxW).MaxHeight(maxH).
+		Background(ui.Hex(pal.Surface)).Border(1, ui.Hex(pal.BorderStrong)).
+		Radius(radiusLg).Clip().NoShadow().Shadow(0, 18, 42, 0, ui.RGBA(0, 0, 0, shadowAlpha))
 }
 
 var _ = mygo.Shell

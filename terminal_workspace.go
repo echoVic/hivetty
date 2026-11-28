@@ -585,6 +585,7 @@ func (a *app) dialTermEntry(e *termEntry, wsDir string) {
 			OnClear: func(c terminal.Clear) bool {
 				if c == terminal.ClearScreen {
 					go func() { _ = conn.ClearScreen() }()
+					return conn.Format() == "mirror"
 				}
 				return false
 			},
@@ -676,6 +677,13 @@ func (a *app) dialTermEntry(e *termEntry, wsDir string) {
 	}()
 }
 
+func (a *app) openExternalURL(u string) error {
+	if a.openExternal != nil {
+		return a.openExternal(u)
+	}
+	return mygo.Shell.OpenExternal(u)
+}
+
 // handleTerminalLink 让 ⌘+点击 终端里的本地源码/Markdown 路径直接弹出内嵌预览并跳转到对应行号；
 // 外部 URL 在清洗掉误吞的非 ASCII 标点/反引号后交由系统浏览器打开；其余文件用系统默认应用打开。
 func (a *app) handleTerminalLink(link, wsDir string) bool {
@@ -684,8 +692,8 @@ func (a *app) handleTerminalLink(link, wsDir string) bool {
 		if clean == "" {
 			return false
 		}
-		if !a.skipDial {
-			if err := mygo.Shell.OpenExternal(clean); err != nil {
+		if !a.skipDial || a.openExternal != nil {
+			if err := a.openExternalURL(clean); err != nil {
 				a.update(func() { a.notifyErr("打开链接失败", err) })
 			}
 		}
