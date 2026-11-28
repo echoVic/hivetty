@@ -1,0 +1,59 @@
+name: Bug 反馈 / Bug Report
+description: 报告 Hivetty 的功能异常、崩溃、渲染或兼容性问题
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。Hivetty 是个人维护的开源项目，描述越具体越容易定位问题。
+        请勿在 Issue 中粘贴 API Key、Token、环境变量或私有仓库代码片段。
+  - type: dropdown
+    id: category
+    attributes:
+      label: 分类 / Category
+      options:
+        - 终端与分屏 Panel Tab（Terminal / Split / WebView / 文件预览）
+        - 工作区与 Git Worktree（Workspace / 多仓库分组 / .hivetty.json）
+        - Diff 评审与 Git / PR（Diff / Send Back / Commit / Merge / MR 链接）
+        - Daemon 与会话恢复（hivettyd / 重连 / --resume）
+        - Agent 接入与 Hooks / 通知（Claude Code / Codex / OSC 7501）
+        - CLI 与 MCP Server（hivetty / hivettyctl / mcp）
+        - 安装、外观与自动更新（DMG / 签名公证 / 主题字体 / Updater）
+        - 其他 / Other
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 系统与版本 / System & Version
+      placeholder: "macOS 版本 / 芯片 / Hivetty 版本，如 macOS 15 / Apple M3 / v0.3.0"
+    validations:
+      required: true
+  - type: input
+    id: agent
+    attributes:
+      label: CLI Agent（可选 / Optional）
+      placeholder: "如 Claude Code 2.x / Codex / Gemini CLI / shell"
+    validations:
+      required: false
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤与现象 / Steps to reproduce & actual behavior
+      placeholder: 一步步描述你做了什么、发生了什么
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望的行为 / Expected behavior
+      placeholder: 你原本期待发生什么
+    validations:
+      required: false
+  - type: textarea
+    id: extra
+    attributes:
+      label: 补充信息（可选 / Optional）
+      placeholder: 截图、脱敏日志或终端输出等
+    validations:
+      required: false

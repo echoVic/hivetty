@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Hivetty 官网与最新下载
+    url: https://hivetty.echovic.com
+    about: 查看核心特性说明并下载已签名公证的最新版 macOS 安装包
+  - name: 更新日志 / Changelog
+    url: https://github.com/echoVic/hivetty/blob/main/CHANGELOG.md
+    about: 确认问题是否已在最新版本中修复

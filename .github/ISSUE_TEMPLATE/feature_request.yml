@@ -1,0 +1,29 @@
+name: 功能建议 / Feature Request
+description: 提出新功能想法、交互优化或新 CLI Coding Agent 适配需求
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        欢迎提出改进建议。请结合具体开发工作流描述问题与期望交互，这有助于评估落地方式。
+  - type: textarea
+    id: problem
+    attributes:
+      label: 使用场景与痛点 / Use case & problem
+      placeholder: 你在什么工作流下遇到了什么不顺畅的问题？
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望的能力或交互 / Proposed solution
+      placeholder: 你希望 Hivetty 如何支持这项能力或交互？
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: 补充说明（可选 / Optional）
+      placeholder: 草图、截图或替代方案等
+    validations:
+      required: false
