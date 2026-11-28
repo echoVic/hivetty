@@ -53,29 +53,43 @@ func TestSubscribeNoDuplicate(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	time.Sleep(200 * time.Millisecond)
+
+	// 使用 printf 避免 PTY 回显包含目标字面量，同时覆盖订阅前快照与订阅后实时流
+	if _, err := s.Write([]byte("printf 'pre-%s\\n' 111\n")); err != nil {
+		t.Fatal(err)
+	}
+	waitPre := time.After(3 * time.Second)
+	for !bytes.Contains(s.Scrollback(), []byte("pre-111")) {
+		select {
+		case <-waitPre:
+			t.Fatalf("等待 pre-111 超时，scrollback=%q", s.Scrollback())
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
 
 	snap, ch := s.Subscribe()
-	s.Write([]byte("echo marker-123\n"))
+	if _, err := s.Write([]byte("printf 'marker-%s\\n' 123\nexit\n")); err != nil {
+		t.Fatal(err)
+	}
 
 	var received []byte
 	received = append(received, snap...)
-	deadline := time.After(2 * time.Second)
+	deadline := time.After(3 * time.Second)
 	for {
 		select {
 		case <-deadline:
-			t.Fatal("未收到 marker-123")
+			t.Fatalf("等待订阅结束超时，received=%q", received)
 		case b, ok := <-ch:
 			if !ok {
-				t.Fatal("channel 意外关闭")
-			}
-			received = append(received, b...)
-			if bytes.Contains(received, []byte("marker-123")) {
+				if n := bytes.Count(received, []byte("pre-111")); n != 1 {
+					t.Errorf("pre-111 出现 %d 次，期望 1（received=%q）", n, received)
+				}
 				if n := bytes.Count(received, []byte("marker-123")); n != 1 {
-					t.Errorf("marker-123 出现 %d 次，期望 1", n)
+					t.Errorf("marker-123 出现 %d 次，期望 1（received=%q）", n, received)
 				}
 				return
 			}
+			received = append(received, b...)
 		}
 	}
 }
