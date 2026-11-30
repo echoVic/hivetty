@@ -270,3 +270,21 @@ func TestEngineBackendOptionsDedupesSymlinkedRepos(t *testing.T) {
 		t.Fatalf("用列表里的仓库应能新建任务: %v", err)
 	}
 }
+
+// 按键表里的每一项都必须同时有「允许」和「拒绝」，且互不相同。
+func TestPermissionKeyTableIsWellFormed(t *testing.T) {
+	if _, ok := permissionKeys["claude"]; !ok {
+		t.Fatal("Claude Code 的按键已实测，应在表里")
+	}
+	for agent, set := range permissionKeys {
+		if agent != strings.ToLower(agent) {
+			t.Fatalf("按键表的 agent 名必须小写: %q", agent)
+		}
+		if len(set.allow) == 0 || len(set.deny) == 0 {
+			t.Fatalf("%s 的允许/拒绝按键都不能为空", agent)
+		}
+		if string(set.allow) == string(set.deny) {
+			t.Fatalf("%s 的允许与拒绝不能是同一个按键", agent)
+		}
+	}
+}

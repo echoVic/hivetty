@@ -27,7 +27,22 @@ type permissionKeySet struct {
 
 // permissionKeys 是各 agent 权限确认提示的应答按键。只收录逐一实测过的 agent：
 // 表里没有的 agent，手机上不显示「允许 / 拒绝」，只显示权限内容。
-var permissionKeys = map[string]permissionKeySet{}
+//
+// claude：2026-11-30 用 Claude Code 2.1.332 实测（--permission-mode default）。提示形如
+//
+//	Do you want to proceed?
+//	❯ 1. Yes
+//	  2. Yes, and always allow access to … from this project
+//	  3. Yes, and switch to auto mode
+//	  4. No
+//	Esc to cancel · Tab to amend
+//
+// 按 "1" 直接选中「Yes」，命令随即执行；按 Esc 取消本次请求，命令不执行，回到输入状态。
+// 「No」的编号会随选项数量变化，所以拒绝用 Esc 而不用数字。
+// Codex 没有收录：它的通知里不带工具名，daemon 不会为它生成权限请求。
+var permissionKeys = map[string]permissionKeySet{
+	"claude": {allow: []byte("1"), deny: []byte("\x1b")},
+}
 
 var plainKeyBytes = map[string]string{
 	"enter": "\r", "esc": "\x1b", "up": "\x1b[A", "down": "\x1b[B", "ctrl-c": "\x03",
