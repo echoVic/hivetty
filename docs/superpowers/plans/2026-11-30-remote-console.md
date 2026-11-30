@@ -2309,7 +2309,7 @@ git commit -m "feat(remote): add protocol methods with input validation"
 ```go
 // readyCatAgent 先输出一行（让终端判定为就绪），再回显 stdin。
 // cat 在行缓冲下：输入的字符先被终端回显一次，按回车后 cat 再原样输出一次。
-var readyCatAgent = Agent{Name: "readycat", Bin: "sh", Args: []string{"-c", "echo agent-ready; exec cat"}, Desc: "先输出一行再回显 stdin"}
+var readyCatAgent = Agent{Name: "readycat", Bin: "sh", Interactive: []string{"-c", "echo agent-ready; exec cat"}, Desc: "先输出一行再回显 stdin"}
 
 func TestCreateSubmitPromptPressesEnter(t *testing.T) {
 	wm := newWorkspaceTestManager(t, newGitRepoForSessions(t), readyCatAgent)
@@ -2387,7 +2387,7 @@ func newEngineBackendForTest(t *testing.T) (*EngineBackend, *engine.WorkspaceMan
 		{Name: "cat", Bin: "cat", Desc: "回显 stdin"},
 		{Name: "sh", Bin: "sh", Desc: "测试用 sh"},
 		// 先输出一行让终端判定为就绪，再回显 stdin：新建任务时 daemon 等终端就绪后才投递任务描述。
-		{Name: "readycat", Bin: "sh", Args: []string{"-c", "echo agent-ready; exec cat"}, Desc: "先输出一行再回显 stdin"},
+		{Name: "readycat", Bin: "sh", Interactive: []string{"-c", "echo agent-ready; exec cat"}, Desc: "先输出一行再回显 stdin"},
 	})
 	t.Cleanup(wm.CloseAll)
 	return NewEngineBackend(wm), wm, dir
@@ -2635,6 +2635,24 @@ func TestEngineBackendOptionsDedupesSymlinkedRepos(t *testing.T) {
 		t.Fatalf("用列表里的仓库应能新建任务: %v", err)
 	}
 }
+
+// 按键表里的每一项都必须同时有「允许」和「拒绝」，且互不相同。
+func TestPermissionKeyTableIsWellFormed(t *testing.T) {
+	if _, ok := permissionKeys["claude"]; !ok {
+		t.Fatal("Claude Code 的按键已实测，应在表里")
+	}
+	for agent, set := range permissionKeys {
+		if agent != strings.ToLower(agent) {
+			t.Fatalf("按键表的 agent 名必须小写: %q", agent)
+		}
+		if len(set.allow) == 0 || len(set.deny) == 0 {
+			t.Fatalf("%s 的允许/拒绝按键都不能为空", agent)
+		}
+		if string(set.allow) == string(set.deny) {
+			t.Fatalf("%s 的允许与拒绝不能是同一个按键", agent)
+		}
+	}
+}
 ```
 
 Run: `go test -count=1 ./remote/ -run 'TestEngineBackend|TestTruncateDiff'`
@@ -2672,7 +2690,22 @@ type permissionKeySet struct {
 
 // permissionKeys 是各 agent 权限确认提示的应答按键。只收录逐一实测过的 agent：
 // 表里没有的 agent，手机上不显示「允许 / 拒绝」，只显示权限内容。
-var permissionKeys = map[string]permissionKeySet{}
+//
+// claude：2026-11-30 用 Claude Code 2.1.332 实测（--permission-mode default）。提示形如
+//
+//	Do you want to proceed?
+//	❯ 1. Yes
+//	  2. Yes, and always allow access to … from this project
+//	  3. Yes, and switch to auto mode
+//	  4. No
+//	Esc to cancel · Tab to amend
+//
+// 按 "1" 直接选中「Yes」，命令随即执行；按 Esc 取消本次请求，命令不执行，回到输入状态。
+// 「No」的编号会随选项数量变化，所以拒绝用 Esc 而不用数字。
+// Codex 没有收录：它的通知里不带工具名，daemon 不会为它生成权限请求。
+var permissionKeys = map[string]permissionKeySet{
+	"claude": {allow: []byte("1"), deny: []byte("\x1b")},
+}
 
 var plainKeyBytes = map[string]string{
 	"enter": "\r", "esc": "\x1b", "up": "\x1b[A", "down": "\x1b[B", "ctrl-c": "\x03",
@@ -5824,124 +5857,40 @@ git commit -m "feat: add remote access settings tab with pairing QR code"
 
 ---
 
-### Task 11: 实测权限确认按键并填表
+### Task 11: 实测权限确认按键并填表（已完成，2026-11-30）
 
-这一步需要真实的 Claude Code（和 Codex，如果本机已安装并登录）。全程在独立 daemon 里做，不碰 `18080`。
+> **不要按「另起一个 daemon 来测」的思路做。** Hivetty 把 Claude / Codex 的 hooks 包装脚本写在按用户共享的目录 `~/Library/Caches/hivetty/shims` 里。用真实 HOME 另起任何 daemon，都会把这个目录改成指向那个临时程序，用户正在使用的 Hivetty 之后新开的 agent 会话 hooks 就会失效。而换一个 HOME 又会让 Claude Code 处于未登录状态。
 
-**Files:**
-- Modify: `remote/engine_backend.go`（`permissionKeys`）
-- Modify: `engine/hooks.go`（仅当 Codex 实测可行时）
-- Test: `remote/engine_backend_test.go`
+**实际做法**
 
-**Interfaces:**
-- Consumes: Task 6 的 `permissionKeys`、`permissionKeySet`；Task 9 Step 7 的独立 daemon 启动方式。
-- Produces: `permissionKeys` 中经过实测的条目。
+1. 写一个一次性的探测程序（放在仓库之外，用 `replace` 引用本仓库），用 `engine/pty` 与 `engine/vtscreen` 在伪终端里直接运行真实的 `claude`，用 `Session.ScreenText()` 读画面，在确认提示出现后发送指定按键。不启动任何 Hivetty daemon。
+2. 用 `env -i` 的干净环境启动，`claude` 用真实路径（`~/.local/bin/claude`），加 `--permission-mode default`（用户平时开着 auto mode，不会弹确认）和一份只把 hook 数据写到临时文件的 `--settings`。
+3. 「信任目录」对话框与新建任务主流程的端到端验证，用 engine 包里的一个临时测试完成：测试进程里包装脚本写到临时目录，不碰共享目录。验证后删除，不提交。
 
-- [ ] **Step 1: 起独立 daemon 并建一个 Claude Code 工作区**
+**实测结果（Claude Code 2.1.332）**
 
-```bash
-mkdir -p /tmp/hv-perm-probe/repo && cd /tmp/hv-perm-probe/repo && git init -q -b main && git commit -q --allow-empty -m init && cd -
-go build -o /tmp/hv-perm-probe/hivettyd ./cmd/hivettyd
-env -i HOME="$HOME" USER="$USER" PATH="$PATH" /tmp/hv-perm-probe/hivettyd -port 18182 -repo /tmp/hv-perm-probe/repo -no-restore > /tmp/hv-perm-probe/daemon.log 2>&1 &
-echo $! > /tmp/hv-perm-probe/pid
-sleep 2
-curl -s 127.0.0.1:18182/api/v1/agents | head -c 600
-```
+| 项目 | 结果 |
+|---|---|
+| 允许 | 按 `1` 选中「Yes」，`touch` 随即执行，文件被创建 |
+| 拒绝 | 按 `Esc`，命令不执行，回到输入状态 |
+| `PermissionRequest` hook 数据 | 含 `tool_name`（`Bash`）与 `tool_input.command`、`tool_input.description`，与解析代码一致 |
+| `Stop` hook 数据 | 含 `last_assistant_message` 全文 |
+| auto mode | 用户开着 auto mode 时，安全的命令不弹确认，直接执行 |
+| Codex | 未收录。它的通知里不带工具名，daemon 不会为它生成权限请求，手机上只显示屏幕文字 |
 
-确认输出里 `claude` 的 `available` 为 `true`。若本机 Claude Code 的 hooks 没有装到这个 daemon 地址上，状态不会变成 `blocked`，此时本任务对 Claude Code 的结论是「无法验证」，跳到 Step 5 并保持表为空。
+**实测中发现并修复的问题**
 
-创建工作区并让它请求一次权限（`touch` 默认不在免确认名单里）：
+- **「信任目录」对话框会吞掉任务。** Claude Code 在新目录（每个新 worktree 都是）里先问是否信任，默认选中「No, exit」。原实现在终端就绪后直接投递任务描述并回车，结果是选中「退出」，Claude 退出，任务丢失。修复：`Create` 投递前调用 `waitStartupDialogGone`，当前屏幕上有对话框时一直等（最长 30 分钟），用户在 Mac 或手机上回答后、终端重新就绪再投递。用真实 Claude 端到端验证通过：对话框出现时状态为 `blocked`，任务被扣住；按 ↓ 和回车选「Yes, I trust this folder」后任务被投递并执行。
+- **测试用的假 agent 写错了字段。** 交互式工作区使用 `Agent.Interactive` 而不是 `Agent.Args`，原来的 `readycat` 实际跑的是普通 `sh`。已改为 `Interactive`。
 
-```bash
-WID=$(curl -s -X POST 127.0.0.1:18182/api/v1/workspaces -d '{"agent":"claude","kind":"local","dir":"/tmp/hv-perm-probe/repo","prompt":"请运行 shell 命令 touch /tmp/hv-perm-probe/allowed-1 ，不要做别的事"}' | python3 -c 'import sys,json;print(json.load(sys.stdin)["id"])')
-sleep 20
-curl -s "127.0.0.1:18182/api/v1/workspaces/$WID" | python3 -c 'import sys,json;d=json.load(sys.stdin);print(d["agent_state"],d["state_reason"])'
-curl -s "127.0.0.1:18182/api/v1/workspaces/$WID/output?lines=40"
-```
-
-Expected: `agent_state` 为 `blocked`，输出末尾是确认提示（形如「Do you want to proceed?」加带编号的选项）。把提示的原文记进提交说明。若首次启动先出现「是否信任此目录」，用 `curl -s -X POST "127.0.0.1:18182/api/v1/workspaces/$WID/input" -d '{"data":"\r"}'` 确认后再等一次。
-
-- [ ] **Step 2: 验证「允许」的按键**
-
-候选是数字 `1`（直接选中第一项「Yes」）。发送并确认命令真的执行了：
+**提交**
 
 ```bash
-curl -s -X POST "127.0.0.1:18182/api/v1/workspaces/$WID/input" -d '{"data":"1"}'
-sleep 8
-ls -l /tmp/hv-perm-probe/allowed-1
-```
-
-Expected: 文件存在。若不存在，查看输出里光标停在哪一项，改试 `\r`（回车确认默认项）；两者都不行则 Claude Code 记为「无法验证」。
-
-- [ ] **Step 3: 验证「拒绝」的按键**
-
-再触发一次权限请求，候选是 `Esc`：
-
-```bash
-curl -s -X POST "127.0.0.1:18182/api/v1/workspaces/$WID/input" -d '{"data":"请运行 shell 命令 touch /tmp/hv-perm-probe/denied-1 ，不要做别的事","paste":true,"submit":true}'
-sleep 20
-curl -s -X POST "127.0.0.1:18182/api/v1/workspaces/$WID/input" -d '{"data":"\u001b"}'
-sleep 8
-ls /tmp/hv-perm-probe/denied-1 2>&1; curl -s "127.0.0.1:18182/api/v1/workspaces/$WID/output?lines=15"
-```
-
-Expected: 文件**不存在**，且输出显示请求被取消、agent 回到等待输入。若 `Esc` 之后文件被创建了，说明这个键不是拒绝，Claude Code 的「拒绝」记为「无法验证」。
-
-- [ ] **Step 4: 按实测结果填表并加测试**
-
-只有 Step 2、3 都得到预期结果时才加 Claude Code 的条目。`remote/engine_backend.go`：
-
-```go
-// permissionKeys 是各 agent 权限确认提示的应答按键。只收录逐一实测过的 agent：
-// 表里没有的 agent，手机上不显示「允许 / 拒绝」，只显示权限内容。
-//
-// claude：<实测日期>、Claude Code <claude --version 的输出> 实测。提示为带编号的选项列表，
-// 按 "1" 直接选中第一项「Yes」；Esc 取消本次请求。
-var permissionKeys = map[string]permissionKeySet{
-	"claude": {allow: []byte("1"), deny: []byte("\x1b")},
-}
-```
-
-注释里的日期、版本号和按键必须写 Step 2、3 中实际观察到的值；若实测出的「允许」键是回车，就写 `[]byte("\r")`。
-
-`remote/engine_backend_test.go` 末尾加：
-
-```go
-// 按键表里的每一项都必须同时有「允许」和「拒绝」，且互不相同。
-func TestPermissionKeyTableIsWellFormed(t *testing.T) {
-	for agent, set := range permissionKeys {
-		if agent != strings.ToLower(agent) {
-			t.Fatalf("按键表的 agent 名必须小写: %q", agent)
-		}
-		if len(set.allow) == 0 || len(set.deny) == 0 {
-			t.Fatalf("%s 的允许/拒绝按键都不能为空", agent)
-		}
-		if string(set.allow) == string(set.deny) {
-			t.Fatalf("%s 的允许与拒绝不能是同一个按键", agent)
-		}
-	}
-}
-```
-
-Codex：它的 notify 载荷里没有工具名，Task 2 没有为它生成权限请求，所以即使实测出按键，手机上也不会出现「允许 / 拒绝」。本任务不为 Codex 填表；在提交说明里写明这一点。
-
-- [ ] **Step 5: 清理并提交**
-
-```bash
-kill "$(cat /tmp/hv-perm-probe/pid)"
-rm -f "$HOME/Library/Application Support/hivetty/remote-127.0.0.1_18182.json" "$HOME/Library/Application Support/hivetty/daemon-127.0.0.1_18182.json"
-rm -rf /tmp/hv-perm-probe
-go test -count=1 ./remote/
-```
-
-Expected: PASS。
-
-```bash
+git add engine/workspace.go engine/workspace_test.go remote/engine_backend_test.go
+git commit -m "fix(engine): hold the prefilled prompt while a startup dialog is shown"
 git add remote/engine_backend.go remote/engine_backend_test.go
-git commit -m "feat(remote): enable allow/deny buttons for verified agents"
+git commit -m "feat(remote): enable allow/deny buttons for Claude Code"
 ```
-
-提交说明正文写明：实测的 agent 与版本、确认提示原文、每个按键的实际效果；以及哪些 agent 没有验证、原因是什么。若一个都没验证成，按键表保持为空，提交信息改为 `test(remote): check permission key table invariants`。
 
 ---
 

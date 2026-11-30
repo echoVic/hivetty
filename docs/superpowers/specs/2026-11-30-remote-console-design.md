@@ -99,7 +99,7 @@ type Backend interface {
 | `POST /api/v1/remote/pairing` | 生成一次性配对码，返回配对 URL |
 | `DELETE /api/v1/remote/devices/{id}` | 吊销设备 |
 
-### 3.3 daemon 侧的三处配套改动
+### 3.3 daemon 侧的四处配套改动
 
 **屏幕文字。** 现有 `WorkspaceManager.Output` 是对原始字节流去 ANSI，全屏 TUI 会得到乱码。给 `pty.ScreenEmulator` 接口增加 `Text() string`，`engine/vtscreen` 转调 MyGo `Terminal.Text()`（返回屏幕与回滚区的渲染后文字）。`pty.Session` 新增 `ScreenText()`：有无头镜像时用 `Text()`，否则回退到现有去 ANSI 路径。
 
@@ -111,6 +111,8 @@ type Backend interface {
 - 现有 80 字符截断的通知行为不变。
 
 **新建工作区时自动提交任务描述。** 现有 `WorkspaceManager.Create` 只把 `Prompt` 预填进终端、不按回车，留给 Mac 上的用户确认。远程派任务没有人在终端前，所以 `CreateWorkspaceRequest` 增加 `SubmitPrompt bool`，为真时预填后自动回车；默认行为不变。
+
+**启动确认对话框出现时暂不投递任务描述。** Claude Code 在新目录里（每个新 worktree 都是）会先问「是否信任此目录」，默认选中「No, exit」。此时投递任务描述会被对话框吃掉，自动提交的回车还会直接选中「退出」。`Create` 在投递前检查当前屏幕：有这类对话框时一直等到它消失（最长 30 分钟），终端重新就绪后再投递。等待期间工作区状态为 `blocked`，用户在 Mac 或手机上（按 ↓ 再按回车）回答即可。没有屏幕仿真器时读不到当前屏幕，保持原有行为。
 
 ### 3.4 GUI 设置
 
@@ -205,7 +207,9 @@ daemon 只在状态变化时发事件：agent 持续输出时状态一直是 `wo
 2. 按 agent 查按键表得到要发送的序列。按键表只包含实现时逐一验证过的 agent。
 3. 工作区详情里的 `permission` 对象带 `can_decide` 字段：agent 在按键表中时为 `true`，页面才显示「允许 / 拒绝」；否则只显示权限内容，由用户用按键栏自行操作。
 
-实现时的验证步骤：对 Claude Code 与 Codex 分别触发一次真实的权限确认，记录确认提示的选项与对应按键，写入按键表并附测试。验证不了的 agent 不进表。
+实测结果（2026-11-30，Claude Code 2.1.332）：确认提示是带编号的选项列表，按 `1` 选中「Yes」并执行，按 `Esc` 取消且不执行；按键表收录 `claude`（允许 `1`，拒绝 `Esc`）。Codex 的通知里不带工具名，daemon 不为它生成权限请求，未收录。用户开着 Claude Code 的 auto mode 时，安全的操作不会弹确认，这两个按钮很少出现。
+
+验证方式上的约束：不能用真实 HOME 另起一个 daemon 来测，因为 hooks 包装脚本写在按用户共享的 `~/Library/Caches/hivetty/shims`，会影响正在使用的 Hivetty。实测是在伪终端里直接运行真实的 `claude` 完成的。
 
 ### 4.5 防护
 
