@@ -20,6 +20,7 @@ import (
 	"github.com/echoVic/hivetty/client"
 	"github.com/echoVic/hivetty/engine"
 	"github.com/echoVic/hivetty/engine/vtscreen"
+	"github.com/echoVic/hivetty/remote"
 	"github.com/echoVic/hivetty/server"
 )
 
@@ -325,6 +326,18 @@ func isGoTestDaemon() bool {
 	return false
 }
 
+// remoteRoutes 启动远程网关并返回它的本机管理路由；go test 进程里不启动，避免读写真实配置目录。
+func remoteRoutes(ctx context.Context, wm *engine.WorkspaceManager, listenAddr string) []func(*http.ServeMux) {
+	if isGoTestDaemon() {
+		return nil
+	}
+	gw := remote.StartForDaemon(ctx, wm, listenAddr, applicationVersion())
+	if gw == nil {
+		return nil
+	}
+	return []func(*http.ServeMux){gw.RegisterLocalRoutes}
+}
+
 // runDaemonMode 以无头常驻 daemon 形态运行（供 `hivetty -daemon` 使用）。
 func runDaemonMode(addr, repoFlag string) error {
 	listenAddr := normalizeListenAddr(addr)
@@ -335,14 +348,14 @@ func runDaemonMode(addr, repoFlag string) error {
 	}
 	defer wm.CloseAll()
 
-	srv := &http.Server{
-		Addr:              listenAddr,
-		Handler:           server.NewStandaloneMux(orch, wm),
-		ReadHeaderTimeout: 5 * time.Second,
-	}
-
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	srv := &http.Server{
+		Addr:              listenAddr,
+		Handler:           server.NewStandaloneMux(orch, wm, remoteRoutes(ctx, wm, listenAddr)...),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -430,8 +443,9 @@ func startEmbeddedDaemon(addr, repoDir string) (func(), error) {
 		wm.CloseAll()
 		return nil, err
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	srv := &http.Server{
-		Handler:           server.NewStandaloneMux(orch, wm),
+		Handler:           server.NewStandaloneMux(orch, wm, remoteRoutes(ctx, wm, addr)...),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	go func() {
@@ -440,8 +454,9 @@ func startEmbeddedDaemon(addr, repoDir string) (func(), error) {
 		}
 	}()
 	return func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
+		cancel()
+		ctx, cancelShutdown := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancelShutdown()
 		_ = srv.Shutdown(ctx)
 		wm.CloseAll()
 	}, nil

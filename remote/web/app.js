@@ -1,0 +1,398 @@
+'use strict';
+(function () {
+  const $app = document.getElementById('app');
+  const store = window.localStorage;
+  const STATE_LABEL = { working: '进行中', blocked: '等你确认', done: '已完成', idle: '空闲', error: '出错', exited: '已退出' };
+  const REVIEW_LABEL = { approved: '已通过', rejected: '已打回', merged: '已合并' };
+  const CONN_LABEL = { online: '已连接', connecting: '连接中…', offline: '已断开，重连中…' };
+  const KEYS = [['enter', '↵ 回车'], ['esc', 'Esc'], ['up', '↑'], ['down', '↓'], ['ctrl-c', 'Ctrl+C']];
+  const RETRY_DELAYS = [1, 2, 4, 8];
+
+  const state = { conn: 'connecting', notice: '', list: [], route: { name: 'list' }, detail: null, diff: null, options: null, drafts: {}, screenOpen: {} };
+  const pending = new Map();
+  let ws = null, nextId = 1, retry = 0, retryTimer = null, detailTimer = null, toastTimer = null;
+
+  // h 创建元素。子节点里的字符串一律成为文本节点，daemon 发来的内容不会被当成 HTML 解析。
+  function h(tag, attrs, ...kids) {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (k === 'class') el.className = v;
+      else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+      else if (v === true) el.setAttribute(k, '');
+      else if (v !== false && v != null) el.setAttribute(k, v);
+    }
+    for (const kid of kids.flat()) {
+      if (kid == null || kid === false) continue;
+      el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+    }
+    return el;
+  }
+
+  function toast(msg) {
+    let el = document.getElementById('toast');
+    if (!el) { el = h('div', { id: 'toast', role: 'status' }); document.body.append(el); }
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 3000);
+  }
+
+  // ---------- 配对与连接 ----------
+
+  async function pairIfNeeded() {
+    const m = location.hash.match(/^#pair=([^&]+)&pk=([^&]+)$/);
+    if (!m) return;
+    // 立刻把配对码从地址栏拿掉，避免留在历史记录里。
+    history.replaceState(null, '', location.pathname);
+    const ua = navigator.userAgent;
+    const name = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Android 手机' : '浏览器';
+    const res = await fetch('pair', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: decodeURIComponent(m[1]), device_name: name }),
+    });
+    if (!res.ok) {
+      state.notice = res.status === 429 ? '尝试次数过多，请一分钟后再试。' : '配对码无效或已过期，请在 Mac 上重新生成。';
+      return;
+    }
+    const body = await res.json();
+    store.setItem('hv.token', body.token);
+    store.setItem('hv.device', body.device_id);
+    store.setItem('hv.pk', decodeURIComponent(m[2]));
+  }
+
+  function connect() {
+    const token = store.getItem('hv.token');
+    if (!token) { state.conn = 'unpaired'; render(); return; }
+    state.conn = 'connecting';
+    render();
+    const scheme = location.protocol === 'https:' ? 'wss://' : 'ws://';
+    ws = new WebSocket(scheme + location.host + '/ws');
+    ws.onopen = () => ws.send(JSON.stringify({ type: 'hello', v: 1, token: token, features: [] }));
+    ws.onmessage = (e) => onMessage(JSON.parse(e.data));
+    ws.onclose = () => {
+      for (const p of pending.values()) { clearTimeout(p.timer); p.reject({ code: 'offline', message: '连接已断开' }); }
+      pending.clear();
+      if (state.conn === 'unpaired' || state.conn === 'outdated') return;
+      state.conn = 'offline';
+      render();
+      const delay = retry < RETRY_DELAYS.length ? RETRY_DELAYS[retry] : 15;
+      retry++;
+      clearTimeout(retryTimer);
+      retryTimer = setTimeout(connect, delay * 1000);
+    };
+  }
+
+  function onMessage(m) {
+    if (m.type === 'ready') { retry = 0; state.conn = 'online'; refreshAll(); return; }
+    if (m.type === 'error') {
+      if (m.code === 'unauthorized') {
+        store.removeItem('hv.token');
+        state.conn = 'unpaired';
+        state.notice = '此设备已被移除，请重新配对。';
+      } else if (m.code === 'version_unsupported') {
+        state.conn = 'outdated';
+        state.notice = '页面版本与 Hivetty 不匹配，请刷新页面。';
+      }
+      render();
+      return;
+    }
+    if (m.id) {
+      const p = pending.get(m.id);
+      if (!p) return;
+      pending.delete(m.id);
+      clearTimeout(p.timer);
+      if (m.error) p.reject(m.error); else p.resolve(m.result);
+      return;
+    }
+    if (m.event) onEvent(m.event, m.data);
+  }
+
+  function rpc(method, params, timeoutMs) {
+    return new Promise((resolve, reject) => {
+      if (!ws || ws.readyState !== WebSocket.OPEN || state.conn !== 'online') {
+        reject({ code: 'offline', message: '未连接，请稍后再试' });
+        return;
+      }
+      const id = nextId++;
+      const timer = setTimeout(() => { pending.delete(id); reject({ code: 'timeout', message: '请求超时，请重试' }); }, timeoutMs || 15000);
+      pending.set(id, { resolve, reject, timer });
+      ws.send(JSON.stringify({ id: id, method: method, params: params || {} }));
+    });
+  }
+
+  // act 执行一个操作并统一提示结果。
+  function act(promise, okMsg) {
+    promise.then(() => { if (okMsg) toast(okMsg); }).catch((e) => {
+      toast((e && e.message) || '操作失败');
+      if (e && e.code === 'stale') loadDetail();
+      if (e && e.code === 'not_found') location.hash = '#/';
+    });
+  }
+
+  // ---------- 数据 ----------
+
+  function refreshAll() {
+    rpc('workspaces.list').then((list) => { state.list = list || []; render(); loadRoute(); })
+      .catch((e) => toast(e.message || '加载失败'));
+  }
+
+  function onEvent(name, data) {
+    if (name === 'workspace.removed') {
+      state.list = state.list.filter((w) => w.wid !== data.wid);
+      if (state.route.wid === data.wid) { toast('这个工作区已被归档'); location.hash = '#/'; return; }
+    } else if (name === 'workspace.changed' || name === 'workspace.added') {
+      const i = state.list.findIndex((w) => w.wid === data.wid);
+      if (i >= 0) state.list[i] = data; else state.list.push(data);
+      // 屏幕文字不随事件推送：停在这个工作区的详情页时，最多每秒重新拉取一次。
+      if (state.route.name === 'detail' && state.route.wid === data.wid && !detailTimer) {
+        detailTimer = setTimeout(() => { detailTimer = null; loadDetail(); }, 1000);
+      }
+    }
+    if (state.route.name === 'list') render();
+  }
+
+  function loadDetail() {
+    const wid = state.route.wid;
+    if (state.route.name !== 'detail') return;
+    rpc('workspace.detail', { wid: wid }).then((d) => {
+      if (state.route.name !== 'detail' || state.route.wid !== wid) return;
+      state.detail = d;
+      const body = document.getElementById('detail-body');
+      if (body) body.replaceChildren(...detailBody()); else render();
+    }).catch((e) => {
+      toast(e.message || '加载失败');
+      if (e.code === 'not_found') location.hash = '#/';
+    });
+  }
+
+  function loadRoute() {
+    if (state.conn !== 'online') return;
+    const r = state.route;
+    if (r.name === 'detail') loadDetail();
+    else if (r.name === 'diff') rpc('workspace.diff', { wid: r.wid }).then((d) => { state.diff = d; render(); }).catch((e) => toast(e.message || '加载失败'));
+    else if (r.name === 'new') rpc('options.get').then((o) => { state.options = o; render(); }).catch((e) => toast(e.message || '加载失败'));
+  }
+
+  // ---------- 路由 ----------
+
+  function parseRoute() {
+    const hash = location.hash || '#/';
+    let m;
+    if ((m = hash.match(/^#\/w\/([^/]+)\/diff$/))) return { name: 'diff', wid: decodeURIComponent(m[1]) };
+    if ((m = hash.match(/^#\/w\/([^/]+)$/))) return { name: 'detail', wid: decodeURIComponent(m[1]) };
+    if (hash === '#/new') return { name: 'new' };
+    return { name: 'list' };
+  }
+
+  window.addEventListener('hashchange', () => {
+    state.route = parseRoute();
+    state.detail = null;
+    state.diff = null;
+    render();
+    loadRoute();
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && state.conn === 'offline') { clearTimeout(retryTimer); retry = 0; connect(); }
+  });
+
+  // ---------- 视图 ----------
+
+  const widHash = (wid) => '#/w/' + encodeURIComponent(wid);
+  const summaryOf = (wid) => state.list.find((w) => w.wid === wid);
+  const connBadge = () => h('span', { class: 'conn conn-' + state.conn }, CONN_LABEL[state.conn] || '');
+  const badge = (w) => h('span', { class: 'badge st-' + w.state }, STATE_LABEL[w.state] || w.state || '');
+  const metaLine = (w) => [w.repo, w.branch, w.agent].filter(Boolean).join(' · ');
+
+  function since(at) {
+    const t = Date.parse(at);
+    if (!t) return '';
+    const mins = Math.floor((Date.now() - t) / 60000);
+    if (mins < 1) return '刚刚';
+    if (mins < 60) return mins + ' 分钟前';
+    if (mins < 1440) return Math.floor(mins / 60) + ' 小时前';
+    return Math.floor(mins / 1440) + ' 天前';
+  }
+
+  function groupOf(w) {
+    if (w.state === 'blocked' || w.state === 'error') return 0;
+    if (w.state === 'done' && (w.diff_add + w.diff_del) > 0 && w.review_state === 'none') return 1;
+    if (w.state === 'working') return 2;
+    return 3;
+  }
+
+  function page(title, backHref, main, footer, action) {
+    return h('div', { class: 'page' },
+      h('header', { class: 'bar' },
+        backHref ? h('a', { class: 'back', href: backHref, 'aria-label': '返回' }, '←') : null,
+        h('h1', null, title), connBadge(), action),
+      main, footer);
+  }
+
+  function viewNotice() {
+    return page('Hivetty', null, h('main', null,
+      state.notice ? h('p', { class: 'warn' }, state.notice) : null,
+      h('p', { class: 'empty' }, '请在 Mac 上打开 Hivetty → 设置 → 远程访问 → 添加设备，然后用这部手机扫码。')));
+  }
+
+  function viewList() {
+    const groups = [['等你处理', []], ['做完待评审', []], ['进行中', []], ['其他', []]];
+    state.list.slice().sort((a, b) => (Date.parse(b.state_at) || 0) - (Date.parse(a.state_at) || 0))
+      .forEach((w) => groups[groupOf(w)][1].push(w));
+    const body = [];
+    for (const [title, items] of groups) {
+      if (!items.length) continue;
+      body.push(h('h2', { class: 'group' }, title + ' · ' + items.length));
+      for (const w of items) {
+        body.push(h('a', { class: 'card', href: widHash(w.wid) },
+          h('div', { class: 'row' }, h('strong', { class: 'name' }, w.name || w.wid), badge(w)),
+          h('div', { class: 'meta' }, metaLine(w)),
+          w.last_line ? h('div', { class: 'last' }, w.last_line) : null,
+          (w.diff_add || w.diff_del) ? h('div', { class: 'stat' },
+            h('span', { class: 'add' }, '+' + w.diff_add), ' ', h('span', { class: 'del' }, '−' + w.diff_del),
+            REVIEW_LABEL[w.review_state] ? ' · ' + REVIEW_LABEL[w.review_state] : '') : null));
+      }
+    }
+    if (!state.list.length) body.push(h('p', { class: 'empty' }, state.conn === 'online' ? '还没有工作区，点右上角新建任务。' : '正在连接…'));
+    return page('Hivetty', null, h('main', null, body), null,
+      h('button', { class: 'primary', onclick: () => { location.hash = '#/new'; } }, '新建任务'));
+  }
+
+  function detailBody() {
+    const d = state.detail, wid = state.route.wid;
+    if (!d) return [h('p', { class: 'empty' }, '加载中…')];
+    const out = [h('section', { class: 'status' }, badge(d),
+      h('span', { class: 'meta' }, [d.state_detail, since(d.state_at)].filter(Boolean).join(' · ')),
+      h('span', { class: 'meta' }, metaLine(d)))];
+    const p = d.permission;
+    if (p) {
+      const decide = (key, okMsg) => act(rpc('workspace.key', { wid: wid, key: key, permission_seq: p.seq }).then(loadDetail), okMsg);
+      out.push(h('section', { class: 'perm' },
+        h('h2', null, '想执行 ' + p.tool),
+        p.input ? h('pre', null, p.input) : null,
+        p.can_decide
+          ? h('div', { class: 'row' },
+            h('button', { class: 'primary', onclick: () => decide('allow', '已允许') }, '允许'),
+            h('button', { class: 'danger', onclick: () => decide('deny', '已拒绝') }, '拒绝'))
+          : h('p', { class: 'meta' }, '这个 agent 不支持直接应答，请对照下面的屏幕文字，用底部的按键操作。')));
+    }
+    if (d.last_message) out.push(h('section', null, h('h2', null, '最新回复'), h('div', { class: 'reply' }, d.last_message)));
+    const open = wid in state.screenOpen ? state.screenOpen[wid] : !d.last_message;
+    const screen = h('details', open ? { open: true } : null,
+      h('summary', null, '屏幕文字'), h('pre', { class: 'screen' }, d.screen_text || '（空）'));
+    screen.addEventListener('toggle', () => { state.screenOpen[wid] = screen.open; });
+    out.push(screen);
+    out.push(h('a', { class: 'button wide', href: widHash(wid) + '/diff' }, '查看改动  +' + d.diff_add + ' −' + d.diff_del));
+    return out;
+  }
+
+  function viewDetail() {
+    const wid = state.route.wid;
+    const s = state.detail || summaryOf(wid) || { name: wid };
+    const input = h('textarea', { rows: '2', placeholder: '给 agent 发一段话…', 'aria-label': '给 agent 发一段话' });
+    input.value = state.drafts[wid] || '';
+    input.addEventListener('input', () => { state.drafts[wid] = input.value; });
+    const send = h('button', { class: 'primary', onclick: () => {
+      const text = input.value.trim();
+      if (!text) return;
+      act(rpc('workspace.send', { wid: wid, text: text }).then(() => { input.value = ''; state.drafts[wid] = ''; }), '已发送');
+    } }, '发送');
+    const keys = KEYS.map(([key, label]) => h('button', { onclick: () => act(rpc('workspace.key', { wid: wid, key: key })) }, label));
+    return page(s.name || wid, '#/', h('main', { id: 'detail-body' }, detailBody()),
+      h('footer', { class: 'composer' }, h('div', { class: 'keys' }, keys), h('div', { class: 'row' }, input, send)));
+  }
+
+  function fileBlock(f) {
+    const pre = h('pre', { class: 'diff' });
+    const block = h('details', { class: 'file' },
+      h('summary', null, f.path, ' ', h('span', { class: 'add' }, '+' + f.add), ' ', h('span', { class: 'del' }, '−' + f.del)),
+      pre,
+      f.truncated ? h('p', { class: 'warn' }, '这个文件的改动太大，只显示了开头，完整内容请在 Mac 上查看。') : null);
+    // 展开时才生成各行，避免大 diff 一次性创建上万个节点。
+    block.addEventListener('toggle', () => {
+      if (!block.open || pre.childNodes.length) return;
+      for (const line of f.text.split('\n')) {
+        let cls = '';
+        if (line.startsWith('+') && !line.startsWith('+++')) cls = 'add';
+        else if (line.startsWith('-') && !line.startsWith('---')) cls = 'del';
+        else if (line.startsWith('@@')) cls = 'hunk';
+        pre.append(h('span', cls ? { class: cls } : null, line + '\n'));
+      }
+    });
+    return block;
+  }
+
+  function viewDiff() {
+    const wid = state.route.wid, d = state.diff;
+    const body = [];
+    if (!d) body.push(h('p', { class: 'empty' }, '加载中…'));
+    else {
+      if (d.err) body.push(h('p', { class: 'warn' }, d.err));
+      if (!d.files.length) body.push(h('p', { class: 'empty' }, '没有改动。'));
+      for (const f of d.files) body.push(fileBlock(f));
+    }
+    const done = () => { location.hash = widHash(wid); };
+    const note = h('textarea', { rows: '3', placeholder: '写清楚要改什么，会直接发给 agent', 'aria-label': '打回说明', hidden: true });
+    const reject = h('button', { class: 'danger', onclick: () => {
+      if (note.hidden) { note.hidden = false; note.focus(); reject.textContent = '发送打回意见'; return; }
+      const text = note.value.trim();
+      if (!text) { toast('请写明要改什么'); return; }
+      act(rpc('workspace.review', { wid: wid, verdict: 'rejected', note: text }).then(done), '已打回，意见已发给 agent');
+    } }, '打回');
+    const approve = h('button', { class: 'primary', onclick: () => {
+      act(rpc('workspace.review', { wid: wid, verdict: 'approved', note: '' }).then(done), '已通过，合并请在 Mac 上操作');
+    } }, '通过');
+    const s = summaryOf(wid) || {};
+    return page('改动 · ' + (s.name || wid), widHash(wid), h('main', null, body),
+      h('footer', { class: 'composer' }, note, h('div', { class: 'row' }, approve, reject)));
+  }
+
+  function viewNew() {
+    const o = state.options;
+    if (!o) return page('新建任务', '#/', h('main', null, h('p', { class: 'empty' }, '加载中…')));
+    if (!o.repos.length || !o.agents.length) {
+      return page('新建任务', '#/', h('main', null, h('p', { class: 'empty' }, '没有可用的仓库或 agent，请先在 Mac 上创建一个工作区。')));
+    }
+    const repo = h('select', { id: 'f-repo' }, o.repos.map((r) => h('option', { value: r.id }, r.name + (r.git ? '' : '（非 git 目录）'))));
+    const agent = h('select', { id: 'f-agent' }, o.agents.map((a) => h('option', { value: a.name }, a.label)));
+    const worktree = h('input', { type: 'checkbox', id: 'f-wt' });
+    const syncWorktree = () => {
+      const r = o.repos.find((x) => x.id === repo.value);
+      worktree.disabled = !(r && r.git);
+      worktree.checked = !!(r && r.git);
+    };
+    repo.addEventListener('change', syncWorktree);
+    syncWorktree();
+    const prompt = h('textarea', { id: 'f-prompt', rows: '6', placeholder: '描述要做的事…' });
+    const submit = h('button', { class: 'primary wide', onclick: () => {
+      const text = prompt.value.trim();
+      if (!text) { toast('请填写任务描述'); return; }
+      submit.disabled = true;
+      // 建 worktree 可能要几秒到几十秒，超时放宽到 60 秒。
+      rpc('workspace.create', { repo_id: repo.value, agent: agent.value, worktree: worktree.checked, prompt: text }, 60000)
+        .then((w) => { toast('已创建'); location.hash = widHash(w.wid); })
+        .catch((e) => { submit.disabled = false; toast(e.message || '创建失败'); });
+    } }, '开始');
+    return page('新建任务', '#/', h('main', null,
+      h('label', { for: 'f-repo' }, '仓库'), repo,
+      h('label', { for: 'f-agent' }, 'Agent'), agent,
+      h('div', { class: 'check' }, worktree, h('label', { for: 'f-wt' }, '在独立的 worktree 分支里做（推荐）')),
+      h('label', { for: 'f-prompt' }, '任务描述'), prompt,
+      h('p', null, submit)));
+  }
+
+  function render() {
+    let view;
+    if (state.conn === 'unpaired' || state.conn === 'outdated') view = viewNotice();
+    else if (state.route.name === 'detail') view = viewDetail();
+    else if (state.route.name === 'diff') view = viewDiff();
+    else if (state.route.name === 'new') view = viewNew();
+    else view = viewList();
+    $app.replaceChildren(view);
+  }
+
+  pairIfNeeded()
+    .catch(() => { state.notice = '配对失败，请检查网络后在 Mac 上重新生成二维码。'; })
+    .then(() => { state.route = parseRoute(); connect(); });
+})();

@@ -1,0 +1,8 @@
+{
+  "name": "Hivetty 远程控制台",
+  "short_name": "Hivetty",
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#111418",
+  "theme_color": "#111418"
+}

@@ -800,13 +800,16 @@ func AddWorkspaceRoutes(mux *http.ServeMux, wm *engine.WorkspaceManager) {
 }
 
 // NewStandaloneMux 返回只含工作区能力的 daemon 路由（healthz + /api/v1），
-// 供 hivettyd、hivetty -daemon 与 GUI 内嵌兜底使用。
-func NewStandaloneMux(orch *engine.Orchestrator, wm *engine.WorkspaceManager) http.Handler {
+// 供 hivettyd、hivetty -daemon 与 GUI 内嵌兜底使用。extra 用于挂载可选模块的路由（如远程访问管理接口）。
+func NewStandaloneMux(orch *engine.Orchestrator, wm *engine.WorkspaceManager, extra ...func(*http.ServeMux)) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": true, "repo": orch.RepoDir(), "git": orch.IsGitRepo()})
 	})
 	AddWorkspaceRoutes(mux, wm)
+	for _, add := range extra {
+		add(mux)
+	}
 	return mux
 }
 

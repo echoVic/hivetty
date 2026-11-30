@@ -1,0 +1,87 @@
+package remote
+
+import (
+	"io"
+	"net/http"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+func readAsset(t *testing.T, name string) string {
+	t.Helper()
+	b, err := webFS.ReadFile("web/" + name)
+	if err != nil {
+		t.Fatalf("内嵌资源 %s 缺失: %v", name, err)
+	}
+	return string(b)
+}
+
+func TestWebAssetsAreServedWithCorrectTypes(t *testing.T) {
+	tg := startTestGateway(t)
+	for path, wantType := range map[string]string{
+		"/app.js":               "javascript",
+		"/app.css":              "text/css",
+		"/manifest.webmanifest": "application/manifest+json",
+	} {
+		resp, err := http.Get(tg.base + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || len(body) == 0 {
+			t.Fatalf("%s 应可访问，实际 %d", path, resp.StatusCode)
+		}
+		if ct := resp.Header.Get("Content-Type"); !strings.Contains(ct, wantType) {
+			t.Fatalf("%s 的 Content-Type 应含 %q，实际 %q", path, wantType, ct)
+		}
+	}
+	resp, err := http.Get(tg.base + "/nope.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("不存在的路径应返回 404，实际 %d", resp.StatusCode)
+	}
+}
+
+// 页面只能用文本节点展示 daemon 发来的内容，并且必须满足 CSP（不能有内联脚本或内联事件）。
+func TestWebAppNeverInjectsHTML(t *testing.T) {
+	js := readAsset(t, "app.js")
+	for _, banned := range []string{"innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval("} {
+		if strings.Contains(js, banned) {
+			t.Fatalf("app.js 不得使用 %s", banned)
+		}
+	}
+	html := readAsset(t, "index.html")
+	if regexp.MustCompile(`(?i)<script(\s[^>]*)?>\s*[^<\s]`).MatchString(html) {
+		t.Fatal("index.html 不得包含内联脚本")
+	}
+	if regexp.MustCompile(`(?i)\son[a-z]+\s*=`).MatchString(html) {
+		t.Fatal("index.html 不得包含内联事件处理")
+	}
+	if strings.Contains(html, "<style") || strings.Contains(html, "style=") {
+		t.Fatal("index.html 不得包含内联样式")
+	}
+}
+
+// 页面调用的方法名、错误码必须与协议层一致，防止两边各改各的。
+func TestWebAppUsesProtocolNames(t *testing.T) {
+	js := readAsset(t, "app.js")
+	for _, name := range []string{
+		"workspaces.list", "workspace.detail", "workspace.create", "workspace.send",
+		"workspace.key", "workspace.diff", "workspace.review", "options.get",
+		"workspace.changed", "workspace.added", "workspace.removed",
+		"permission_seq", "repo_id", "last_message", "screen_text", "can_decide",
+		CodeUnauthorized, CodeVersionUnsupported, CodeStale, CodeNotFound,
+	} {
+		if !strings.Contains(js, name) {
+			t.Fatalf("app.js 应引用协议名 %q", name)
+		}
+	}
+	if !strings.Contains(js, "v: 1") {
+		t.Fatal("握手应声明协议版本 1")
+	}
+}

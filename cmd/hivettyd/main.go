@@ -21,6 +21,7 @@ import (
 
 	"github.com/echoVic/hivetty/engine"
 	"github.com/echoVic/hivetty/engine/vtscreen"
+	"github.com/echoVic/hivetty/remote"
 	"github.com/echoVic/hivetty/server"
 )
 
@@ -134,15 +135,20 @@ func main() {
 		log.Printf("hivettyd: 等待 API 调用（repo=%s）", orch.RepoDir())
 	}
 
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
 	log.Printf("hivettyd: 监听 %s", addr)
+	var extra []func(*http.ServeMux)
+	if gw := remote.StartForDaemon(ctx, wm, addr, "hivettyd"); gw != nil {
+		extra = append(extra, gw.RegisterLocalRoutes)
+	}
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           server.NewStandaloneMux(orch, wm),
+		Handler:           server.NewStandaloneMux(orch, wm, extra...),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
 	errCh := make(chan error, 1)
 	go func() {
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
