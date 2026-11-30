@@ -33,6 +33,8 @@ type ScreenEmulator interface {
 	Write(p []byte)
 	Resize(cols, rows int)
 	Snapshot() []byte
+	// Text 返回渲染后的屏幕与回滚区文字（不含控制序列）。
+	Text() string
 	ClearScreen() bool
 	NewMirror() (ScreenMirror, error)
 	Close() error
@@ -1110,6 +1112,16 @@ func parseOSC7FileURL(raw string) string {
 // Tail 返回 scrollback 末尾最多 maxBytes 字节（状态检测用，避免拷贝整个缓冲）。
 func (s *Session) Tail(maxBytes int) []byte {
 	return s.scroll.Tail(maxBytes)
+}
+
+// ScreenText 返回无头屏幕仿真器渲染后的屏幕与回滚区文字；未加载仿真器时 ok=false。
+func (s *Session) ScreenText() (text string, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.screen == nil || s.screenClosed {
+		return "", false
+	}
+	return s.screen.Text(), true
 }
 
 // Interrupt 向 PTY 写入 Ctrl-C。

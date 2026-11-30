@@ -237,3 +237,28 @@ func TestRunCommandWaitAndSplit(t *testing.T) {
 		}
 	}
 }
+
+func TestScreenTextFallsBackToStrippedOutput(t *testing.T) {
+	wm := newWorkspaceTestManager(t, newGitRepoForSessions(t))
+	ws, err := wm.Create(CreateWorkspaceRequest{Agent: "sh", Kind: WorkspaceKindLocal, Dir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if err := wm.Input(ws.ID, "", InputRequest{Data: "printf '\\033[31mscreen-%s\\033[0m\\n' probe", Submit: true}); err != nil {
+		t.Fatalf("Input: %v", err)
+	}
+	waitFor(t, 3*time.Second, "屏幕文字出现 screen-probe", func() bool {
+		text, err := wm.ScreenText(ws.ID, "", 50)
+		return err == nil && strings.Contains(text, "screen-probe")
+	})
+	text, _ := wm.ScreenText(ws.ID, "", 50)
+	if strings.Contains(text, "\x1b") {
+		t.Fatalf("回退路径应去掉 ANSI 序列: %q", text)
+	}
+	if strings.HasSuffix(text, "\n") {
+		t.Fatalf("末尾空行应被裁掉: %q", text)
+	}
+	if _, err := wm.ScreenText("ws-nope", "", 50); err == nil {
+		t.Fatal("未知工作区应返回错误")
+	}
+}

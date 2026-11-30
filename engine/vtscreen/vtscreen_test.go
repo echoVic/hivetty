@@ -124,3 +124,30 @@ func TestVTScreenMirrorIncrementalAndResize(t *testing.T) {
 		t.Fatalf("ClearScreen 镜像后不应残留旧行:\n%s", dst.Text())
 	}
 }
+
+func TestVTScreenTextRendersCursorMovesAndAltScreen(t *testing.T) {
+	if err := terminal.Load(); err != nil {
+		t.Fatalf("terminal.Load: %v", err)
+	}
+	scr, err := New(40, 6)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer scr.Close()
+
+	// 回车后覆写行首：渲染结果应是覆写后的文字，而不是两段拼接。
+	scr.Write([]byte("abcdef\rXY\r\n"))
+	text := scr.Text()
+	if !strings.Contains(text, "XYcdef") || strings.Contains(text, "abcdef") {
+		t.Fatalf("Text 应反映光标覆写后的屏幕，实际 %q", text)
+	}
+	if strings.Contains(text, "\x1b") {
+		t.Fatalf("Text 不应包含控制序列: %q", text)
+	}
+
+	// 备用屏幕（全屏 TUI）里的内容也要能读到。
+	scr.Write([]byte("\x1b[?1049h\x1b[2J\x1b[Halt-screen-text"))
+	if got := scr.Text(); !strings.Contains(got, "alt-screen-text") {
+		t.Fatalf("Text 应包含备用屏幕内容，实际 %q", got)
+	}
+}

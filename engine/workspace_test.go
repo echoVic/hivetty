@@ -640,3 +640,98 @@ func TestMultiRepoWorktreeDiffStatMergeAndArchive(t *testing.T) {
 		t.Fatalf("Archive w1: %v", err)
 	}
 }
+
+func TestPermissionLifecycleAndStaleKeys(t *testing.T) {
+	wm := newWorkspaceTestManager(t, newGitRepoForSessions(t))
+	ws, err := wm.Create(CreateWorkspaceRequest{Agent: "cat", Kind: WorkspaceKindLocal, Dir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if msg, perm := ws.AgentReply(); msg != "" || perm != nil {
+		t.Fatalf("初始不应有回复或权限请求: %q %+v", msg, perm)
+	}
+
+	apply := func(ev HookEvent) {
+		t.Helper()
+		ev.WorkspaceID = ws.ID
+		if _, err := wm.ApplyHookEvent(ev); err != nil {
+			t.Fatalf("ApplyHookEvent: %v", err)
+		}
+	}
+
+	apply(HookEvent{State: AgentStateDone, FullMessage: "第一轮做完了"})
+	if msg, _ := ws.AgentReply(); msg != "第一轮做完了" {
+		t.Fatalf("应保存回复全文，实际 %q", msg)
+	}
+
+	apply(HookEvent{State: AgentStateBlocked, PermissionTool: "Bash", PermissionInput: "ls"})
+	_, perm := ws.AgentReply()
+	if perm == nil || perm.Seq != 1 || perm.Tool != "Bash" || perm.Input != "ls" {
+		t.Fatalf("应记录第 1 次权限请求: %+v", perm)
+	}
+
+	// 同一次请求随后到达的「等待输入」通知不带工具名，不应清掉也不应递增序号。
+	apply(HookEvent{State: AgentStateBlocked})
+	if _, again := ws.AgentReply(); again == nil || again.Seq != 1 {
+		t.Fatalf("不带工具名的 blocked 不应改变权限请求: %+v", again)
+	}
+
+	if err := wm.SendPermissionKeys(ws.ID, 99, []byte("STALEKEY\n")); !errors.Is(err, ErrPermissionStale) {
+		t.Fatalf("序号不匹配应返回 ErrPermissionStale，实际 %v", err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	if text, _ := wm.ScreenText(ws.ID, "", 50); strings.Contains(text, "STALEKEY") {
+		t.Fatalf("序号不匹配时终端不应收到任何字节: %q", text)
+	}
+
+	if err := wm.SendPermissionKeys(ws.ID, 1, []byte("OKKEY\n")); err != nil {
+		t.Fatalf("序号匹配应发送成功: %v", err)
+	}
+	waitFor(t, 3*time.Second, "终端收到 OKKEY", func() bool {
+		text, _ := wm.ScreenText(ws.ID, "", 50)
+		return strings.Contains(text, "OKKEY")
+	})
+	if err := wm.SendPermissionKeys(ws.ID, 1, []byte("TWICE\n")); !errors.Is(err, ErrPermissionStale) {
+		t.Fatalf("同一次请求只能应答一次，实际 %v", err)
+	}
+
+	apply(HookEvent{State: AgentStateBlocked, PermissionTool: "Edit", PermissionInput: "/tmp/a.go"})
+	if _, p2 := ws.AgentReply(); p2 == nil || p2.Seq != 2 {
+		t.Fatalf("新的权限请求序号应为 2: %+v", p2)
+	}
+	apply(HookEvent{State: AgentStateWorking})
+	if _, p3 := ws.AgentReply(); p3 != nil {
+		t.Fatalf("离开 blocked 后应清空权限请求: %+v", p3)
+	}
+	if err := wm.SendPermissionKeys(ws.ID, 2, []byte("LATE\n")); !errors.Is(err, ErrPermissionStale) {
+		t.Fatalf("已清空的请求不能再应答，实际 %v", err)
+	}
+}
+
+// readyCatAgent 先输出一行（让终端判定为就绪），再回显 stdin。
+// cat 在行缓冲下：输入的字符先被终端回显一次，按回车后 cat 再原样输出一次。
+var readyCatAgent = Agent{Name: "readycat", Bin: "sh", Args: []string{"-c", "echo agent-ready; exec cat"}, Desc: "先输出一行再回显 stdin"}
+
+func TestCreateSubmitPromptPressesEnter(t *testing.T) {
+	wm := newWorkspaceTestManager(t, newGitRepoForSessions(t), readyCatAgent)
+	count := func(wid, s string) int {
+		text, _ := wm.ScreenText(wid, "", 100)
+		return strings.Count(text, s)
+	}
+
+	pending, err := wm.Create(CreateWorkspaceRequest{Agent: "readycat", Kind: WorkspaceKindLocal, Dir: t.TempDir(), Prompt: "only-prefilled"})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	submitted, err := wm.Create(CreateWorkspaceRequest{Agent: "readycat", Kind: WorkspaceKindLocal, Dir: t.TempDir(), Prompt: "auto-submitted", SubmitPrompt: true})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	waitFor(t, 10*time.Second, "提交后的任务被回显第二遍", func() bool { return count(submitted.ID, "auto-submitted") >= 2 })
+	waitFor(t, 10*time.Second, "预填的任务出现在终端", func() bool { return count(pending.ID, "only-prefilled") >= 1 })
+	time.Sleep(300 * time.Millisecond)
+	if n := count(pending.ID, "only-prefilled"); n != 1 {
+		t.Fatalf("默认只预填不提交，任务描述应只出现 1 次，实际 %d 次", n)
+	}
+}

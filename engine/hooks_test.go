@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestParseClaudeAndCodexHookPayloads(t *testing.T) {
@@ -226,5 +227,44 @@ func TestAppBundleCaseInsensitiveHookInstallAndUninstall(t *testing.T) {
 	}
 	if uchX, err := UninstallCodexHooks(codexPath); err != nil || !uchX {
 		t.Fatalf("App bundle 卸载 Codex hook 失败: ch=%v err=%v", uchX, err)
+	}
+}
+
+func TestHookPayloadKeepsFullMessageAndPermission(t *testing.T) {
+	long := strings.Repeat("这是一段很长的回复。", 40)
+	stop := ParseClaudeHookPayload("Stop", []byte(`{"hook_event_name":"Stop","last_assistant_message":"`+long+`"}`))
+	if stop.FullMessage != long {
+		t.Fatalf("Stop 应保留回复全文，实际长度 %d", len(stop.FullMessage))
+	}
+	if utf8.RuneCountInString(stop.Body) > 81 {
+		t.Fatalf("桌面通知正文仍应截断到 80 个字符左右，实际 %d", utf8.RuneCountInString(stop.Body))
+	}
+
+	sub := ParseClaudeHookPayload("SubagentStop", []byte(`{"hook_event_name":"SubagentStop","last_assistant_message":"子任务回复"}`))
+	if sub.FullMessage != "" {
+		t.Fatalf("SubagentStop 不应覆盖主回复，实际 %q", sub.FullMessage)
+	}
+
+	perm := ParseClaudeHookPayload("PermissionRequest",
+		[]byte(`{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"go test ./...","description":"跑测试"}}`))
+	if perm.State != AgentStateBlocked || perm.PermissionTool != "Bash" || perm.PermissionInput != "go test ./..." {
+		t.Fatalf("PermissionRequest 解析异常: %+v", perm)
+	}
+
+	edit := ParseClaudeHookPayload("PermissionRequest",
+		[]byte(`{"hook_event_name":"PermissionRequest","tool_name":"Edit","tool_input":{"file_path":"/tmp/a.go","old_string":"x","new_string":"y"}}`))
+	if edit.PermissionInput != "/tmp/a.go" {
+		t.Fatalf("Edit 的摘要应为文件路径，实际 %q", edit.PermissionInput)
+	}
+
+	huge := ParseClaudeHookPayload("PermissionRequest",
+		[]byte(`{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"`+strings.Repeat("a", 5000)+`"}}`))
+	if len(huge.PermissionInput) > maxHookPermissionInput+len("…") {
+		t.Fatalf("权限参数摘要应截断到 2 KB，实际 %d", len(huge.PermissionInput))
+	}
+
+	codex := ParseCodexHookPayload(`{"type":"agent-turn-complete","last-assistant-message":"`+long+`"}`, nil)
+	if codex.FullMessage != long {
+		t.Fatalf("Codex 回合结束应保留回复全文，实际长度 %d", len(codex.FullMessage))
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // HookEvent 表示来自 Claude Code / Codex 或自定义脚本上报的状态与通知事件。
@@ -31,6 +32,11 @@ type HookEvent struct {
 	ClearRead   bool    `json:"clear_read,omitempty"`
 	ClearNotify bool    `json:"clear_notify,omitempty"`
 	StatusText  *string `json:"status_text,omitempty"`
+	// FullMessage 是 agent 回合结束时最后一条回复的全文（上限 32 KB），供远程控制台展示。
+	FullMessage string `json:"full_message,omitempty"`
+	// PermissionTool / PermissionInput 描述一次等待用户确认的权限请求。
+	PermissionTool  string `json:"permission_tool,omitempty"`
+	PermissionInput string `json:"permission_input,omitempty"`
 }
 
 var claudeHookEvents = []string{
@@ -53,6 +59,42 @@ func quoteShellArg(p string) string {
 	return p
 }
 
+const (
+	maxHookFullMessage     = 32 << 10
+	maxHookPermissionInput = 2 << 10
+)
+
+// capBytes 把字符串裁到最多 max 字节（不切断 UTF-8 字符），超出时追加省略号。
+func capBytes(s string, max int) string {
+	s = strings.TrimSpace(s)
+	if len(s) <= max {
+		return s
+	}
+	cut := s[:max]
+	for len(cut) > 0 && !utf8.ValidString(cut) {
+		cut = cut[:len(cut)-1]
+	}
+	return cut + "…"
+}
+
+// summarizePermissionInput 从工具参数里取最能说明「要做什么」的一项：命令、文件路径等；都没有则给出紧凑 JSON。
+func summarizePermissionInput(raw json.RawMessage) string {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return ""
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return capBytes(string(raw), maxHookPermissionInput)
+	}
+	for _, key := range []string{"command", "file_path", "path", "url", "pattern", "query"} {
+		if v, ok := obj[key].(string); ok && strings.TrimSpace(v) != "" {
+			return capBytes(v, maxHookPermissionInput)
+		}
+	}
+	b, _ := json.Marshal(obj)
+	return capBytes(string(b), maxHookPermissionInput)
+}
+
 func truncateOneLine(s string, maxRunes int) string {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -67,13 +109,14 @@ func truncateOneLine(s string, maxRunes int) string {
 // ParseClaudeHookPayload 解析 Claude Code hook 标准输入 JSON 并映射为 HookEvent。
 func ParseClaudeHookPayload(eventArg string, stdin []byte) HookEvent {
 	var payload struct {
-		HookEventName        string `json:"hook_event_name"`
-		ToolName             string `json:"tool_name"`
-		NotificationType     string `json:"notification_type"`
-		Message              string `json:"message"`
-		Title                string `json:"title"`
-		LastAssistantMessage string `json:"last_assistant_message"`
-		SessionID            string `json:"session_id"`
+		HookEventName        string          `json:"hook_event_name"`
+		ToolName             string          `json:"tool_name"`
+		ToolInput            json.RawMessage `json:"tool_input"`
+		NotificationType     string          `json:"notification_type"`
+		Message              string          `json:"message"`
+		Title                string          `json:"title"`
+		LastAssistantMessage string          `json:"last_assistant_message"`
+		SessionID            string          `json:"session_id"`
 	}
 	if trimmed := bytes.TrimSpace(stdin); len(trimmed) > 0 {
 		_ = json.Unmarshal(trimmed, &payload)
@@ -119,6 +162,8 @@ func ParseClaudeHookPayload(eventArg string, stdin []byte) HookEvent {
 		}
 		ev.Notify = true
 		ev.Title = "Claude"
+		ev.PermissionTool = tool
+		ev.PermissionInput = summarizePermissionInput(payload.ToolInput)
 	case "Notification":
 		nt := strings.ToLower(strings.TrimSpace(payload.NotificationType))
 		switch nt {
@@ -146,6 +191,9 @@ func ParseClaudeHookPayload(eventArg string, stdin []byte) HookEvent {
 		ev.Body = truncateOneLine(payload.LastAssistantMessage, 80)
 		if ev.Body == "" {
 			ev.Body = "Task completed"
+		}
+		if evName == "Stop" {
+			ev.FullMessage = capBytes(payload.LastAssistantMessage, maxHookFullMessage)
 		}
 	case "SessionEnd":
 		ev.State = AgentStateIdle
@@ -201,6 +249,7 @@ func ParseCodexHookPayload(jsonArg string, stdin []byte) HookEvent {
 		if ev.Body == "" {
 			ev.Body = "Task completed"
 		}
+		ev.FullMessage = capBytes(lastMsg, maxHookFullMessage)
 	case strings.Contains(typ, "approval") || strings.Contains(typ, "permission"):
 		ev.State = AgentStateBlocked
 		ev.Detail = "等待审批确认"

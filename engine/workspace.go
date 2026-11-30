@@ -124,6 +124,14 @@ type WorkspaceNotification struct {
 	At    time.Time `json:"at"`
 }
 
+// PermissionRequest 是主终端 agent 当前等待用户确认的一次权限请求。只在内存中保留，不写入状态文件。
+type PermissionRequest struct {
+	Seq   uint64    `json:"seq"`
+	Tool  string    `json:"tool"`
+	Input string    `json:"input,omitempty"`
+	At    time.Time `json:"at"`
+}
+
 // WorkspaceInfo 是工作区的只读快照（可安全复制，供 API/GUI 使用）。
 type WorkspaceInfo struct {
 	ID, Name, Kind, Branch, Dir, Agent string
@@ -178,17 +186,20 @@ type Workspace struct {
 
 	orch *Orchestrator
 
-	mu          sync.Mutex
-	customName  bool
-	statusText  string
-	unread      int
-	lastNotify  *WorkspaceNotification
-	Epoch       int
-	ReviewState string
-	ReviewNote  string
-	terminals   []*WorkspaceTerminal
-	argv        []string
-	env         []string
+	mu               sync.Mutex
+	customName       bool
+	statusText       string
+	unread           int
+	lastNotify       *WorkspaceNotification
+	lastAgentMessage string
+	permission       *PermissionRequest
+	permissionSeq    uint64
+	Epoch            int
+	ReviewState      string
+	ReviewNote       string
+	terminals        []*WorkspaceTerminal
+	argv             []string
+	env              []string
 
 	dirBranchCache  map[string]cachedBranchEntry
 	cachedPorts     []int
@@ -372,6 +383,7 @@ type CreateWorkspaceRequest struct {
 	Branch          string
 	BaseBranch      string // worktree 基础分支（空则自动探测仓库默认主分支）
 	Prompt          string
+	SubmitPrompt    bool   // 预填 Prompt 后自动回车提交（远程派任务用）；默认只预填、不提交
 	Kind            string // "local" | "worktree"；空则 shell 为 local，其余为 worktree
 	Dir             string // 可选工作目录（local 与 worktree 均支持直接指定任意项目路径，空则回退 repoDir）
 	ResumeSessionID string // 可选：恢复已有会话时原生 --resume 注入
@@ -709,6 +721,10 @@ func (m *WorkspaceManager) Create(req CreateWorkspaceRequest) (*Workspace, error
 				return
 			}
 			ps.Write(bracketedPaste(req.Prompt))
+			if req.SubmitPrompt {
+				time.Sleep(30 * time.Millisecond)
+				ps.Write([]byte("\r"))
+			}
 		}()
 	}
 	return w, nil
@@ -793,6 +809,17 @@ func (s *Workspace) Alive() bool {
 func (s *Workspace) ExitCode() int {
 	_, code := s.PTY().Exited()
 	return code
+}
+
+// AgentReply 返回主终端 agent 最后一条回复的全文，以及当前待确认的权限请求（没有则为 nil）。
+func (s *Workspace) AgentReply() (lastMessage string, perm *PermissionRequest) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.permission != nil && s.hookState == AgentStateBlocked {
+		p := *s.permission
+		perm = &p
+	}
+	return s.lastAgentMessage, perm
 }
 
 // Terminals 返回终端列表快照（主终端在首位）。
@@ -901,6 +928,19 @@ func (m *WorkspaceManager) ApplyHookEvent(ev HookEvent) (bool, error) {
 			s.hookAt = now
 			s.hookInfo = detail
 			s.hookAgent = target.hookAgent
+		}
+	}
+	// 回复全文与权限请求只跟主终端的 agent 走。
+	if target != nil && len(s.terminals) > 0 && target == s.terminals[0] {
+		if ev.FullMessage != "" {
+			s.lastAgentMessage = ev.FullMessage
+		}
+		switch {
+		case ev.State == AgentStateBlocked && ev.PermissionTool != "":
+			s.permissionSeq++
+			s.permission = &PermissionRequest{Seq: s.permissionSeq, Tool: ev.PermissionTool, Input: ev.PermissionInput, At: now}
+		case ev.State != "" && ev.State != AgentStateBlocked:
+			s.permission = nil
 		}
 	}
 	if sid := strings.TrimSpace(ev.SessionID); sid != "" && target != nil {

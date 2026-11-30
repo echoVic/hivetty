@@ -525,6 +525,12 @@ func (m *mockScreen) Snapshot() []byte {
 	return append([]byte(nil), m.buf.Bytes()...)
 }
 
+func (m *mockScreen) Text() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.buf.String()
+}
+
 func (m *mockScreen) ClearScreen() bool {
 	m.mu.Lock()
 	m.cleared = true
@@ -656,4 +662,35 @@ func TestTrimWrappedRawScrollback(t *testing.T) {
 	if gotNoNL != "\x1b[0mhello" {
 		t.Fatalf("TrimWrappedRawScrollback(noNL) = %q, want %q", gotNoNL, "\x1b[0mhello")
 	}
+}
+
+func TestScreenTextUsesEmulatorAndReportsMissing(t *testing.T) {
+	plain, err := Spawn(t.TempDir(), nil, 80, 24, []string{"sh", "-c", "sleep 5"})
+	if err != nil {
+		t.Fatalf("Spawn: %v", err)
+	}
+	defer plain.Close()
+	if _, ok := plain.ScreenText(); ok {
+		t.Fatal("未注册屏幕仿真器时 ScreenText 应返回 ok=false")
+	}
+
+	SetScreenFactory(func(cols, rows int) (ScreenEmulator, error) {
+		return &mockScreen{cols: cols, rows: rows}, nil
+	})
+	defer SetScreenFactory(nil)
+
+	s, err := Spawn(t.TempDir(), nil, 80, 24, []string{"sh", "-c", "printf screen-text-1; sleep 5"})
+	if err != nil {
+		t.Fatalf("Spawn: %v", err)
+	}
+	defer s.Close()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if text, ok := s.ScreenText(); ok && strings.Contains(text, "screen-text-1") {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	text, ok := s.ScreenText()
+	t.Fatalf("ScreenText 应返回仿真器文字，实际 ok=%v text=%q", ok, text)
 }

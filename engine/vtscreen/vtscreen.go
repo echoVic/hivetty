@@ -73,6 +73,7 @@ func (m *vtMirror) Close()                { m.m.Close() }
 func (s *vtScreen) Write(p []byte)        { s.term.Feed(p) }
 func (s *vtScreen) Resize(cols, rows int) { s.term.Resize(cols, rows) }
 func (s *vtScreen) Snapshot() []byte      { return s.term.Snapshot() }
+func (s *vtScreen) Text() string          { return s.term.Text() }
 func (s *vtScreen) ClearScreen() bool     { return s.term.ClearScreen() }
 
 func (s *vtScreen) NewMirror() (pty.ScreenMirror, error) {

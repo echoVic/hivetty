@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -157,6 +158,32 @@ func (m *WorkspaceManager) Output(wid, tid string, opts OutputOptions) (Terminal
 		ExitCode:    exitCode,
 		AgentState:  st,
 	}, nil
+}
+
+// ScreenText 返回终端渲染后的屏幕文字末尾 lines 行（默认 200，上限 2000）。
+// 有无头屏幕仿真器时读渲染结果，全屏 TUI 也可读；否则回退为去 ANSI 的原始输出。
+func (m *WorkspaceManager) ScreenText(wid, tid string, lines int) (string, error) {
+	s, err := m.Get(wid)
+	if err != nil {
+		return "", err
+	}
+	term, err := s.Terminal(tid)
+	if err != nil {
+		return "", err
+	}
+	if lines <= 0 {
+		lines = 200
+	} else if lines > 2000 {
+		lines = 2000
+	}
+	text, ok := term.PTY.ScreenText()
+	if !ok {
+		text = stripANSI(term.PTY.Tail(65536))
+	}
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	text = strings.TrimRight(text, "\n \t")
+	out, _, _ := tailLinesText(text, lines)
+	return out, nil
 }
 
 // Input 向指定终端写入文本/bracketed paste、回车提交或 Ctrl-C 中断，并按需同步派活状态。
@@ -515,4 +542,30 @@ func (m *WorkspaceManager) Run(ctx context.Context, wid string, opts RunOptions)
 	res.Output = tail
 	res.ElapsedMs = time.Since(start).Milliseconds()
 	return res, err
+}
+
+// ErrPermissionStale 表示要应答的权限请求已不是当前这一次（已被处理，或已换成新的请求）。
+var ErrPermissionStale = errors.New("权限请求已变化")
+
+// SendPermissionKeys 在确认 seq 仍是主终端当前待确认的权限请求后，把应答按键写入主终端。
+// 核对与写入在同一把工作区锁内完成，避免屏幕已变化时按键落到别处；同一次请求只能应答一次。
+func (m *WorkspaceManager) SendPermissionKeys(wid string, seq uint64, keys []byte) error {
+	s, err := m.Get(wid)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.terminals) == 0 || s.permission == nil || s.permission.Seq != seq || s.hookState != AgentStateBlocked {
+		return ErrPermissionStale
+	}
+	main := s.terminals[0]
+	if exited, _ := main.PTY.Exited(); exited {
+		return fmt.Errorf("终端 %s/%s 已退出", s.ID, main.ID)
+	}
+	if _, err := main.PTY.Write(keys); err != nil {
+		return fmt.Errorf("写入终端失败: %w", err)
+	}
+	s.permission = nil
+	return nil
 }
