@@ -26,6 +26,7 @@
 - **主流 CLI Coding Agent 自动扫描与零配置 Hooks**：自动扫描本机已安装的 17+ 主流 CLI Coding Agent（Claude Code / Codex / Gemini CLI / OpenCode 等），支持按需开关接入与在终端中一键安装；`hivettyd` 启动时在用户缓存目录生成无侵入 PATH Shims 与 Hooks，原生支持 **OSC 7501 状态协议**（进度条、`blocked` 分类、子任务状态），配合桌面通知与 `⇧⌘U` 一键跳往待处理工作区。
 - **`.hivetty.json` 生命周期、三态外观与贴图直传**：按仓库 `.hivetty.json` / `.hivetty.local.json` 自动执行 `symlink`、`copy` 与异步 `setup` 初始化脚本；支持深色 / 浅色 / 跟随系统三种外观实时切换（含终端配色与轻量单层 Sheet 弹窗）；终端 `⌘V` 粘贴截图自动落盘并插入路径，也支持拖入或粘贴 Finder 文件路径。
 - **控制面 CLI 与 Stdio MCP Server**：内置 `hivetty ls / split / run / capture / send / wait`（支持 `HIVETTY_WORKSPACE_ID` 上下文自感知与 `--json`）、`hivettyctl` 与标准 JSON-RPC 2.0 `hivetty mcp` 服务端，便于脚本与 Agent 之间直接派活、读屏与协作。
+- **远程访问（手机控制台）**：在「设置 → 远程访问」开启后用手机扫码配对，即可在手机浏览器里查看各工作区状态与 Agent 的最新回复、新建任务、给 Agent 发消息、查看 Diff 并通过或打回。`hivettyd` 内置独立网关，默认关闭，只监听选定的单个地址，每台设备单独配对、可随时移除；推荐配合 Tailscale 使用。
 
 ## 安装与快速开始
 
@@ -120,6 +121,24 @@ hivettyctl workspaces archive <wid>                 # 归档/关闭工作区
 - `HIVETTY_WORKSPACE_ID`：当前工作区 ID（由 `hivettyd` 自动注入子进程）
 - `HIVETTY_TERMINAL_ID`：当前终端 ID
 
+## 远程访问（手机控制台）
+
+Hivetty 在 Mac 上运行时，可以用手机浏览器给 Agent 派任务、看状态和最新回复、看 Diff 并通过或打回。
+
+1. 让手机能直接访问到这台 Mac。推荐在两台设备上都装 [Tailscale](https://tailscale.com) 并登录同一账号；同一 Wi-Fi 也可以。
+2. 打开「设置 → 远程访问」（或应用菜单「远程访问设置…」），开启并选择绑定地址。
+3. 点「添加设备」，用手机相机扫描二维码。二维码 5 分钟内有效，只能用一次。
+
+需要知道的几点：
+
+- **配对的设备等于完全控制这台 Mac。** 能给 Agent 发话，就能让它以你的身份执行任何操作。只配对你自己的设备，丢失设备后立即在设置里「移除」。
+- **直连是明文 HTTP。** 走 Tailscale 时由它加密；走普通局域网时，同一网络里的人可能嗅探到访问凭据和代码。
+- 远程访问默认关闭，只监听你选定的那一个地址（默认端口 `18090`）。
+- 手机上看到的是文字：Agent 的最新回复和屏幕文字，不是完整终端。合并、提交和创建 PR 仍在 Mac 上操作。
+- **新目录的信任确认。** Claude Code 在新目录（包括每个新 Worktree）里会先问「是否信任此目录」，默认选中「No, exit」。这时工作区显示「等你确认」，任务描述会先扣住；在手机上按 `↓` 再按 `↵ 回车` 选中「Yes, I trust this folder」后，任务才会发给 Agent。
+- **「允许 / 拒绝」按钮目前只支持 Claude Code。** 其他 Agent 请对照屏幕文字，用页面底部的按键应答。Claude Code 开着 auto mode 时大多数操作不会弹确认。
+- 升级到带这项功能的版本后，需要重启 daemon（或重启电脑）才会生效。
+
 ## 主要 HTTP / WebSocket API
 
 | 方法 | 路径 | 说明 |
@@ -144,6 +163,8 @@ hivettyctl workspaces archive <wid>                 # 归档/关闭工作区
 | GET / POST | `/api/v1/workspaces/{wid}/git/pr` | 查询或创建 GitHub Pull Request |
 | POST | `/api/v1/state/save` | 立即持久化会话快照 |
 | POST | `/api/v1/hook` | 接收 `hivettyctl hook` 上报的 Agent 状态事件 |
+| GET / PUT | `/api/v1/remote` | 查询 / 修改远程访问设置（仅限本机回环访问） |
+| POST / DELETE | `/api/v1/remote/pairing` · `/api/v1/remote/devices/{id}` | 生成一次性配对码 / 移除已配对设备（仅限本机回环访问） |
 
 ## Worktree 生命周期初始化（`.hivetty.json` / `.hivetty.local.json`）
 
@@ -183,6 +204,7 @@ hivetty/
 ├── update.go                  原生自动更新配置与偏好同步
 ├── cli_install.go             一键安装 CLI 到 PATH 与内置命令行分发
 ├── daemon_bootstrap.go        GUI 自动拉起 / 连接 hivettyd 与环境隔离
+├── remote_settings.go         设置弹窗「远程访问」分页：开关、绑定地址、配对二维码与设备列表
 ├── wsgui.go                   GUI 终端 WebSocket 连接、尺寸握手同步与 resize_echo 队列
 ├── mygo.json                  应用包配置（Hivetty / dev.hivetty.app）
 ├── resources/                 品牌标记、字标（logo*.svg）与桌面图标（icon.svg / icon.png）
@@ -194,6 +216,7 @@ hivetty/
 ├── ctl/                       控制面 CLI 命令（ls / split / run / capture / send / wait）
 ├── mcp/                       JSON-RPC 2.0 Stdio MCP Server
 ├── server/                    daemon HTTP + WebSocket + SSE 路由处理器
+├── remote/                    远程访问网关：设备配对、消息协议、本机管理接口与内嵌手机网页（web/）
 ├── cmd/
 │   ├── hivettyd/              headless daemon 入口
 │   └── hivettyctl/            CLI 客户端与 hook 子命令入口

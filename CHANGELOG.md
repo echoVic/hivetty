@@ -2,6 +2,16 @@
 
 All notable changes to Hivetty will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- **远程访问（手机控制台）**：在「设置 → 远程访问」开启后，手机扫码配对，即可在浏览器里查看各工作区状态与 Agent 的最新回复、新建任务、给 Agent 发消息、查看 Diff 并通过或打回（打回意见直接发给 Agent）。daemon 内置独立网关，默认关闭，只监听选定的单个地址；每台设备单独配对、可随时移除；校验 Host 与 Origin，握手通过前不发送任何数据。Claude Code 的权限确认可以在手机上直接「允许 / 拒绝」。推荐配合 Tailscale 使用；升级后需重启 daemon 才会启用。
+
+### Fixed
+
+- **新目录的信任确认不再吞掉预填的任务描述**：Claude Code 在新目录（包括每个新 Worktree）里会先询问是否信任该目录；此前预填的任务描述会被这个对话框吃掉。现在会等对话框处理完、终端重新就绪后再填入。
+
 ## [0.3.1] - 2026-11-28
 
 ### Changed
