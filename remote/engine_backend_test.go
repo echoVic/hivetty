@@ -22,7 +22,7 @@ func newEngineBackendForTest(t *testing.T) (*EngineBackend, *engine.WorkspaceMan
 		{Name: "cat", Bin: "cat", Desc: "回显 stdin"},
 		{Name: "sh", Bin: "sh", Desc: "测试用 sh"},
 		// 先输出一行让终端判定为就绪，再回显 stdin：新建任务时 daemon 等终端就绪后才投递任务描述。
-		{Name: "readycat", Bin: "sh", Args: []string{"-c", "echo agent-ready; exec cat"}, Desc: "先输出一行再回显 stdin"},
+		{Name: "readycat", Bin: "sh", Interactive: []string{"-c", "echo agent-ready; exec cat"}, Desc: "先输出一行再回显 stdin"},
 	})
 	t.Cleanup(wm.CloseAll)
 	return NewEngineBackend(wm), wm, dir

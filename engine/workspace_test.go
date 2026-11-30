@@ -7,6 +7,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/echoVic/hivetty/engine/pty"
+	"github.com/echoVic/hivetty/engine/vtscreen"
 )
 
 // newGitRepoForSessions 在临时目录里建一个带初始提交的 git 仓库，worktree 落在其兄弟目录（同属 t.TempDir）。
@@ -710,7 +713,7 @@ func TestPermissionLifecycleAndStaleKeys(t *testing.T) {
 
 // readyCatAgent 先输出一行（让终端判定为就绪），再回显 stdin。
 // cat 在行缓冲下：输入的字符先被终端回显一次，按回车后 cat 再原样输出一次。
-var readyCatAgent = Agent{Name: "readycat", Bin: "sh", Args: []string{"-c", "echo agent-ready; exec cat"}, Desc: "先输出一行再回显 stdin"}
+var readyCatAgent = Agent{Name: "readycat", Bin: "sh", Interactive: []string{"-c", "echo agent-ready; exec cat"}, Desc: "先输出一行再回显 stdin"}
 
 func TestCreateSubmitPromptPressesEnter(t *testing.T) {
 	wm := newWorkspaceTestManager(t, newGitRepoForSessions(t), readyCatAgent)
@@ -733,5 +736,59 @@ func TestCreateSubmitPromptPressesEnter(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	if n := count(pending.ID, "only-prefilled"); n != 1 {
 		t.Fatalf("默认只预填不提交，任务描述应只出现 1 次，实际 %d 次", n)
+	}
+}
+
+func TestStartupDialogVisibleOnlyLooksAtCurrentScreen(t *testing.T) {
+	dialog := "Quick safety check\n ❯ No, exit\n   Yes, I trust this folder\n\n Enter to confirm · Esc to cancel"
+	if !startupDialogVisible(dialog, 30) {
+		t.Fatal("当前屏幕上有信任目录对话框时应判定为可见")
+	}
+	if startupDialogVisible("❯ Try \"write a test\"\n  ? for shortcuts", 30) {
+		t.Fatal("普通输入界面不应被判定为对话框")
+	}
+	// 对话框已经滚出当前屏幕（留在回滚区里）时不算可见。
+	scrolled := dialog + strings.Repeat("\nline", 40)
+	if startupDialogVisible(scrolled, 30) {
+		t.Fatal("只留在回滚区里的对话框不应判定为可见")
+	}
+}
+
+// 新目录里 Claude Code 会先问「是否信任此目录」，默认选中「No, exit」。
+// 此时投递任务描述会被对话框吃掉，自动提交的回车还会直接选中「退出」。
+// 必须等用户回答完对话框，再投递并提交。
+func TestCreateHoldsPromptWhileStartupDialogIsShown(t *testing.T) {
+	if err := vtscreen.Register(); err != nil {
+		t.Skipf("libghostty-vt 不可用，无法读取当前屏幕: %v", err)
+	}
+	defer pty.SetScreenFactory(nil)
+
+	dialogAgent := Agent{Name: "trustdialog", Bin: "sh", Desc: "模拟启动时的信任目录对话框", Interactive: []string{"-c",
+		`printf 'Quick safety check\n > No, exit\n   Yes, I trust this folder\n'; read answer; printf '\033[2J\033[H'; echo dialog-answered; exec cat`}}
+	wm := newWorkspaceTestManager(t, newGitRepoForSessions(t), dialogAgent)
+	ws, err := wm.Create(CreateWorkspaceRequest{Agent: "trustdialog", Kind: WorkspaceKindLocal, Dir: t.TempDir(), Prompt: "held-task", SubmitPrompt: true})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	screen := func() string {
+		text, _ := wm.ScreenText(ws.ID, "", 100)
+		return text
+	}
+
+	// 终端静默 1.5 秒后本该投递；对话框还在，所以不能投递。
+	time.Sleep(4 * time.Second)
+	if text := screen(); strings.Contains(text, "held-task") || strings.Contains(text, "dialog-answered") {
+		t.Fatalf("对话框还在时不应投递任务描述，屏幕: %q", text)
+	}
+
+	// 用户回答对话框（在 Mac 上或手机上按键）。
+	if err := wm.Input(ws.ID, "", InputRequest{Data: "\r"}); err != nil {
+		t.Fatalf("Input: %v", err)
+	}
+	waitFor(t, 15*time.Second, "对话框关闭后任务描述被投递并提交", func() bool {
+		return strings.Count(screen(), "held-task") >= 2
+	})
+	if !strings.Contains(screen(), "dialog-answered") {
+		t.Fatalf("对话框应只收到用户的那一次回车，屏幕: %q", screen())
 	}
 }

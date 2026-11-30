@@ -395,6 +395,53 @@ const (
 	defaultRows = 30
 )
 
+// startupDialogMarkers 是 agent 启动时可能弹出的、必须由用户亲自回答的确认对话框的特征文字（小写）。
+var startupDialogMarkers = []string{
+	"yes, i trust this folder", // Claude Code：是否信任此目录（默认选中的是「No, exit」）
+}
+
+// startupDialogVisible 判断当前屏幕（文字的最后 rows 行）上是否正显示启动确认对话框。
+// 只看当前屏幕：对话框关闭后它的文字可能还留在回滚区里。
+func startupDialogVisible(screenText string, rows int) bool {
+	if rows <= 0 {
+		rows = defaultRows
+	}
+	text := strings.TrimRight(strings.ReplaceAll(screenText, "\r\n", "\n"), "\n \t")
+	current, _, _ := tailLinesText(text, rows)
+	current = strings.ToLower(current)
+	for _, marker := range startupDialogMarkers {
+		if strings.Contains(current, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// startupDialogTimeout 是等待用户回答启动确认对话框的最长时间，超时后放弃投递任务描述。
+const startupDialogTimeout = 30 * time.Minute
+
+// waitStartupDialogGone 等到终端当前屏幕上不再显示启动确认对话框。
+// waited 表示确实等过对话框；ok 为 false 表示超时或进程已退出。
+// 没有屏幕仿真器时读不到「当前屏幕」，无法判断，直接放行（保持原有行为）。
+func waitStartupDialogGone(ps *pty.Session, timeout time.Duration) (waited, ok bool) {
+	deadline := time.Now().Add(timeout)
+	for {
+		text, hasScreen := ps.ScreenText()
+		if !hasScreen {
+			return waited, true
+		}
+		_, rows := ps.Size()
+		if !startupDialogVisible(text, rows) {
+			return waited, true
+		}
+		waited = true
+		if exited, _ := ps.Exited(); exited || time.Now().After(deadline) {
+			return waited, false
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
 func bracketedPaste(text string) []byte {
 	return []byte("\x1b[200~" + text + "\x1b[201~")
 }
@@ -719,6 +766,15 @@ func (m *WorkspaceManager) Create(req CreateWorkspaceRequest) (*Workspace, error
 			if !ps.WaitForReady(1500*time.Millisecond, 20*time.Second) {
 				log.Printf("workspace %s: 等待终端就绪超时，放弃注入 prompt", id)
 				return
+			}
+			// 新目录里 agent 可能先弹出必须由用户回答的启动确认（Claude Code 的「是否信任此目录」，
+			// 默认选中「No, exit」）。此时投递会被对话框吃掉，自动提交的回车还会直接选中默认项。
+			// 等用户在 Mac 或手机上回答完，终端重新就绪后再投递。
+			if waited, ok := waitStartupDialogGone(ps, startupDialogTimeout); !ok {
+				log.Printf("workspace %s: 启动确认未处理，放弃注入 prompt", id)
+				return
+			} else if waited {
+				ps.WaitForReady(1500*time.Millisecond, 20*time.Second)
 			}
 			ps.Write(bracketedPaste(req.Prompt))
 			if req.SubmitPrompt {
