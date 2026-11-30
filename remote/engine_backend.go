@@ -1,0 +1,391 @@
+package remote
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/echoVic/hivetty/engine"
+)
+
+const (
+	maxDiffFileBytes   = 200 << 10
+	screenTextLines    = 200
+	eventCoalesceEvery = 200 * time.Millisecond
+)
+
+type permissionKeySet struct {
+	allow, deny []byte
+}
+
+// permissionKeys 是各 agent 权限确认提示的应答按键。只收录逐一实测过的 agent：
+// 表里没有的 agent，手机上不显示「允许 / 拒绝」，只显示权限内容。
+var permissionKeys = map[string]permissionKeySet{}
+
+var plainKeyBytes = map[string]string{
+	"enter": "\r", "esc": "\x1b", "up": "\x1b[A", "down": "\x1b[B", "ctrl-c": "\x03",
+}
+
+// EngineBackend 用 engine.WorkspaceManager 实现 Backend。
+type EngineBackend struct {
+	wm *engine.WorkspaceManager
+}
+
+func NewEngineBackend(wm *engine.WorkspaceManager) *EngineBackend {
+	return &EngineBackend{wm: wm}
+}
+
+// truncateUTF8 把 s 裁到最多 max 字节且不切断字符。
+func truncateUTF8(s string, max int) (string, bool) {
+	if len(s) <= max {
+		return s, false
+	}
+	cut := s[:max]
+	for len(cut) > 0 && !utf8.ValidString(cut) {
+		cut = cut[:len(cut)-1]
+	}
+	return cut, true
+}
+
+// firstLine 取第一条非空行，超过 maxRunes 个字符时截断并加省略号。
+func firstLine(s string, maxRunes int) string {
+	for _, line := range strings.Split(s, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if r := []rune(line); len(r) > maxRunes {
+			return string(r[:maxRunes]) + "…"
+		}
+		return line
+	}
+	return ""
+}
+
+func agentKey(info engine.WorkspaceInfo) string {
+	if a := strings.TrimSpace(info.DetectedAgent); a != "" {
+		return strings.ToLower(a)
+	}
+	return strings.ToLower(strings.TrimSpace(info.Agent))
+}
+
+func (b *EngineBackend) summarize(ws *engine.Workspace) (WorkspaceSummary, engine.WorkspaceInfo, string, *engine.PermissionRequest) {
+	info := ws.Info()
+	lastMsg, perm := ws.AgentReply()
+	repo := info.RepoRoot
+	if repo == "" {
+		repo = info.Dir
+	}
+	last := firstLine(lastMsg, 120)
+	if last == "" && info.LastNotify != nil {
+		last = firstLine(info.LastNotify.Body, 120)
+	}
+	return WorkspaceSummary{
+		WID: info.ID, Name: info.Name, Repo: filepath.Base(repo), Branch: info.Branch, Agent: info.Agent,
+		State: info.AgentState, StateDetail: info.StateReason.Detail, StateAt: info.StateReason.At,
+		LastLine: last, DiffAdd: info.DiffAdd, DiffDel: info.DiffDel,
+		ReviewState: info.ReviewState, Alive: info.Alive,
+	}, info, lastMsg, perm
+}
+
+func (b *EngineBackend) get(wid string) (*engine.Workspace, error) {
+	ws, err := b.wm.Get(wid)
+	if err != nil {
+		return nil, ErrNotFound
+	}
+	return ws, nil
+}
+
+// liveMain 返回工作区，并确认主终端还活着。
+func (b *EngineBackend) liveMain(wid string) (*engine.Workspace, error) {
+	ws, err := b.get(wid)
+	if err != nil {
+		return nil, err
+	}
+	term, err := ws.Terminal("")
+	if err != nil {
+		return nil, ErrTerminalExited
+	}
+	if exited, _ := term.PTY.Exited(); exited {
+		return nil, ErrTerminalExited
+	}
+	return ws, nil
+}
+
+func (b *EngineBackend) List() []WorkspaceSummary {
+	all := b.wm.List()
+	sort.Slice(all, func(i, j int) bool { return all[i].CreatedAt.Before(all[j].CreatedAt) })
+	out := make([]WorkspaceSummary, 0, len(all))
+	for _, ws := range all {
+		sum, _, _, _ := b.summarize(ws)
+		out = append(out, sum)
+	}
+	return out
+}
+
+func (b *EngineBackend) Detail(wid string) (WorkspaceDetail, error) {
+	ws, err := b.get(wid)
+	if err != nil {
+		return WorkspaceDetail{}, err
+	}
+	sum, info, lastMsg, perm := b.summarize(ws)
+	text, err := b.wm.ScreenText(wid, "", screenTextLines)
+	if err != nil {
+		return WorkspaceDetail{}, err
+	}
+	d := WorkspaceDetail{WorkspaceSummary: sum, LastMessage: lastMsg, ScreenText: text}
+	if perm != nil {
+		_, can := permissionKeys[agentKey(info)]
+		d.Permission = &PermissionView{Seq: perm.Seq, Tool: perm.Tool, Input: perm.Input, CanDecide: can}
+	}
+	return d, nil
+}
+
+type repoEntry struct {
+	RepoOption
+	path string
+}
+
+func repoID(path string) string {
+	sum := sha256.Sum256([]byte(path))
+	return hex.EncodeToString(sum[:6])
+}
+
+// repoEntries 列出手机上可选的仓库：daemon 的默认目录，加上现有工作区用过的仓库。
+func (b *EngineBackend) repoEntries() []repoEntry {
+	seen := map[string]bool{}
+	var out []repoEntry
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		p = filepath.Clean(p)
+		if seen[p] {
+			return
+		}
+		seen[p] = true
+		_, isGit := engine.DetectMainGitRoot(p)
+		out = append(out, repoEntry{RepoOption: RepoOption{ID: repoID(p), Name: filepath.Base(p), Git: isGit}, path: p})
+	}
+	add(b.wm.Orchestrator().RepoDir())
+	for _, ws := range b.wm.List() {
+		if ws.RepoRoot != "" {
+			add(ws.RepoRoot)
+		} else if ws.Kind == engine.WorkspaceKindLocal {
+			add(ws.Dir)
+		}
+	}
+	return out
+}
+
+func (b *EngineBackend) Options() Options {
+	opts := Options{Agents: []AgentOption{}, Repos: []RepoOption{}}
+	for _, a := range b.wm.Agents() {
+		if !a.Available {
+			continue
+		}
+		label := a.DisplayName
+		if label == "" {
+			label = a.Name
+		}
+		opts.Agents = append(opts.Agents, AgentOption{Name: a.Name, Label: label})
+	}
+	for _, r := range b.repoEntries() {
+		opts.Repos = append(opts.Repos, r.RepoOption)
+	}
+	return opts
+}
+
+func (b *EngineBackend) Create(req CreateRequest) (WorkspaceSummary, error) {
+	var repo *repoEntry
+	for _, r := range b.repoEntries() {
+		if r.ID == req.RepoID {
+			r := r
+			repo = &r
+			break
+		}
+	}
+	if repo == nil {
+		return WorkspaceSummary{}, fmt.Errorf("%w: 未知仓库", ErrBadParams)
+	}
+	known := false
+	for _, a := range b.wm.Agents() {
+		if a.Name == req.Agent && a.Available {
+			known = true
+		}
+	}
+	if !known {
+		return WorkspaceSummary{}, fmt.Errorf("%w: 未知 agent", ErrBadParams)
+	}
+	kind := engine.WorkspaceKindLocal
+	if req.Worktree && repo.Git {
+		kind = engine.WorkspaceKindWorktree
+	}
+	ws, err := b.wm.Create(engine.CreateWorkspaceRequest{
+		Name: firstLine(req.Prompt, 40), Agent: req.Agent, Kind: kind, Dir: repo.path,
+		// 远程派任务没有人在终端前按回车，所以预填后直接提交。
+		Prompt: req.Prompt, SubmitPrompt: true,
+	})
+	if err != nil {
+		return WorkspaceSummary{}, err
+	}
+	sum, _, _, _ := b.summarize(ws)
+	return sum, nil
+}
+
+func (b *EngineBackend) SendText(wid, text string) error {
+	if _, err := b.liveMain(wid); err != nil {
+		return err
+	}
+	return b.wm.Input(wid, "", engine.InputRequest{Data: text, Paste: true, Submit: true})
+}
+
+func (b *EngineBackend) SendKey(wid, key string, permissionSeq uint64) error {
+	ws, err := b.liveMain(wid)
+	if err != nil {
+		return err
+	}
+	if key == "allow" || key == "deny" {
+		set, ok := permissionKeys[agentKey(ws.Info())]
+		if !ok {
+			return fmt.Errorf("%w: 这个 agent 不支持在手机上直接应答", ErrBadParams)
+		}
+		keys := set.allow
+		if key == "deny" {
+			keys = set.deny
+		}
+		if err := b.wm.SendPermissionKeys(wid, permissionSeq, keys); err != nil {
+			if errors.Is(err, engine.ErrPermissionStale) {
+				return ErrStale
+			}
+			return err
+		}
+		return nil
+	}
+	data, ok := plainKeyBytes[key]
+	if !ok {
+		if len(key) != 1 || key[0] < '1' || key[0] > '9' {
+			return fmt.Errorf("%w: 不支持的按键", ErrBadParams)
+		}
+		data = key
+	}
+	return b.wm.Input(wid, "", engine.InputRequest{Data: data})
+}
+
+func (b *EngineBackend) Diff(wid string) (DiffView, error) {
+	if _, err := b.get(wid); err != nil {
+		return DiffView{}, err
+	}
+	res, err := b.wm.Diff(wid)
+	if err != nil {
+		return DiffView{}, err
+	}
+	view := DiffView{Files: make([]DiffFileView, 0, len(res.Files)), Add: res.Add, Del: res.Del, Err: res.Err}
+	for _, f := range res.Files {
+		text, cut := truncateUTF8(f.Content, maxDiffFileBytes)
+		view.Files = append(view.Files, DiffFileView{Path: f.Path, Add: f.Add, Del: f.Del, Text: text, Truncated: cut})
+	}
+	return view, nil
+}
+
+func (b *EngineBackend) Review(wid, verdict, note string) error {
+	if _, err := b.get(wid); err != nil {
+		return err
+	}
+	if verdict == "rejected" {
+		// 先确认能把意见送达，再改评审状态：终端已退出时不留下一个 agent 永远收不到的「已打回」。
+		if _, err := b.liveMain(wid); err != nil {
+			return err
+		}
+	}
+	if _, err := b.wm.SetReview(wid, verdict, note); err != nil {
+		return err
+	}
+	if verdict == "rejected" {
+		if _, err := b.wm.SendBack(wid, nil, note, true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Subscribe 把 daemon 事件翻译成三种协议事件，并把同一工作区的连续变化合并成每 200ms 一条，
+// 每条都携带当时最新的完整摘要。
+func (b *EngineBackend) Subscribe() (<-chan Event, func()) {
+	src, unsub := b.wm.SubscribeEvents()
+	out := make(chan Event, 64)
+	done := make(chan struct{})
+	go func() {
+		defer close(out)
+		tick := time.NewTicker(eventCoalesceEvery)
+		defer tick.Stop()
+		pending := map[string]bool{}
+		var order []string
+		emit := func(ev Event) bool {
+			select {
+			case out <- ev:
+				return true
+			case <-done:
+				return false
+			}
+		}
+		summary := func(wid string) (WorkspaceSummary, bool) {
+			ws, err := b.wm.Get(wid)
+			if err != nil {
+				return WorkspaceSummary{}, false
+			}
+			sum, _, _, _ := b.summarize(ws)
+			return sum, true
+		}
+		for {
+			select {
+			case <-done:
+				return
+			case ev, ok := <-src:
+				if !ok {
+					return
+				}
+				switch {
+				case ev.WorkspaceID == "":
+				case ev.Type == engine.EventWorkspaceArchived:
+					delete(pending, ev.WorkspaceID)
+					if !emit(Event{Type: "workspace.removed", Data: map[string]string{"wid": ev.WorkspaceID}}) {
+						return
+					}
+				case ev.Type == engine.EventWorkspaceCreated:
+					if sum, ok := summary(ev.WorkspaceID); ok && !emit(Event{Type: "workspace.added", Data: sum}) {
+						return
+					}
+				case !pending[ev.WorkspaceID]:
+					pending[ev.WorkspaceID] = true
+					order = append(order, ev.WorkspaceID)
+				}
+			case <-tick.C:
+				for _, wid := range order {
+					if !pending[wid] {
+						continue
+					}
+					if sum, ok := summary(wid); ok && !emit(Event{Type: "workspace.changed", Data: sum}) {
+						return
+					}
+				}
+				pending, order = map[string]bool{}, nil
+			}
+		}
+	}()
+	var once sync.Once
+	return out, func() {
+		once.Do(func() {
+			close(done)
+			unsub()
+		})
+	}
+}

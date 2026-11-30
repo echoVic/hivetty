@@ -1,0 +1,238 @@
+package remote
+
+import (
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/echoVic/hivetty/engine"
+)
+
+func newEngineBackendForTest(t *testing.T) (*EngineBackend, *engine.WorkspaceManager, string) {
+	t.Helper()
+	dir := t.TempDir()
+	orch, err := engine.New(dir)
+	if err != nil {
+		t.Fatalf("engine.New: %v", err)
+	}
+	wm := engine.NewWorkspaceManager(orch, []engine.Agent{
+		{Name: "cat", Bin: "cat", Desc: "回显 stdin"},
+		{Name: "sh", Bin: "sh", Desc: "测试用 sh"},
+		// 先输出一行让终端判定为就绪，再回显 stdin：新建任务时 daemon 等终端就绪后才投递任务描述。
+		{Name: "readycat", Bin: "sh", Args: []string{"-c", "echo agent-ready; exec cat"}, Desc: "先输出一行再回显 stdin"},
+	})
+	t.Cleanup(wm.CloseAll)
+	return NewEngineBackend(wm), wm, dir
+}
+
+func eventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	eventuallyWithin(t, 3*time.Second, what, cond)
+}
+
+func eventuallyWithin(t *testing.T, d time.Duration, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(d)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	t.Fatalf("等待超时: %s", what)
+}
+
+func newCatWorkspace(t *testing.T, wm *engine.WorkspaceManager, dir string) string {
+	t.Helper()
+	ws, err := wm.Create(engine.CreateWorkspaceRequest{Agent: "cat", Kind: engine.WorkspaceKindLocal, Dir: dir})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	return ws.ID
+}
+
+func TestEngineBackendSendTextShowsUpInDetail(t *testing.T) {
+	b, wm, dir := newEngineBackendForTest(t)
+	wid := newCatWorkspace(t, wm, dir)
+
+	if list := b.List(); len(list) != 1 || list[0].WID != wid || list[0].Agent != "cat" || !list[0].Alive {
+		t.Fatalf("List 应返回这个工作区: %+v", list)
+	}
+	if err := b.SendText(wid, "hello-remote"); err != nil {
+		t.Fatalf("SendText: %v", err)
+	}
+	eventually(t, "屏幕文字出现 hello-remote", func() bool {
+		d, err := b.Detail(wid)
+		return err == nil && strings.Contains(d.ScreenText, "hello-remote")
+	})
+	if err := b.SendKey(wid, "enter", 0); err != nil {
+		t.Fatalf("普通按键应可发送: %v", err)
+	}
+
+	if _, err := b.Detail("ws-nope"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("未知工作区应返回 ErrNotFound，实际 %v", err)
+	}
+	if err := b.SendText("ws-nope", "x"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("未知工作区应返回 ErrNotFound，实际 %v", err)
+	}
+}
+
+func TestEngineBackendPermissionDecisionIsGuarded(t *testing.T) {
+	b, wm, dir := newEngineBackendForTest(t)
+	wid := newCatWorkspace(t, wm, dir)
+	block := func() {
+		t.Helper()
+		if _, err := wm.ApplyHookEvent(engine.HookEvent{WorkspaceID: wid, State: engine.AgentStateBlocked, PermissionTool: "Bash", PermissionInput: "ls -la"}); err != nil {
+			t.Fatalf("ApplyHookEvent: %v", err)
+		}
+	}
+	block()
+
+	d, err := b.Detail(wid)
+	if err != nil || d.Permission == nil || d.Permission.Tool != "Bash" || d.Permission.Input != "ls -la" {
+		t.Fatalf("详情应带权限请求: %+v err=%v", d.Permission, err)
+	}
+	if d.Permission.CanDecide {
+		t.Fatal("按键表里没有的 agent 不应显示允许/拒绝")
+	}
+	if err := b.SendKey(wid, "allow", d.Permission.Seq); !errors.Is(err, ErrBadParams) {
+		t.Fatalf("按键表里没有的 agent 应拒绝 allow，实际 %v", err)
+	}
+
+	permissionKeys["cat"] = permissionKeySet{allow: []byte("ALLOWED\n"), deny: []byte("DENIED\n")}
+	t.Cleanup(func() { delete(permissionKeys, "cat") })
+
+	d, _ = b.Detail(wid)
+	if !d.Permission.CanDecide {
+		t.Fatal("按键表里有的 agent 应显示允许/拒绝")
+	}
+	if err := b.SendKey(wid, "allow", d.Permission.Seq+1); !errors.Is(err, ErrStale) {
+		t.Fatalf("序号不匹配应返回 ErrStale，实际 %v", err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	if cur, _ := b.Detail(wid); strings.Contains(cur.ScreenText, "ALLOWED") {
+		t.Fatalf("序号不匹配时终端不应收到按键: %q", cur.ScreenText)
+	}
+	if err := b.SendKey(wid, "allow", d.Permission.Seq); err != nil {
+		t.Fatalf("序号匹配应发送成功: %v", err)
+	}
+	eventually(t, "终端收到 ALLOWED", func() bool {
+		cur, _ := b.Detail(wid)
+		return strings.Contains(cur.ScreenText, "ALLOWED")
+	})
+
+	block()
+	d, _ = b.Detail(wid)
+	if err := b.SendKey(wid, "deny", d.Permission.Seq); err != nil {
+		t.Fatalf("deny 应发送成功: %v", err)
+	}
+	eventually(t, "终端收到 DENIED", func() bool {
+		cur, _ := b.Detail(wid)
+		return strings.Contains(cur.ScreenText, "DENIED")
+	})
+}
+
+func TestEngineBackendReviewRejectedSendsNoteToAgent(t *testing.T) {
+	b, wm, dir := newEngineBackendForTest(t)
+	wid := newCatWorkspace(t, wm, dir)
+
+	if err := b.Review(wid, "approved", ""); err != nil {
+		t.Fatalf("approved: %v", err)
+	}
+	if d, _ := b.Detail(wid); d.ReviewState != engine.ReviewApproved {
+		t.Fatalf("评审状态应为 approved，实际 %q", d.ReviewState)
+	}
+	if err := b.Review(wid, "rejected", "请把变量名改成-xyz"); err != nil {
+		t.Fatalf("rejected: %v", err)
+	}
+	eventually(t, "打回意见出现在终端", func() bool {
+		d, _ := b.Detail(wid)
+		return d.ReviewState == engine.ReviewRejected && strings.Contains(d.ScreenText, "请把变量名改成-xyz")
+	})
+}
+
+func TestEngineBackendCreateOnlyAcceptsKnownRepoAndAgent(t *testing.T) {
+	b, _, _ := newEngineBackendForTest(t)
+	opts := b.Options()
+	if len(opts.Repos) != 1 || opts.Repos[0].ID == "" || opts.Repos[0].Git {
+		t.Fatalf("应列出默认目录（非 git）: %+v", opts.Repos)
+	}
+	names := map[string]bool{}
+	for _, a := range opts.Agents {
+		names[a.Name] = true
+	}
+	if !names["cat"] || !names["sh"] || !names["readycat"] {
+		t.Fatalf("应列出可用 agent: %+v", opts.Agents)
+	}
+
+	if _, err := b.Create(CreateRequest{RepoID: "/etc", Agent: "cat", Prompt: "x"}); !errors.Is(err, ErrBadParams) {
+		t.Fatalf("不能把路径当 repo_id 传进来，实际 %v", err)
+	}
+	if _, err := b.Create(CreateRequest{RepoID: opts.Repos[0].ID, Agent: "rm", Prompt: "x"}); !errors.Is(err, ErrBadParams) {
+		t.Fatalf("未知 agent 应被拒绝，实际 %v", err)
+	}
+	sum, err := b.Create(CreateRequest{RepoID: opts.Repos[0].ID, Agent: "readycat", Worktree: true, Prompt: "task-from-phone"})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if sum.WID == "" || sum.Name != "task-from-phone" {
+		t.Fatalf("工作区名应取任务描述第一行: %+v", sum)
+	}
+	// 出现两次 = 终端回显一次 + 回车后 cat 输出一次，说明任务描述不只是预填，而是已经提交。
+	eventuallyWithin(t, 10*time.Second, "任务描述被提交给 agent", func() bool {
+		d, err := b.Detail(sum.WID)
+		return err == nil && strings.Count(d.ScreenText, "task-from-phone") >= 2
+	})
+}
+
+func TestEngineBackendSubscribeTranslatesEvents(t *testing.T) {
+	b, wm, dir := newEngineBackendForTest(t)
+	events, unsub := b.Subscribe()
+	defer unsub()
+
+	wid := newCatWorkspace(t, wm, dir)
+	seen := map[string]bool{}
+	wait := func(want string) {
+		t.Helper()
+		deadline := time.After(3 * time.Second)
+		for !seen[want] {
+			select {
+			case ev := <-events:
+				seen[ev.Type] = true
+				if ev.Type != "workspace.removed" {
+					if s, ok := ev.Data.(WorkspaceSummary); !ok || s.WID != wid {
+						t.Fatalf("%s 应携带完整摘要: %#v", ev.Type, ev.Data)
+					}
+				}
+			case <-deadline:
+				t.Fatalf("没有等到 %s，已收到 %v", want, seen)
+			}
+		}
+	}
+	wait("workspace.added")
+	if _, err := wm.ApplyHookEvent(engine.HookEvent{WorkspaceID: wid, State: engine.AgentStateWorking}); err != nil {
+		t.Fatal(err)
+	}
+	wait("workspace.changed")
+	if err := wm.Archive(wid); err != nil {
+		t.Fatalf("Archive: %v", err)
+	}
+	wait("workspace.removed")
+}
+
+func TestTruncateDiffAndFirstLine(t *testing.T) {
+	text, cut := truncateUTF8(strings.Repeat("好", 100000), maxDiffFileBytes)
+	if !cut || len(text) > maxDiffFileBytes {
+		t.Fatalf("超过 200 KB 应截断: len=%d cut=%v", len(text), cut)
+	}
+	if strings.ContainsRune(text, '�') {
+		t.Fatal("截断不应切坏 UTF-8 字符")
+	}
+	if text, cut := truncateUTF8("short", maxDiffFileBytes); cut || text != "short" {
+		t.Fatalf("短文本不应截断: %q %v", text, cut)
+	}
+	if got := firstLine("\n\n  第一行内容  \n第二行", 4); got != "第一行内…" {
+		t.Fatalf("firstLine 应取第一条非空行并按字符截断，实际 %q", got)
+	}
+}

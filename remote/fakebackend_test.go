@@ -1,0 +1,78 @@
+package remote
+
+import (
+	"fmt"
+	"sync"
+)
+
+// fakeBackend 记录调用并返回预设结果，供 handler 与网关测试使用。
+type fakeBackend struct {
+	mu     sync.Mutex
+	calls  []string
+	err    error
+	events chan Event
+	list   []WorkspaceSummary
+}
+
+func newFakeBackend() *fakeBackend {
+	return &fakeBackend{
+		events: make(chan Event, 16),
+		list:   []WorkspaceSummary{{WID: "ws-1", Name: "修复登录", State: "working", ReviewState: "none", Alive: true}},
+	}
+}
+
+func (f *fakeBackend) record(format string, args ...any) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, fmt.Sprintf(format, args...))
+	return f.err
+}
+
+func (f *fakeBackend) lastCall() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.calls) == 0 {
+		return ""
+	}
+	return f.calls[len(f.calls)-1]
+}
+
+func (f *fakeBackend) callCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.calls)
+}
+
+func (f *fakeBackend) List() []WorkspaceSummary { _ = f.record("List"); return f.list }
+
+func (f *fakeBackend) Detail(wid string) (WorkspaceDetail, error) {
+	err := f.record("Detail %s", wid)
+	return WorkspaceDetail{WorkspaceSummary: WorkspaceSummary{WID: wid}, ScreenText: "屏幕"}, err
+}
+
+func (f *fakeBackend) Create(req CreateRequest) (WorkspaceSummary, error) {
+	err := f.record("Create %s %s %v %s", req.RepoID, req.Agent, req.Worktree, req.Prompt)
+	return WorkspaceSummary{WID: "ws-new", Name: req.Prompt}, err
+}
+
+func (f *fakeBackend) SendText(wid, text string) error { return f.record("SendText %s %s", wid, text) }
+
+func (f *fakeBackend) SendKey(wid, key string, seq uint64) error {
+	return f.record("SendKey %s %s %d", wid, key, seq)
+}
+
+func (f *fakeBackend) Diff(wid string) (DiffView, error) {
+	err := f.record("Diff %s", wid)
+	return DiffView{Files: []DiffFileView{{Path: "a.go", Add: 1, Text: "+x"}}, Add: 1}, err
+}
+
+func (f *fakeBackend) Review(wid, verdict, note string) error {
+	return f.record("Review %s %s %s", wid, verdict, note)
+}
+
+func (f *fakeBackend) Options() Options {
+	_ = f.record("Options")
+	return Options{Agents: []AgentOption{{Name: "claude", Label: "Claude Code"}}, Repos: []RepoOption{{ID: "r1", Name: "hivetty", Git: true}}}
+}
+
+func (f *fakeBackend) Subscribe() (<-chan Event, func()) { return f.events, func() {} }
