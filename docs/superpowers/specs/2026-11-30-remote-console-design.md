@@ -1,0 +1,323 @@
+# 远程控制台（手机 Web）设计
+
+- 日期：2026-11-30
+- 状态：待评审
+- 目标版本：0.4.0
+
+## 1. 目标
+
+Hivetty 在 Mac 上运行时，用户能在手机浏览器里：
+
+1. 给工作区里的 agent 派任务（新建任务、给已有 agent 发话）。
+2. 看任务状态（进行中、等确认、做完、出错）和 agent 的最新回复。
+3. 做评审（看 diff，通过或打回，打回意见用自然语言发回 agent）。
+
+### 不在第一版范围内
+
+- 中继服务与端到端加密（第二版）。
+- 推送通知。
+- 完整的交互终端、原始终端流。
+- 行级批注。
+- 在手机上合并、提交、创建 PR、归档工作区。
+- 手输仓库路径。
+- 一部手机管理多台 Mac。
+
+## 2. 已确认的决策
+
+| 问题 | 决策 |
+|---|---|
+| 远程入口 | 手机浏览器 Web 控制台 |
+| 网络通路 | 第一版直连（Tailscale、局域网、VPN 任选），协议预留中继 |
+| 终端形态 | 只看文字摘要，不渲染终端 |
+| 评审范围 | 看 diff，通过或打回，打回意见为自然语言 |
+| 通知 | 第一版不推送 |
+| 网关位置 | 内置在 daemon 中，独立监听端口 |
+
+## 3. 架构
+
+```
+手机浏览器 ──(Tailscale / 局域网)──▶ hivetty -daemon
+                                     ├─ 127.0.0.1:18080   现有 API，供 GUI 使用，不变
+                                     └─ <绑定 IP>:18090   远程网关（新增）
+                                          ├─ GET /        内嵌手机网页
+                                          ├─ POST /pair   用配对码换设备 token
+                                          └─ GET /ws      WebSocket：握手、请求/响应、事件推送
+                                                  └─ 进程内调用 WorkspaceManager
+```
+
+选择内置网关而不是给现有 `/api/v1` 加 token 对外开放，原因是现有 API 包含原始终端 WebSocket、执行命令、git 写操作等，暴露面过大；内置网关只开放清单内的方法。选择内置而不是独立进程，原因是少一个需要拉起、保活和升级的常驻进程，GUI 关闭后仍可用。
+
+### 3.1 新增 `remote/` 包
+
+| 文件 | 职责 | 依赖 |
+|---|---|---|
+| `config.go` | 读写远程访问配置（开关、绑定地址、端口、主机名白名单、daemon 密钥对） | 文件系统 |
+| `devices.go` | 配对码的生成、校验与过期；设备 token 的签发、哈希校验、吊销 | `config.go` |
+| `protocol.go` | 消息类型、握手、方法分发；只依赖 `Conn` 接口 | 无 |
+| `handlers.go` | 每个协议方法到 `Backend` 接口的映射、大小上限、权限按键核对 | `protocol.go` |
+| `gateway.go` | HTTP 监听的启停与重试、Host/Origin 校验、WebSocket 升级后适配成 `Conn` | 以上全部 |
+| `web/` | 手机网页静态文件，`go:embed` 打包 | 无 |
+
+两个关键接口：
+
+```go
+// Conn 是一条已建立的双向消息通道。直连时由 WebSocket 实现；
+// 第二版中继由「中继连接 + 端到端解密」实现，协议与业务代码不变。
+type Conn interface {
+    ReadJSON(ctx context.Context, v any) error
+    WriteJSON(ctx context.Context, v any) error
+    Close(reason string) error
+}
+
+// Backend 是网关对 daemon 的全部依赖，由 *engine.WorkspaceManager 的薄适配实现，
+// 测试中用假实现替换。
+type Backend interface {
+    List() []WorkspaceSummary
+    Detail(wid string) (WorkspaceDetail, error)
+    Create(req CreateRequest) (WorkspaceSummary, error)
+    SendText(wid, text string) error
+    SendKey(wid, key string, permissionSeq uint64) error
+    Diff(wid string) (DiffView, error)
+    Review(wid, verdict, note string) error
+    Agents() []AgentOption
+    Repos() []RepoOption
+    Subscribe() (<-chan Event, func())
+}
+```
+
+### 3.2 接入 daemon
+
+- `daemon_bootstrap.go` 的 `runDaemonMode` 与 `startEmbeddedDaemon`、`cmd/hivettyd/main.go` 在创建 `WorkspaceManager` 后调用 `remote.Start(ctx, backend, cfgPath)`。配置为开启时启动监听。
+- 配置文件路径：`~/Library/Application Support/hivetty/remote-<listenAddr>.json`，与现有 `daemon-<listenAddr>.json` 同目录，权限 `0600`。
+- 本地 API 新增管理接口，仅接受来自回环地址的请求：
+
+| 方法与路径 | 作用 |
+|---|---|
+| `GET /api/v1/remote` | 当前状态：是否开启、绑定地址、是否监听成功及失败原因、设备列表、可选的本机 IP |
+| `PUT /api/v1/remote` | 修改开关、绑定地址、端口、主机名白名单 |
+| `POST /api/v1/remote/pairing` | 生成一次性配对码，返回配对 URL |
+| `DELETE /api/v1/remote/devices/{id}` | 吊销设备 |
+
+### 3.3 daemon 侧的两处配套改动
+
+**屏幕文字。** 现有 `WorkspaceManager.Output` 是对原始字节流去 ANSI，全屏 TUI 会得到乱码。给 `pty.ScreenEmulator` 接口增加 `Text() string`，`engine/vtscreen` 转调 MyGo `Terminal.Text()`（返回屏幕与回滚区的渲染后文字）。`pty.Session` 新增 `ScreenText()`：有无头镜像时用 `Text()`，否则回退到现有去 ANSI 路径。
+
+**保留 hooks 全文。** `engine/hooks.go` 目前把 `last_assistant_message` 和通知内容截成 80 个字符用于桌面通知。改为：
+
+- `HookEvent` 增加 `FullMessage`（最后一条回复全文，上限 32 KB）与 `PermissionTool`、`PermissionInput`（权限请求的工具名与参数摘要，摘要上限 2 KB）。
+- 工作区状态增加 `LastAgentMessage` 与 `Permission{Seq, Tool, Input, At}`。每收到一次 `PermissionRequest`，`Seq` 加一；状态离开 `blocked` 时清空。
+- 这两个字段不写入持久化状态文件，只在内存中保留。
+- 现有 80 字符截断的通知行为不变。
+
+### 3.4 GUI 设置
+
+设置弹窗（`font.go` 的 `fontSettingsModal`）的分段控件增加第三项「远程访问」，新文件 `remote_settings.go`：
+
+- 开关。
+- 绑定地址下拉：列出本机非回环 IPv4 地址，标注类型（`100.64.0.0/10` 标为 Tailscale，私有网段标为局域网）。选择局域网地址时显示警告：「同一网络内的其他人可能嗅探到访问凭据和代码，建议使用 Tailscale」。
+- 监听状态与失败原因。
+- 「添加设备」：调用配对接口，显示二维码与可复制的链接，倒计时 5 分钟。二维码用 `rsc.io/qr` 生成位图。
+- 已配对设备列表：设备名、配对时间、最近使用时间、吊销按钮。
+
+## 4. 协议与安全
+
+### 4.1 配对
+
+1. 用户在 Mac 上点「添加设备」。daemon 生成 128 位随机配对码，内存中保存，5 分钟过期，单次有效。同一时间只保留最新的一个配对码。
+2. 二维码内容：`http://<绑定地址>:<端口>/#pair=<配对码>&pk=<daemon 公钥>`。参数在 URL 片段中，不会发送给服务器，也不进日志。
+3. 手机打开页面，页面读取片段后立即从地址栏清除，向 `POST /pair` 提交 `{code, device_name}`。
+4. daemon 校验配对码，签发 256 位随机设备 token，返回 `{device_id, token}`。daemon 只保存 token 的 SHA-256、设备名、配对时间。
+5. 页面把 token 与 daemon 公钥存入 `localStorage`。
+
+daemon 公钥：首次启用远程访问时生成 X25519 密钥对，私钥存配置文件。第一版不使用，仅随配对下发，使第二版启用中继时无需重新配对。
+
+`POST /pair` 的限速：每个来源 IP 每分钟最多 5 次；配对码校验失败 5 次后该配对码作废。
+
+### 4.2 握手
+
+WebSocket 建立后，客户端的第一条消息必须是：
+
+```json
+{"type":"hello","v":1,"token":"<设备 token>","features":[]}
+```
+
+- 5 秒内未收到合法 `hello`，关闭连接。握手通过之前 daemon 不发送任何数据。
+- 通过后回复 `{"type":"ready","v":1,"features":[...],"server":{"version":"0.4.0"}}`。
+- token 不匹配：回复 `{"type":"error","code":"unauthorized"}` 并关闭。每个来源 IP 连续失败 10 次后，拒绝该 IP 的新连接 1 分钟。
+- 协议版本不支持：回复 `{"type":"error","code":"version_unsupported","min":1,"max":1}` 并关闭。
+- token 比较使用常数时间比较。
+
+### 4.3 消息
+
+```json
+// 请求
+{"id":7,"method":"workspace.detail","params":{"wid":"ws-80ed7d39"}}
+// 响应
+{"id":7,"result":{...}}
+{"id":7,"error":{"code":"not_found","message":"工作区不存在"}}
+// 推送
+{"event":"workspace.changed","data":{"wid":"ws-80ed7d39"}}
+```
+
+方法清单（不在清单内的方法返回 `unknown_method`）：
+
+| 方法 | 参数 | 结果 |
+|---|---|---|
+| `workspaces.list` | 无 | 工作区摘要数组 |
+| `workspace.detail` | `wid` | 详情：摘要 + `last_message` + `permission` + `screen_text` |
+| `workspace.create` | `repo_id`、`agent`、`worktree`、`prompt` | 新工作区摘要 |
+| `workspace.send` | `wid`、`text` | 空 |
+| `workspace.key` | `wid`、`key`、可选 `permission_seq` | 空 |
+| `workspace.diff` | `wid` | 文件列表，每项含路径、增删行数、diff 文本、是否截断 |
+| `workspace.review` | `wid`、`verdict`（`approved`/`rejected`）、`note` | 空 |
+| `options.get` | 无 | 可选的 agent 列表与仓库列表 |
+
+工作区摘要字段：`wid`、`name`、`repo`、`branch`、`agent`、`state`（`working`/`blocked`/`done`/`idle`/`error`）、`state_detail`、`state_at`、`last_line`（最后一句话，单行，120 字符以内）、`diff_add`、`diff_del`、`review_state`、`alive`。
+
+事件：
+
+| 事件 | 触发 | 数据 |
+|---|---|---|
+| `workspace.changed` | 状态、通知、评审状态、diff 统计变化 | 完整的工作区摘要 |
+| `workspace.added` | 新建 | 完整的工作区摘要 |
+| `workspace.removed` | 归档 | `wid` |
+
+由现有 `WorkspaceManager.SubscribeEvents` 的事件映射而来。屏幕文字不随事件推送，页面在详情页打开时、收到该工作区的 `workspace.changed` 时拉取，并做 1 秒节流。
+
+方法到现有能力的映射：
+
+- `workspace.send` → `WorkspaceManager.Input`，`Paste: true, Submit: true`，目标为工作区的 agent 终端。
+- `workspace.key` → `Input` 写入对应的按键序列。`key` 只接受 `enter`、`esc`、`up`、`down`、`ctrl-c`、`1` 至 `9`、`allow`、`deny`。
+- `workspace.review` → `approved` 调用 `SetReview`；`rejected` 调用 `SetReview` 后再调用 `SendBack(wid, nil, note, true)`。`rejected` 时 `note` 不能为空。
+- `workspace.create` → `WorkspaceManager.Create`。`repo_id` 是 `options.get` 返回的仓库条目标识，由 daemon 解析为路径，客户端不能传任意路径。
+- `options.get` 的仓库列表：daemon 的默认仓库加上现有工作区的 `RepoRoot` 去重。
+
+### 4.4 权限确认按钮
+
+`workspace.key` 的 `allow` 与 `deny`：
+
+1. 必须带 `permission_seq`。`Backend.SendKey` 在工作区锁内核对它等于当前的 `Permission.Seq` 且状态仍为 `blocked`，核对与写入按键是同一个临界区；不满足时返回 `ErrStale`，不发任何按键，handler 映射为 `stale`。
+2. 按 agent 查按键表得到要发送的序列。按键表只包含实现时逐一验证过的 agent。
+3. 工作区详情里的 `permission` 对象带 `can_decide` 字段：agent 在按键表中时为 `true`，页面才显示「允许 / 拒绝」；否则只显示权限内容，由用户用按键栏自行操作。
+
+实现时的验证步骤：对 Claude Code 与 Codex 分别触发一次真实的权限确认，记录确认提示的选项与对应按键，写入按键表并附测试。验证不了的 agent 不进表。
+
+### 4.5 防护
+
+- 默认关闭。只监听用户选定的单个 IP，不监听 `0.0.0.0`。
+- Host 校验：HTTP 请求与 WebSocket 升级的 `Host` 必须是 `<绑定 IP>:<端口>` 或配置的主机名白名单之一，否则 403。白名单默认为空，为以后接 `tailscale serve` 预留。
+- Origin 校验：WebSocket 升级与 `POST /pair` 的 `Origin` 必须与 `Host` 同源。
+- 响应头：`Content-Security-Policy: default-src 'self'; connect-src 'self'`，`X-Content-Type-Options: nosniff`，`Referrer-Policy: no-referrer`，`Cache-Control: no-store`（`/pair` 与 `/ws`）。
+- 入站消息上限 64 KB。每个连接每秒最多 20 个请求。
+- 吊销设备时，关闭该设备的全部现有连接。
+
+### 4.6 已知限制
+
+- **配对设备等于完全控制。** 能给 agent 发话就能让它以用户身份在 Mac 上执行任意操作。设备 token 的分量等同于 Mac 的登录权限。设置页在「添加设备」处写明这一点。
+- **直连是明文 HTTP。** 经 Tailscale 时由 WireGuard 加密；经普通局域网时，同网络的人可以嗅探 token 与代码。第一版以设置页警告的方式处理，应用层加密随第二版中继一起做。
+- **`http://IP` 不是安全上下文。** 浏览器不提供 Service Worker、Web Push 与 `crypto.subtle`。因此第一版没有离线能力和推送；第二版中继的网页由 HTTPS 提供，不受此限。
+
+## 5. 手机页面
+
+单页应用，原生 JS 与 CSS，无构建步骤，中文界面，跟随系统深浅色。提供 `manifest.webmanifest`，可添加到主屏幕。
+
+### 5.1 页面
+
+**列表（首页）**
+- 分组排序：等你处理（`blocked`、`error`）→ 做完待评审（`done` 且有改动、未评审）→ 进行中（`working`）→ 其余。组内按 `state_at` 倒序。
+- 卡片：名称、仓库与分支、agent、状态、最后一句话、增删行数。
+- 顶部：连接状态；右上角「新建任务」。
+
+**详情**
+- 状态条：状态、持续时间、原因。
+- 权限卡片（仅 `blocked` 且有 `permission` 时）：工具名、参数摘要；`can_decide` 为真时显示「允许 / 拒绝」。
+- 最新回复：`last_message` 全文，纯文本，保留换行。为空时不显示该区块。
+- 屏幕文字：默认折叠；没有 `last_message` 时默认展开。等宽字体，横向滚动，只取最后 200 行。
+- 按键栏：回车、Esc、上、下、Ctrl+C。
+- 输入框与发送按钮。
+- 「查看改动」按钮，带增删行数。
+
+**改动与评审**
+- 文件列表，带增删行数；点开显示带颜色的统一格式 diff。
+- 单个文件 diff 超过 200 KB 时只返回前 200 KB，并标记截断，页面提示到 Mac 上查看。
+- 底部：「通过」「打回」。打回弹出输入框，内容必填。
+
+**新建任务**
+- 仓库（下拉，来自 `options.get`）、agent（下拉）、是否开独立 worktree（git 仓库默认开）、任务描述（必填）。
+- 分支名由 daemon 按现有规则自动生成。
+
+### 5.2 客户端行为
+
+- 启动：有配对片段则走配对；有 token 则连接；都没有则显示「请在 Mac 上的 Hivetty 设置中添加设备并扫码」。
+- 断线重连：间隔 1、2、4、8 秒，之后固定 15 秒。重连成功后重新拉取列表与当前页数据。
+- 请求超时 15 秒，显示可重试的错误。
+- 收到 `unauthorized`：清除本地 token，显示「此设备已被移除，请重新配对」。
+- 收到 `version_unsupported`：提示刷新页面。
+- 所有来自 daemon 的文本用 `textContent` 写入，不拼 HTML。
+
+## 6. 错误处理
+
+| 情况 | 处理 |
+|---|---|
+| 端口被占用，或绑定的 IP 不存在 | 网关启动失败不影响 daemon。每 10 秒重试一次，成功后自动恢复。失败原因通过 `GET /api/v1/remote` 给到 GUI |
+| 配置文件损坏 | 按「远程访问关闭」处理，记日志，不删除也不覆盖原文件，直到用户在 GUI 中重新保存 |
+| 连接的发送队列积压 | 每连接队列上限 256 条，满则关闭连接，客户端重连后整体刷新 |
+| 工作区不存在或已归档 | 返回 `not_found` |
+| agent 终端已退出 | `workspace.send` 与 `workspace.key` 返回 `terminal_exited` |
+| 权限请求已变化 | 返回 `stale`，页面刷新详情 |
+| daemon 关闭 | 网关随 `ctx` 取消而关闭，连接收到正常关闭帧 |
+
+错误码：`unauthorized`、`version_unsupported`、`unknown_method`、`bad_params`、`not_found`、`terminal_exited`、`stale`、`rate_limited`、`too_large`、`internal`。
+
+## 7. 测试
+
+**`remote` 包单测**
+- 配对码：单次有效；过期失效；失败 5 次作废；新配对码使旧的失效。
+- 设备：配置文件中只有 token 哈希；吊销后 token 失效且现有连接被关闭。
+- 握手：通过前不写任何数据；5 秒超时关闭；token 错误返回 `unauthorized`；版本不支持返回 `version_unsupported`；连续失败后限速。
+- 分发：未知方法、参数缺失、消息过大。
+- 每个 handler 对假 `Backend` 的调用与结果映射。
+- `workspace.key`：`allow`/`deny` 缺少 `permission_seq` 返回 `bad_params`；`Backend.SendKey` 返回 `ErrStale` 时映射为 `stale`；不在允许列表里的 `key` 返回 `bad_params`。
+- `workspace.review`：`rejected` 且 `note` 为空返回 `bad_params`；非空时先设评审状态再发回。
+- 协议层全部用内存 `Conn` 测试。
+
+**网关集成测试**
+- 用 `httptest` 启动网关，用真实 WebSocket 客户端走完整流程：配对、握手、列表、发消息、收到事件。
+- Host 不在允许范围返回 403；Origin 不同源时拒绝升级。
+- 绑定失败后重试成功。
+
+**daemon 侧**
+- `vtscreen`：喂入含光标移动、清屏、备用屏幕的序列，断言 `Text()` 结果。
+- `pty.Session.ScreenText`：无镜像时回退到去 ANSI 路径。
+- hooks：`Stop` 保留回复全文且通知仍截成 80 字符；`PermissionRequest` 递增 `Seq`；离开 `blocked` 后清空 `Permission`。
+- `Backend` 适配层的 `SendKey`：`permission_seq` 不匹配或状态非 `blocked` 时返回 `ErrStale`，且终端没有收到任何字节。
+- 本地管理接口：非回环来源被拒绝。
+
+**GUI**
+- 用现有 MyGo 测试方式测「远程访问」分页：开关、局域网地址的警告、配对码显示、设备列表与吊销。
+
+**网页**
+- 在手机尺寸的浏览器里按验收清单逐页走查。
+- 发版前由用户用真手机扫码实测一次。
+
+## 8. 交付顺序
+
+1. `remote` 包：配置、设备、协议、handler、网关；本地管理接口；接入两条 daemon 启动路径。
+2. daemon 配套：`ScreenText`、hooks 全文与权限信息；权限按键表的验证。
+3. 手机网页四个页面。
+4. GUI「远程访问」设置分页与二维码。
+5. README、CHANGELOG，按 0.4.0 发版。
+
+升级说明：远程网关在 daemon 进程内，用户升级后需要重启 daemon 才生效。
+
+## 9. 第二版方向（不属于本设计的实现范围）
+
+- 中继：daemon 主动连到中继服务，手机通过 HTTPS 页面连中继。用配对时下发的 daemon 公钥做 Noise `NK` 握手，中继只转发密文。实现 `Conn` 接口即可接入现有协议层。
+- 有了 HTTPS 之后的 Web Push 通知。
+- 通过 hook 等待手机决定的权限确认方式，替代发按键。
+
+## 10. 参考
+
+- Paseo（`getpaseo/paseo`）：daemon 加 WebSocket，直连与中继共用协议，配对链接片段携带 daemon 公钥，握手完成前不处理应用消息，Host 白名单防 DNS 重绑定。
+- VibeTunnel（`amantus-ai/vibetunnel`）：直连为主，可由 `tailscale serve` 代理出 HTTPS，daemon 只监听回环地址。
+- Happy（`slopus/happy`）：仅中继，服务器存客户端加密后的数据。
