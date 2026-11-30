@@ -85,3 +85,16 @@ func TestWebAppUsesProtocolNames(t *testing.T) {
 		t.Fatal("握手应声明协议版本 1")
 	}
 }
+
+// 走查时发现的两个问题的回归保护：
+// 1. 浏览器会自动请求 /favicon.ico，页面必须自己声明图标，否则控制台里一直有一个 404。
+// 2. agent 持续输出时状态不变、daemon 不发事件，页面必须定时刷新，否则屏幕文字会停在旧内容。
+func TestWebPageDeclaresIconAndPolls(t *testing.T) {
+	if html := readAsset(t, "index.html"); !strings.Contains(html, `<link rel="icon" href="data:,">`) {
+		t.Fatal("index.html 应声明一个空图标，避免浏览器请求 /favicon.ico")
+	}
+	js := readAsset(t, "app.js")
+	if !strings.Contains(js, "setInterval(") || !strings.Contains(js, "document.hidden") {
+		t.Fatal("app.js 应在页面可见时定时刷新当前页面的数据")
+	}
+}

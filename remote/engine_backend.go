@@ -168,12 +168,17 @@ func (b *EngineBackend) repoEntries() []repoEntry {
 			return
 		}
 		p = filepath.Clean(p)
-		if seen[p] {
+		// 同一个目录经符号链接可以有多种写法（macOS 的 /tmp 与 /private/tmp），按解析后的真实路径去重。
+		key := p
+		if resolved, err := filepath.EvalSymlinks(p); err == nil {
+			key = resolved
+		}
+		if seen[key] {
 			return
 		}
-		seen[p] = true
+		seen[key] = true
 		_, isGit := engine.DetectMainGitRoot(p)
-		out = append(out, repoEntry{RepoOption: RepoOption{ID: repoID(p), Name: filepath.Base(p), Git: isGit}, path: p})
+		out = append(out, repoEntry{RepoOption: RepoOption{ID: repoID(key), Name: filepath.Base(p), Git: isGit}, path: p})
 	}
 	add(b.wm.Orchestrator().RepoDir())
 	for _, ws := range b.wm.List() {

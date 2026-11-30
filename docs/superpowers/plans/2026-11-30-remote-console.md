@@ -2367,6 +2367,8 @@ package remote
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -2601,6 +2603,38 @@ func TestTruncateDiffAndFirstLine(t *testing.T) {
 		t.Fatalf("firstLine 应取第一条非空行并按字符截断，实际 %q", got)
 	}
 }
+
+// 同一个目录经符号链接可以有两种写法（macOS 上 /tmp 就是指向 /private/tmp 的链接），
+// 仓库列表里只能出现一次。
+func TestEngineBackendOptionsDedupesSymlinkedRepos(t *testing.T) {
+	base := t.TempDir()
+	realDir := filepath.Join(base, "real-repo")
+	if err := os.MkdirAll(realDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "link-repo")
+	if err := os.Symlink(realDir, link); err != nil {
+		t.Skipf("无法创建符号链接: %v", err)
+	}
+	orch, err := engine.New(link)
+	if err != nil {
+		t.Fatalf("engine.New: %v", err)
+	}
+	wm := engine.NewWorkspaceManager(orch, []engine.Agent{{Name: "cat", Bin: "cat", Desc: "回显 stdin"}})
+	t.Cleanup(wm.CloseAll)
+	if _, err := wm.Create(engine.CreateWorkspaceRequest{Agent: "cat", Kind: engine.WorkspaceKindLocal, Dir: realDir}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	b := NewEngineBackend(wm)
+	repos := b.Options().Repos
+	if len(repos) != 1 {
+		t.Fatalf("同一个目录只应列出一次，实际 %+v", repos)
+	}
+	if _, err := b.Create(CreateRequest{RepoID: repos[0].ID, Agent: "cat", Prompt: "x"}); err != nil {
+		t.Fatalf("用列表里的仓库应能新建任务: %v", err)
+	}
+}
 ```
 
 Run: `go test -count=1 ./remote/ -run 'TestEngineBackend|TestTruncateDiff'`
@@ -2779,12 +2813,17 @@ func (b *EngineBackend) repoEntries() []repoEntry {
 			return
 		}
 		p = filepath.Clean(p)
-		if seen[p] {
+		// 同一个目录经符号链接可以有多种写法（macOS 的 /tmp 与 /private/tmp），按解析后的真实路径去重。
+		key := p
+		if resolved, err := filepath.EvalSymlinks(p); err == nil {
+			key = resolved
+		}
+		if seen[key] {
 			return
 		}
-		seen[p] = true
+		seen[key] = true
 		_, isGit := engine.DetectMainGitRoot(p)
-		out = append(out, repoEntry{RepoOption: RepoOption{ID: repoID(p), Name: filepath.Base(p), Git: isGit}, path: p})
+		out = append(out, repoEntry{RepoOption: RepoOption{ID: repoID(key), Name: filepath.Base(p), Git: isGit}, path: p})
 	}
 	add(b.wm.Orchestrator().RepoDir())
 	for _, ws := range b.wm.List() {
@@ -3044,6 +3083,7 @@ git commit -m "feat(remote): implement backend on top of the workspace manager"
 <meta name="color-scheme" content="light dark">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>Hivetty 远程控制台</title>
+<link rel="icon" href="data:,">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="stylesheet" href="app.css">
 </head>
@@ -4595,6 +4635,19 @@ func TestWebAppUsesProtocolNames(t *testing.T) {
 		t.Fatal("握手应声明协议版本 1")
 	}
 }
+
+// 走查时发现的两个问题的回归保护：
+// 1. 浏览器会自动请求 /favicon.ico，页面必须自己声明图标，否则控制台里一直有一个 404。
+// 2. agent 持续输出时状态不变、daemon 不发事件，页面必须定时刷新，否则屏幕文字会停在旧内容。
+func TestWebPageDeclaresIconAndPolls(t *testing.T) {
+	if html := readAsset(t, "index.html"); !strings.Contains(html, `<link rel="icon" href="data:,">`) {
+		t.Fatal("index.html 应声明一个空图标，避免浏览器请求 /favicon.ico")
+	}
+	js := readAsset(t, "app.js")
+	if !strings.Contains(js, "setInterval(") || !strings.Contains(js, "document.hidden") {
+		t.Fatal("app.js 应在页面可见时定时刷新当前页面的数据")
+	}
+}
 ```
 
 Run: `go test -count=1 ./remote/ -run TestWeb`
@@ -4715,6 +4768,7 @@ label { display: block; margin: 14px 0 6px; font-size: 13px; color: var(--muted)
   const state = { conn: 'connecting', notice: '', list: [], route: { name: 'list' }, detail: null, diff: null, options: null, drafts: {}, screenOpen: {} };
   const pending = new Map();
   let ws = null, nextId = 1, retry = 0, retryTimer = null, detailTimer = null, toastTimer = null;
+  let detailJSON = '', renderedRoute = '', pollTick = 0;
 
   // h 创建元素。子节点里的字符串一律成为文本节点，daemon 发来的内容不会被当成 HTML 解析。
   function h(tag, attrs, ...kids) {
@@ -4841,6 +4895,15 @@ label { display: block; margin: 14px 0 6px; font-size: 13px; color: var(--muted)
       .catch((e) => toast(e.message || '加载失败'));
   }
 
+  function refreshList() {
+    rpc('workspaces.list').then((list) => {
+      const fresh = JSON.stringify(list || []);
+      if (fresh === JSON.stringify(state.list)) return;
+      state.list = list || [];
+      if (state.route.name === 'list') render();
+    }).catch(() => {});
+  }
+
   function onEvent(name, data) {
     if (name === 'workspace.removed') {
       state.list = state.list.filter((w) => w.wid !== data.wid);
@@ -4861,9 +4924,18 @@ label { display: block; margin: 14px 0 6px; font-size: 13px; color: var(--muted)
     if (state.route.name !== 'detail') return;
     rpc('workspace.detail', { wid: wid }).then((d) => {
       if (state.route.name !== 'detail' || state.route.wid !== wid) return;
-      state.detail = d;
+      const fresh = JSON.stringify(d);
       const body = document.getElementById('detail-body');
-      if (body) body.replaceChildren(...detailBody()); else render();
+      // 定时刷新时内容通常没变：不动 DOM，避免打断阅读、选中和滚动。
+      if (body && state.detail && fresh === detailJSON) return;
+      detailJSON = fresh;
+      state.detail = d;
+      if (!body) { render(); return; }
+      const old = body.querySelector('.screen');
+      const left = old ? old.scrollLeft : 0;
+      body.replaceChildren(...detailBody());
+      const screen = body.querySelector('.screen');
+      if (screen) screen.scrollLeft = left;
     }).catch((e) => {
       toast(e.message || '加载失败');
       if (e.code === 'not_found') location.hash = '#/';
@@ -4892,6 +4964,7 @@ label { display: block; margin: 14px 0 6px; font-size: 13px; color: var(--muted)
   window.addEventListener('hashchange', () => {
     state.route = parseRoute();
     state.detail = null;
+    detailJSON = '';
     state.diff = null;
     render();
     loadRoute();
@@ -4900,6 +4973,15 @@ label { display: block; margin: 14px 0 6px; font-size: 13px; color: var(--muted)
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && state.conn === 'offline') { clearTimeout(retryTimer); retry = 0; connect(); }
   });
+
+  // daemon 只在状态变化时发事件。agent 持续输出时状态一直是「进行中」，没有事件，
+  // 屏幕文字和靠输出推断的状态都要靠页面自己定时拉取：详情页每 3 秒，列表页每 6 秒；页面不可见时不拉。
+  setInterval(() => {
+    if (document.hidden || state.conn !== 'online') return;
+    pollTick++;
+    if (state.route.name === 'detail') loadDetail();
+    else if (state.route.name === 'list' && pollTick % 2 === 0) refreshList();
+  }, 3000);
 
   // ---------- 视图 ----------
 
@@ -4994,7 +5076,7 @@ label { display: block; margin: 14px 0 6px; font-size: 13px; color: var(--muted)
   function viewDetail() {
     const wid = state.route.wid;
     const s = state.detail || summaryOf(wid) || { name: wid };
-    const input = h('textarea', { rows: '2', placeholder: '给 agent 发一段话…', 'aria-label': '给 agent 发一段话' });
+    const input = h('textarea', { name: 'message', rows: '2', placeholder: '给 agent 发一段话…', 'aria-label': '给 agent 发一段话' });
     input.value = state.drafts[wid] || '';
     input.addEventListener('input', () => { state.drafts[wid] = input.value; });
     const send = h('button', { class: 'primary', onclick: () => {
@@ -5037,7 +5119,7 @@ label { display: block; margin: 14px 0 6px; font-size: 13px; color: var(--muted)
       for (const f of d.files) body.push(fileBlock(f));
     }
     const done = () => { location.hash = widHash(wid); };
-    const note = h('textarea', { rows: '3', placeholder: '写清楚要改什么，会直接发给 agent', 'aria-label': '打回说明', hidden: true });
+    const note = h('textarea', { name: 'note', rows: '3', placeholder: '写清楚要改什么，会直接发给 agent', 'aria-label': '打回说明', hidden: true });
     const reject = h('button', { class: 'danger', onclick: () => {
       if (note.hidden) { note.hidden = false; note.focus(); reject.textContent = '发送打回意见'; return; }
       const text = note.value.trim();
@@ -5058,9 +5140,9 @@ label { display: block; margin: 14px 0 6px; font-size: 13px; color: var(--muted)
     if (!o.repos.length || !o.agents.length) {
       return page('新建任务', '#/', h('main', null, h('p', { class: 'empty' }, '没有可用的仓库或 agent，请先在 Mac 上创建一个工作区。')));
     }
-    const repo = h('select', { id: 'f-repo' }, o.repos.map((r) => h('option', { value: r.id }, r.name + (r.git ? '' : '（非 git 目录）'))));
-    const agent = h('select', { id: 'f-agent' }, o.agents.map((a) => h('option', { value: a.name }, a.label)));
-    const worktree = h('input', { type: 'checkbox', id: 'f-wt' });
+    const repo = h('select', { id: 'f-repo', name: 'repo' }, o.repos.map((r) => h('option', { value: r.id }, r.name + (r.git ? '' : '（非 git 目录）'))));
+    const agent = h('select', { id: 'f-agent', name: 'agent' }, o.agents.map((a) => h('option', { value: a.name }, a.label)));
+    const worktree = h('input', { type: 'checkbox', id: 'f-wt', name: 'worktree' });
     const syncWorktree = () => {
       const r = o.repos.find((x) => x.id === repo.value);
       worktree.disabled = !(r && r.git);
@@ -5068,7 +5150,7 @@ label { display: block; margin: 14px 0 6px; font-size: 13px; color: var(--muted)
     };
     repo.addEventListener('change', syncWorktree);
     syncWorktree();
-    const prompt = h('textarea', { id: 'f-prompt', rows: '6', placeholder: '描述要做的事…' });
+    const prompt = h('textarea', { id: 'f-prompt', name: 'prompt', rows: '6', placeholder: '描述要做的事…' });
     const submit = h('button', { class: 'primary wide', onclick: () => {
       const text = prompt.value.trim();
       if (!text) { toast('请填写任务描述'); return; }
@@ -5093,7 +5175,14 @@ label { display: block; margin: 14px 0 6px; font-size: 13px; color: var(--muted)
     else if (state.route.name === 'diff') view = viewDiff();
     else if (state.route.name === 'new') view = viewNew();
     else view = viewList();
+    // 事件或定时刷新会重绘当前页面：同一页面内保留滚动位置。
+    const key = state.conn === 'online' ? location.hash || '#/' : state.conn;
+    const prev = $app.querySelector('main');
+    const top = prev && key === renderedRoute ? prev.scrollTop : 0;
+    renderedRoute = key;
     $app.replaceChildren(view);
+    const next = $app.querySelector('main');
+    if (next && top) next.scrollTop = top;
   }
 
   pairIfNeeded()
@@ -5133,6 +5222,11 @@ curl -s -X POST 127.0.0.1:18181/api/v1/remote/pairing
 8. 浏览器控制台里没有 CSP 报错，也没有其他报错。
 9. 切到系统深色外观，页面跟着变深色且文字清晰可读。
 10. 用 `curl -s -X DELETE 127.0.0.1:18181/api/v1/remote/devices/<设备 ID>` 吊销（设备 ID 从 `curl -s 127.0.0.1:18181/api/v1/remote` 里取）：页面立刻变成「此设备已被移除，请重新配对」。
+
+> 走查记录（2026-11-30）：10 项全部通过，并发现三个问题，修复已并入上面的代码：
+> 1. 浏览器自动请求 `/favicon.ico` 得到 404 → `index.html` 声明空图标。
+> 2. 新建任务页同一仓库出现两次（`/tmp` 与 `/private/tmp`）→ `repoEntries` 按解析符号链接后的路径去重。
+> 3. agent 持续输出时状态不变、没有事件，详情页的屏幕文字停在旧内容 → 页面可见时定时刷新（详情 3 秒、列表 6 秒），内容不变不动 DOM。
 
 收尾（只结束自己起的这个进程，不要用 `pkill hivetty` 之类按名字杀进程的命令）：
 

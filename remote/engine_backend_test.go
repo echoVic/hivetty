@@ -2,6 +2,8 @@ package remote
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -234,5 +236,37 @@ func TestTruncateDiffAndFirstLine(t *testing.T) {
 	}
 	if got := firstLine("\n\n  第一行内容  \n第二行", 4); got != "第一行内…" {
 		t.Fatalf("firstLine 应取第一条非空行并按字符截断，实际 %q", got)
+	}
+}
+
+// 同一个目录经符号链接可以有两种写法（macOS 上 /tmp 就是指向 /private/tmp 的链接），
+// 仓库列表里只能出现一次。
+func TestEngineBackendOptionsDedupesSymlinkedRepos(t *testing.T) {
+	base := t.TempDir()
+	realDir := filepath.Join(base, "real-repo")
+	if err := os.MkdirAll(realDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "link-repo")
+	if err := os.Symlink(realDir, link); err != nil {
+		t.Skipf("无法创建符号链接: %v", err)
+	}
+	orch, err := engine.New(link)
+	if err != nil {
+		t.Fatalf("engine.New: %v", err)
+	}
+	wm := engine.NewWorkspaceManager(orch, []engine.Agent{{Name: "cat", Bin: "cat", Desc: "回显 stdin"}})
+	t.Cleanup(wm.CloseAll)
+	if _, err := wm.Create(engine.CreateWorkspaceRequest{Agent: "cat", Kind: engine.WorkspaceKindLocal, Dir: realDir}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	b := NewEngineBackend(wm)
+	repos := b.Options().Repos
+	if len(repos) != 1 {
+		t.Fatalf("同一个目录只应列出一次，实际 %+v", repos)
+	}
+	if _, err := b.Create(CreateRequest{RepoID: repos[0].ID, Agent: "cat", Prompt: "x"}); err != nil {
+		t.Fatalf("用列表里的仓库应能新建任务: %v", err)
 	}
 }

@@ -11,6 +11,7 @@
   const state = { conn: 'connecting', notice: '', list: [], route: { name: 'list' }, detail: null, diff: null, options: null, drafts: {}, screenOpen: {} };
   const pending = new Map();
   let ws = null, nextId = 1, retry = 0, retryTimer = null, detailTimer = null, toastTimer = null;
+  let detailJSON = '', renderedRoute = '', pollTick = 0;
 
   // h 创建元素。子节点里的字符串一律成为文本节点，daemon 发来的内容不会被当成 HTML 解析。
   function h(tag, attrs, ...kids) {
@@ -137,6 +138,15 @@
       .catch((e) => toast(e.message || '加载失败'));
   }
 
+  function refreshList() {
+    rpc('workspaces.list').then((list) => {
+      const fresh = JSON.stringify(list || []);
+      if (fresh === JSON.stringify(state.list)) return;
+      state.list = list || [];
+      if (state.route.name === 'list') render();
+    }).catch(() => {});
+  }
+
   function onEvent(name, data) {
     if (name === 'workspace.removed') {
       state.list = state.list.filter((w) => w.wid !== data.wid);
@@ -157,9 +167,18 @@
     if (state.route.name !== 'detail') return;
     rpc('workspace.detail', { wid: wid }).then((d) => {
       if (state.route.name !== 'detail' || state.route.wid !== wid) return;
-      state.detail = d;
+      const fresh = JSON.stringify(d);
       const body = document.getElementById('detail-body');
-      if (body) body.replaceChildren(...detailBody()); else render();
+      // 定时刷新时内容通常没变：不动 DOM，避免打断阅读、选中和滚动。
+      if (body && state.detail && fresh === detailJSON) return;
+      detailJSON = fresh;
+      state.detail = d;
+      if (!body) { render(); return; }
+      const old = body.querySelector('.screen');
+      const left = old ? old.scrollLeft : 0;
+      body.replaceChildren(...detailBody());
+      const screen = body.querySelector('.screen');
+      if (screen) screen.scrollLeft = left;
     }).catch((e) => {
       toast(e.message || '加载失败');
       if (e.code === 'not_found') location.hash = '#/';
@@ -188,6 +207,7 @@
   window.addEventListener('hashchange', () => {
     state.route = parseRoute();
     state.detail = null;
+    detailJSON = '';
     state.diff = null;
     render();
     loadRoute();
@@ -196,6 +216,15 @@
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && state.conn === 'offline') { clearTimeout(retryTimer); retry = 0; connect(); }
   });
+
+  // daemon 只在状态变化时发事件。agent 持续输出时状态一直是「进行中」，没有事件，
+  // 屏幕文字和靠输出推断的状态都要靠页面自己定时拉取：详情页每 3 秒，列表页每 6 秒；页面不可见时不拉。
+  setInterval(() => {
+    if (document.hidden || state.conn !== 'online') return;
+    pollTick++;
+    if (state.route.name === 'detail') loadDetail();
+    else if (state.route.name === 'list' && pollTick % 2 === 0) refreshList();
+  }, 3000);
 
   // ---------- 视图 ----------
 
@@ -290,7 +319,7 @@
   function viewDetail() {
     const wid = state.route.wid;
     const s = state.detail || summaryOf(wid) || { name: wid };
-    const input = h('textarea', { rows: '2', placeholder: '给 agent 发一段话…', 'aria-label': '给 agent 发一段话' });
+    const input = h('textarea', { name: 'message', rows: '2', placeholder: '给 agent 发一段话…', 'aria-label': '给 agent 发一段话' });
     input.value = state.drafts[wid] || '';
     input.addEventListener('input', () => { state.drafts[wid] = input.value; });
     const send = h('button', { class: 'primary', onclick: () => {
@@ -333,7 +362,7 @@
       for (const f of d.files) body.push(fileBlock(f));
     }
     const done = () => { location.hash = widHash(wid); };
-    const note = h('textarea', { rows: '3', placeholder: '写清楚要改什么，会直接发给 agent', 'aria-label': '打回说明', hidden: true });
+    const note = h('textarea', { name: 'note', rows: '3', placeholder: '写清楚要改什么，会直接发给 agent', 'aria-label': '打回说明', hidden: true });
     const reject = h('button', { class: 'danger', onclick: () => {
       if (note.hidden) { note.hidden = false; note.focus(); reject.textContent = '发送打回意见'; return; }
       const text = note.value.trim();
@@ -354,9 +383,9 @@
     if (!o.repos.length || !o.agents.length) {
       return page('新建任务', '#/', h('main', null, h('p', { class: 'empty' }, '没有可用的仓库或 agent，请先在 Mac 上创建一个工作区。')));
     }
-    const repo = h('select', { id: 'f-repo' }, o.repos.map((r) => h('option', { value: r.id }, r.name + (r.git ? '' : '（非 git 目录）'))));
-    const agent = h('select', { id: 'f-agent' }, o.agents.map((a) => h('option', { value: a.name }, a.label)));
-    const worktree = h('input', { type: 'checkbox', id: 'f-wt' });
+    const repo = h('select', { id: 'f-repo', name: 'repo' }, o.repos.map((r) => h('option', { value: r.id }, r.name + (r.git ? '' : '（非 git 目录）'))));
+    const agent = h('select', { id: 'f-agent', name: 'agent' }, o.agents.map((a) => h('option', { value: a.name }, a.label)));
+    const worktree = h('input', { type: 'checkbox', id: 'f-wt', name: 'worktree' });
     const syncWorktree = () => {
       const r = o.repos.find((x) => x.id === repo.value);
       worktree.disabled = !(r && r.git);
@@ -364,7 +393,7 @@
     };
     repo.addEventListener('change', syncWorktree);
     syncWorktree();
-    const prompt = h('textarea', { id: 'f-prompt', rows: '6', placeholder: '描述要做的事…' });
+    const prompt = h('textarea', { id: 'f-prompt', name: 'prompt', rows: '6', placeholder: '描述要做的事…' });
     const submit = h('button', { class: 'primary wide', onclick: () => {
       const text = prompt.value.trim();
       if (!text) { toast('请填写任务描述'); return; }
@@ -389,7 +418,14 @@
     else if (state.route.name === 'diff') view = viewDiff();
     else if (state.route.name === 'new') view = viewNew();
     else view = viewList();
+    // 事件或定时刷新会重绘当前页面：同一页面内保留滚动位置。
+    const key = state.conn === 'online' ? location.hash || '#/' : state.conn;
+    const prev = $app.querySelector('main');
+    const top = prev && key === renderedRoute ? prev.scrollTop : 0;
+    renderedRoute = key;
     $app.replaceChildren(view);
+    const next = $app.querySelector('main');
+    if (next && top) next.scrollTop = top;
   }
 
   pairIfNeeded()

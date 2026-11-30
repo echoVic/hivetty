@@ -187,13 +187,15 @@ WebSocket 建立后，客户端的第一条消息必须是：
 
 由现有 `WorkspaceManager.SubscribeEvents` 的事件映射而来。屏幕文字不随事件推送，页面在详情页打开时、收到该工作区的 `workspace.changed` 时拉取，并做 1 秒节流。
 
+daemon 只在状态变化时发事件：agent 持续输出时状态一直是 `working`，不会有事件；靠输出推断的状态也只在被读取时才计算。所以页面可见且已连接时还要定时拉取：详情页每 3 秒一次 `workspace.detail`，列表页每 6 秒一次 `workspaces.list`。返回内容与上次相同时不更新 DOM。
+
 方法到现有能力的映射：
 
 - `workspace.send` → `WorkspaceManager.Input`，`Paste: true, Submit: true`，目标为工作区的 agent 终端。
 - `workspace.key` → `Input` 写入对应的按键序列。`key` 只接受 `enter`、`esc`、`up`、`down`、`ctrl-c`、`1` 至 `9`、`allow`、`deny`。
 - `workspace.review` → `approved` 调用 `SetReview`；`rejected` 调用 `SetReview` 后再调用 `SendBack(wid, nil, note, true)`。`rejected` 时 `note` 不能为空。
 - `workspace.create` → `WorkspaceManager.Create`。`repo_id` 是 `options.get` 返回的仓库条目标识，由 daemon 解析为路径，客户端不能传任意路径。
-- `options.get` 的仓库列表：daemon 的默认仓库加上现有工作区的 `RepoRoot` 去重。
+- `options.get` 的仓库列表：daemon 的默认仓库加上现有工作区的 `RepoRoot`，按解析符号链接后的真实路径去重（macOS 上 `/tmp` 与 `/private/tmp` 是同一个目录）。
 
 ### 4.4 权限确认按钮
 
@@ -257,6 +259,8 @@ WebSocket 建立后，客户端的第一条消息必须是：
 - 收到 `unauthorized`：清除本地 token，显示「此设备已被移除，请重新配对」。
 - 收到 `version_unsupported`：提示刷新页面。
 - 所有来自 daemon 的文本用 `textContent` 写入，不拼 HTML。
+- 页面可见且已连接时定时刷新当前页面的数据（见 4.3）；重绘同一页面时保留滚动位置。
+- `index.html` 声明空图标（`<link rel="icon" href="data:,">`），避免浏览器请求 `/favicon.ico` 得到 404。
 
 ## 6. 错误处理
 
