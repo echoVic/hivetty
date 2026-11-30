@@ -293,8 +293,11 @@ func (a *app) fontSettingsModal(c *ui.Context, t *ui.Theme) {
 	thicken := a.currentTermThicken()
 
 	modalW := float32(490)
-	if a.settingsTab == 1 {
+	switch a.settingsTab {
+	case 1:
 		modalW = 580
+	case 2:
+		modalW = 540
 	}
 
 	pal := a.palette()
@@ -309,9 +312,12 @@ func (a *app) fontSettingsModal(c *ui.Context, t *ui.Theme) {
 	ui.Modal(c, &a.fontOpen, func() {
 		ui.Column(c).FillWidth().Padding(18, 22, 18, 22).Gap(14).Children(func() {
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				seg := ui.Segmented(c.Key("settings-tab"), &a.settingsTab, "字体与排版", "Agent 接入").Label("设置分类")
+				seg := ui.Segmented(c.Key("settings-tab"), &a.settingsTab, "字体与排版", "Agent 接入", "远程访问").Label("设置分类")
 				if seg.Changed() && a.settingsTab == 1 && !a.agentScanned {
 					a.scanAgentsAsync()
+				}
+				if seg.Changed() && a.settingsTab == 2 {
+					a.loadRemoteStatus()
 				}
 				ui.Spacer(c)
 				iconButton(c, "settings-close", iconClose, 12, 24, 24, "关闭设置", "关闭设置 Esc",
@@ -323,6 +329,17 @@ func (a *app) fontSettingsModal(c *ui.Context, t *ui.Theme) {
 				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.Spacer(c)
 					ui.PrimaryButton(c.Key("agent-settings-done"), "完成").OnClick(func() {
+						a.fontOpen = false
+					})
+				})
+				return
+			}
+
+			if a.settingsTab == 2 {
+				a.remoteSettingsTab(c, t)
+				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Spacer(c)
+					ui.PrimaryButton(c.Key("remote-settings-done"), "完成").OnClick(func() {
 						a.fontOpen = false
 					})
 				})

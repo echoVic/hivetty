@@ -234,7 +234,18 @@ type app struct {
 	winClosed   bool
 
 	// Agent 扫描与接入设置状态
-	settingsTab           int
+	settingsTab int
+
+	// 远程访问设置状态
+	remoteAPI     remoteAPI // 测试注入；为 nil 时用 a.cli
+	remoteStatus  client.RemoteStatus
+	remoteLoaded  bool
+	remoteBusy    bool
+	remoteErr     string
+	remotePairing *client.RemotePairing
+	remoteQR      ui.ImageSource
+	remoteQRFor   string
+
 	agentScan             []engine.AgentScanResult
 	agentScanning         bool
 	agentScanned          bool
@@ -2363,6 +2374,9 @@ func main() {
 				}},
 				{Label: "Agent 接入设置…", Click: func(*mygo.MenuItem, *mygo.Window) {
 					a.update(a.openAgentSettingsModal)
+				}},
+				{Label: "远程访问设置…", Click: func(*mygo.MenuItem, *mygo.Window) {
+					a.update(a.openRemoteSettingsModal)
 				}},
 				mygo.Separator(),
 				{Role: mygo.RoleServices},
