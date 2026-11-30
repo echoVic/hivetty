@@ -54,8 +54,10 @@ Hivetty 在 Mac 上运行时，用户能在手机浏览器里：
 | `config.go` | 读写远程访问配置（开关、绑定地址、端口、主机名白名单、daemon 密钥对） | 文件系统 |
 | `devices.go` | 配对码的生成、校验与过期；设备 token 的签发、哈希校验、吊销 | `config.go` |
 | `protocol.go` | 消息类型、握手、方法分发；只依赖 `Conn` 接口 | 无 |
-| `handlers.go` | 每个协议方法到 `Backend` 接口的映射、大小上限、权限按键核对 | `protocol.go` |
-| `gateway.go` | HTTP 监听的启停与重试、Host/Origin 校验、WebSocket 升级后适配成 `Conn` | 以上全部 |
+| `handlers.go` | `Backend` 接口、每个协议方法的参数校验与映射 | `protocol.go` |
+| `engine_backend.go` | 用 `engine.WorkspaceManager` 实现 `Backend`：大小上限、权限按键表与核对 | `handlers.go`、`engine` |
+| `gateway.go` | HTTP 监听的启停与重试、Host/Origin 校验、限速、WebSocket 升级后适配成 `Conn` | 以上全部 |
+| `local_api.go` | 状态汇总、配置校验、配对 URL、本机管理路由 | `gateway.go` |
 | `web/` | 手机网页静态文件，`go:embed` 打包 | 无 |
 
 两个关键接口：
@@ -79,8 +81,7 @@ type Backend interface {
     SendKey(wid, key string, permissionSeq uint64) error
     Diff(wid string) (DiffView, error)
     Review(wid, verdict, note string) error
-    Agents() []AgentOption
-    Repos() []RepoOption
+    Options() Options // 新建任务页的可选 agent 与仓库
     Subscribe() (<-chan Event, func())
 }
 ```
@@ -98,7 +99,7 @@ type Backend interface {
 | `POST /api/v1/remote/pairing` | 生成一次性配对码，返回配对 URL |
 | `DELETE /api/v1/remote/devices/{id}` | 吊销设备 |
 
-### 3.3 daemon 侧的两处配套改动
+### 3.3 daemon 侧的三处配套改动
 
 **屏幕文字。** 现有 `WorkspaceManager.Output` 是对原始字节流去 ANSI，全屏 TUI 会得到乱码。给 `pty.ScreenEmulator` 接口增加 `Text() string`，`engine/vtscreen` 转调 MyGo `Terminal.Text()`（返回屏幕与回滚区的渲染后文字）。`pty.Session` 新增 `ScreenText()`：有无头镜像时用 `Text()`，否则回退到现有去 ANSI 路径。
 
@@ -108,6 +109,8 @@ type Backend interface {
 - 工作区状态增加 `LastAgentMessage` 与 `Permission{Seq, Tool, Input, At}`。每收到一次 `PermissionRequest`，`Seq` 加一；状态离开 `blocked` 时清空。
 - 这两个字段不写入持久化状态文件，只在内存中保留。
 - 现有 80 字符截断的通知行为不变。
+
+**新建工作区时自动提交任务描述。** 现有 `WorkspaceManager.Create` 只把 `Prompt` 预填进终端、不按回车，留给 Mac 上的用户确认。远程派任务没有人在终端前，所以 `CreateWorkspaceRequest` 增加 `SubmitPrompt bool`，为真时预填后自动回车；默认行为不变。
 
 ### 3.4 GUI 设置
 
@@ -172,7 +175,7 @@ WebSocket 建立后，客户端的第一条消息必须是：
 | `workspace.review` | `wid`、`verdict`（`approved`/`rejected`）、`note` | 空 |
 | `options.get` | 无 | 可选的 agent 列表与仓库列表 |
 
-工作区摘要字段：`wid`、`name`、`repo`、`branch`、`agent`、`state`（`working`/`blocked`/`done`/`idle`/`error`）、`state_detail`、`state_at`、`last_line`（最后一句话，单行，120 字符以内）、`diff_add`、`diff_del`、`review_state`、`alive`。
+工作区摘要字段：`wid`、`name`、`repo`、`branch`、`agent`、`state`（`working`/`blocked`/`done`/`idle`/`error`/`exited`）、`state_detail`、`state_at`、`last_line`（最后一句话，单行，120 字符以内）、`diff_add`、`diff_del`、`review_state`、`alive`。
 
 事件：
 
