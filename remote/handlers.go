@@ -122,6 +122,7 @@ type Handlers struct {
 
 var plainKeys = map[string]bool{
 	"enter": true, "esc": true, "up": true, "down": true, "ctrl-c": true,
+	"backspace": true, "ctrl-u": true,
 	"1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true,
 }
 

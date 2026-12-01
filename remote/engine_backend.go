@@ -44,8 +44,11 @@ var permissionKeys = map[string]permissionKeySet{
 	"claude": {allow: []byte("1"), deny: []byte("\x1b")},
 }
 
+// backspace 发 DEL(0x7f)，与真实键盘的退格一致；ctrl-u 清掉当前输入行，
+// 用来一次删掉用 ↑ 调出来的历史，不必逐字退格。
 var plainKeyBytes = map[string]string{
 	"enter": "\r", "esc": "\x1b", "up": "\x1b[A", "down": "\x1b[B", "ctrl-c": "\x03",
+	"backspace": "\x7f", "ctrl-u": "\x15",
 }
 
 // EngineBackend 用 engine.WorkspaceManager 实现 Backend。

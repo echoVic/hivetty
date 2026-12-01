@@ -53,6 +53,13 @@ button:disabled { opacity: .5; }
 .danger { color: var(--danger); border-color: var(--danger); }
 .wide { display: block; width: 100%; }
 .composer { padding: 8px 14px calc(8px + env(safe-area-inset-bottom)); background: var(--panel); border-top: 1px solid var(--border); }
+.composer { position: relative; }
+.composer::before { content: ''; position: absolute; left: 0; right: 0; top: -2px; height: 2px; background: linear-gradient(90deg, transparent, var(--accent), transparent) no-repeat; background-size: 50% 100%; opacity: 0; }
+.waiting .composer::before { opacity: 1; animation: waitbar 1s linear infinite; }
+@keyframes waitbar { from { background-position: -100% 0; } to { background-position: 200% 0; } }
+.wait { display: none; color: var(--accent); font-size: 12px; }
+.waiting .wait { display: inline; }
+@media (prefers-reduced-motion: reduce) { .waiting .composer::before { animation: none; background-size: 100% 100%; } }
 .keys { display: flex; gap: 6px; margin-bottom: 8px; overflow-x: auto; }
 .keys button { padding: 6px 10px; font-size: 13px; white-space: nowrap; }
 textarea, select { font: inherit; width: 100%; padding: 9px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--text); }

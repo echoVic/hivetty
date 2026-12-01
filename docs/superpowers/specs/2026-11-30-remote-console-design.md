@@ -194,7 +194,7 @@ daemon 只在状态变化时发事件：agent 持续输出时状态一直是 `wo
 方法到现有能力的映射：
 
 - `workspace.send` → `WorkspaceManager.Input`，`Paste: true, Submit: true`，目标为工作区的 agent 终端。
-- `workspace.key` → `Input` 写入对应的按键序列。`key` 只接受 `enter`、`esc`、`up`、`down`、`ctrl-c`、`1` 至 `9`、`allow`、`deny`。
+- `workspace.key` → `Input` 写入对应的按键序列。`key` 只接受 `enter`、`esc`、`up`、`down`、`ctrl-c`、`backspace`（DEL，0x7f）、`ctrl-u`（清掉当前输入行，用来一次删掉用 ↑ 调出来的历史）、`1` 至 `9`、`allow`、`deny`。
 - `workspace.review` → `approved` 调用 `SetReview`；`rejected` 调用 `SetReview` 后再调用 `SendBack(wid, nil, note, true)`。`rejected` 时 `note` 不能为空。
 - `workspace.create` → `WorkspaceManager.Create`。`repo_id` 是 `options.get` 返回的仓库条目标识，由 daemon 解析为路径，客户端不能传任意路径。
 - `options.get` 的仓库列表：daemon 的默认仓库加上现有工作区的 `RepoRoot`，按解析符号链接后的真实路径去重（macOS 上 `/tmp` 与 `/private/tmp` 是同一个目录）。
@@ -242,7 +242,8 @@ daemon 只在状态变化时发事件：agent 持续输出时状态一直是 `wo
 - 权限卡片（仅 `blocked` 且有 `permission` 时）：工具名、参数摘要；`can_decide` 为真时显示「允许 / 拒绝」。
 - 最新回复：`last_message` 全文，纯文本，保留换行。为空时不显示该区块。
 - 屏幕文字：默认折叠；没有 `last_message` 时默认展开。等宽字体，横向滚动，只取最后 200 行。
-- 按键栏：回车、Esc、上、下、Ctrl+C。
+- 按键栏：回车、退格、上、下、Esc、清行、Ctrl+C。
+- 按键、发消息、允许 / 拒绝之后，页面显示「等待终端…」并密集地取屏幕文字（约 120 ms 起，逐步放慢），内容一变就停，约 3 秒没变化则放弃；不必等下一次定时刷新。按键时自动展开「屏幕文字」，因为按键的结果只能在那里看到。
 - 输入框与发送按钮。
 - 「查看改动」按钮，带增删行数。
 

@@ -23,6 +23,8 @@ func TestHandlersRouteToBackend(t *testing.T) {
 		{"workspace.send", `{"wid":"ws-1","text":"继续"}`, "SendText ws-1 继续"},
 		{"workspace.key", `{"wid":"ws-1","key":"esc"}`, "SendKey ws-1 esc 0"},
 		{"workspace.key", `{"wid":"ws-1","key":"3"}`, "SendKey ws-1 3 0"},
+		{"workspace.key", `{"wid":"ws-1","key":"backspace"}`, "SendKey ws-1 backspace 0"},
+		{"workspace.key", `{"wid":"ws-1","key":"ctrl-u"}`, "SendKey ws-1 ctrl-u 0"},
 		{"workspace.key", `{"wid":"ws-1","key":"allow","permission_seq":4}`, "SendKey ws-1 allow 4"},
 		{"workspace.diff", `{"wid":"ws-1"}`, "Diff ws-1"},
 		{"workspace.review", `{"wid":"ws-1","verdict":"approved"}`, "Review ws-1 approved "},

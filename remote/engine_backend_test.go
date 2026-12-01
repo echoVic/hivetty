@@ -331,3 +331,82 @@ func TestAgentLabel(t *testing.T) {
 		}
 	}
 }
+
+// 协议层放行的普通按键，后端都要有对应的字节；数字键原样发送，不在表里。
+func TestPlainKeyTablesAgree(t *testing.T) {
+	for key := range plainKeys {
+		if len(key) == 1 && key >= "1" && key <= "9" {
+			continue
+		}
+		if plainKeyBytes[key] == "" {
+			t.Errorf("协议放行了 %q，但后端没有对应的按键字节", key)
+		}
+	}
+	for key := range plainKeyBytes {
+		if !plainKeys[key] {
+			t.Errorf("后端有 %q 的按键字节，但协议层不放行", key)
+		}
+	}
+	if plainKeyBytes["backspace"] != "\x7f" || plainKeyBytes["ctrl-u"] != "\x15" {
+		t.Fatalf("退格应为 DEL(0x7f)，清行应为 Ctrl+U(0x15): %q %q", plainKeyBytes["backspace"], plainKeyBytes["ctrl-u"])
+	}
+}
+
+// 退格和清行要真的能改掉终端里已经输入的内容（比如用 ↑ 调出来的历史）。
+func TestEngineBackendBackspaceAndClearLineEditTheInput(t *testing.T) {
+	b, wm, dir := newEngineBackendForTest(t)
+	ws, err := wm.Create(engine.CreateWorkspaceRequest{Agent: "sh", Kind: engine.WorkspaceKindLocal, Dir: dir})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	wid := ws.ID
+	typeText := func(s string) {
+		t.Helper()
+		if err := wm.Input(wid, "", engine.InputRequest{Data: s}); err != nil {
+			t.Fatalf("Input: %v", err)
+		}
+	}
+	screen := func() string {
+		d, err := b.Detail(wid)
+		if err != nil {
+			return ""
+		}
+		return d.ScreenText
+	}
+
+	// 只看命令的输出行：没有屏幕模拟器时屏幕文字是原始输出，回显里还留着被删掉的字符。
+	hasLine := func(want string) bool {
+		for _, line := range strings.Split(screen(), "\n") {
+			if strings.TrimSpace(line) == want {
+				return true
+			}
+		}
+		return false
+	}
+
+	typeText("echo keepXY")
+	eventually(t, "输入出现在屏幕上", func() bool { return strings.Contains(screen(), "echo keepXY") })
+	for i := 0; i < 2; i++ {
+		if err := b.SendKey(wid, "backspace", 0); err != nil {
+			t.Fatalf("backspace: %v", err)
+		}
+	}
+	if err := b.SendKey(wid, "enter", 0); err != nil {
+		t.Fatalf("enter: %v", err)
+	}
+	eventually(t, "退格删掉了末尾两个字符", func() bool { return hasLine("keep") })
+	if hasLine("keepXY") {
+		t.Fatalf("退格没有生效，执行的还是原来的命令:\n%s", screen())
+	}
+
+	typeText("echo stale-line")
+	eventually(t, "第二条输入出现在屏幕上", func() bool { return strings.Contains(screen(), "echo stale-line") })
+	if err := b.SendKey(wid, "ctrl-u", 0); err != nil {
+		t.Fatalf("ctrl-u: %v", err)
+	}
+	typeText("echo fresh-line\r")
+	eventually(t, "清行后执行了新输入的命令", func() bool { return hasLine("fresh-line") })
+	if hasLine("stale-line") {
+		t.Fatalf("清行没有生效，旧输入也被执行了:\n%s", screen())
+	}
+}

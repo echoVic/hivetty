@@ -5,13 +5,16 @@
   const STATE_LABEL = { working: '进行中', blocked: '等你确认', done: '已完成', idle: '空闲', error: '出错', exited: '已退出' };
   const REVIEW_LABEL = { approved: '已通过', rejected: '已打回', merged: '已合并' };
   const CONN_LABEL = { online: '已连接', connecting: '连接中…', offline: '已断开，重连中…' };
-  const KEYS = [['enter', '↵ 回车'], ['esc', 'Esc'], ['up', '↑'], ['down', '↓'], ['ctrl-c', 'Ctrl+C']];
+  const KEYS = [['enter', '↵ 回车'], ['backspace', '⌫', '退格'], ['up', '↑', '上'], ['down', '↓', '下'], ['esc', 'Esc'], ['ctrl-u', '清行', '清空当前输入行'], ['ctrl-c', 'Ctrl+C']];
+  // 按键、发消息之后隔多久去取一次屏幕文字（毫秒）。终端重绘通常在一两百毫秒内完成，
+  // 取到变化就停；一直没变化（比如历史已经到头）约 3 秒后放弃。
+  const WAIT_STEPS = [120, 200, 300, 400, 600, 700, 800];
   const RETRY_DELAYS = [1, 2, 4, 8];
 
   const state = { conn: 'connecting', notice: '', list: [], route: { name: 'list' }, detail: null, diff: null, options: null, drafts: {}, screenOpen: {} };
   const pending = new Map();
   let ws = null, nextId = 1, retry = 0, retryTimer = null, detailTimer = null, toastTimer = null;
-  let detailJSON = '', renderedRoute = '', pollTick = 0;
+  let detailJSON = '', renderedRoute = '', pollTick = 0, waitSeq = 0;
 
   // h 创建元素。子节点里的字符串一律成为文本节点，daemon 发来的内容不会被当成 HTML 解析。
   function h(tag, attrs, ...kids) {
@@ -162,10 +165,11 @@
     if (state.route.name === 'list') render();
   }
 
+  // loadDetail 取一次详情并按需更新页面；返回的 Promise 总会完成，方便调用方接着做事。
   function loadDetail() {
     const wid = state.route.wid;
-    if (state.route.name !== 'detail') return;
-    rpc('workspace.detail', { wid: wid }).then((d) => {
+    if (state.route.name !== 'detail') return Promise.resolve();
+    return rpc('workspace.detail', { wid: wid }).then((d) => {
       if (state.route.name !== 'detail' || state.route.wid !== wid) return;
       const fresh = JSON.stringify(d);
       const body = document.getElementById('detail-body');
@@ -183,6 +187,28 @@
       toast(e.message || '加载失败');
       if (e.code === 'not_found') location.hash = '#/';
     });
+  }
+
+  function setWaiting(on) { document.body.classList.toggle('waiting', on); }
+
+  // awaitScreen 在按键或发消息之后调用：显示等待提示，并密集地取屏幕文字，
+  // 直到内容变了或超时。否则要等下一次定时刷新，按了 ↑ 好几秒看不到结果。
+  function awaitScreen(wid) {
+    const seq = ++waitSeq;
+    const before = state.detail ? state.detail.screen_text : null;
+    let i = 0;
+    setWaiting(true);
+    const step = () => {
+      if (seq !== waitSeq) return;
+      if (state.route.name !== 'detail' || state.route.wid !== wid) { setWaiting(false); return; }
+      loadDetail().then(() => {
+        if (seq !== waitSeq) return;
+        const now = state.detail ? state.detail.screen_text : null;
+        if (now !== before || i >= WAIT_STEPS.length) { setWaiting(false); return; }
+        setTimeout(step, WAIT_STEPS[i++]);
+      });
+    };
+    setTimeout(step, WAIT_STEPS[i++]);
   }
 
   function loadRoute() {
@@ -297,7 +323,7 @@
       h('span', { class: 'meta' }, metaLine(d)))];
     const p = d.permission;
     if (p) {
-      const decide = (key, okMsg) => act(rpc('workspace.key', { wid: wid, key: key, permission_seq: p.seq }).then(loadDetail), okMsg);
+      const decide = (key, okMsg) => act(rpc('workspace.key', { wid: wid, key: key, permission_seq: p.seq }).then(() => awaitScreen(wid)), okMsg);
       out.push(h('section', { class: 'perm' },
         h('h2', null, '想执行 ' + p.tool),
         p.input ? h('pre', null, p.input) : null,
@@ -310,7 +336,7 @@
     if (d.last_message) out.push(h('section', null, h('h2', null, '最新回复'), h('div', { class: 'reply' }, d.last_message)));
     const open = wid in state.screenOpen ? state.screenOpen[wid] : !d.last_message;
     const screen = h('details', open ? { open: true } : null,
-      h('summary', null, '屏幕文字'), h('pre', { class: 'screen' }, d.screen_text || '（空）'));
+      h('summary', null, '屏幕文字', h('span', { class: 'wait' }, ' · 等待终端…')), h('pre', { class: 'screen' }, d.screen_text || '（空）'));
     screen.addEventListener('toggle', () => { state.screenOpen[wid] = screen.open; });
     out.push(screen);
     out.push(h('a', { class: 'button wide', href: widHash(wid) + '/diff' }, '查看改动  +' + d.diff_add + ' −' + d.diff_del));
@@ -326,9 +352,16 @@
     const send = h('button', { class: 'primary', onclick: () => {
       const text = input.value.trim();
       if (!text) return;
-      act(rpc('workspace.send', { wid: wid, text: text }).then(() => { input.value = ''; state.drafts[wid] = ''; }), '已发送');
+      act(rpc('workspace.send', { wid: wid, text: text }).then(() => { input.value = ''; state.drafts[wid] = ''; awaitScreen(wid); }), '已发送');
     } }, '发送');
-    const keys = KEYS.map(([key, label]) => h('button', { onclick: () => act(rpc('workspace.key', { wid: wid, key: key })) }, label));
+    // 按键的结果只能在屏幕文字里看到：按下时展开屏幕文字，并等终端重绘。
+    const press = (key) => {
+      state.screenOpen[wid] = true;
+      const screen = document.querySelector('#detail-body details');
+      if (screen) screen.open = true;
+      act(rpc('workspace.key', { wid: wid, key: key }).then(() => awaitScreen(wid)));
+    };
+    const keys = KEYS.map(([key, label, name]) => h('button', { 'aria-label': name || null, onclick: () => press(key) }, label));
     return page(s.name || wid, '#/', h('main', { id: 'detail-body' }, detailBody()),
       h('footer', { class: 'composer' }, h('div', { class: 'keys' }, keys), h('div', { class: 'row' }, input, send)));
   }

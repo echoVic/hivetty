@@ -109,3 +109,20 @@ func TestWebPageShowsAgentLabel(t *testing.T) {
 		t.Fatal("app.css 应有 agent 标签的样式")
 	}
 }
+
+// 按键栏要有退格和清行；按键、发消息之后要显示等待提示并尽快刷新屏幕文字，
+// 不能让人干等下一次定时刷新。
+func TestWebPageHasEditKeysAndWaitsForTheTerminal(t *testing.T) {
+	js := readAsset(t, "app.js")
+	for _, want := range []string{"'backspace'", "'ctrl-u'", "function awaitScreen(", "awaitScreen(wid)"} {
+		if !strings.Contains(js, want) {
+			t.Fatalf("app.js 缺少 %s", want)
+		}
+	}
+	css := readAsset(t, "app.css")
+	for _, want := range []string{".waiting", "@keyframes", "prefers-reduced-motion"} {
+		if !strings.Contains(css, want) {
+			t.Fatalf("app.css 缺少 %s", want)
+		}
+	}
+}
