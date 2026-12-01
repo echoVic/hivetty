@@ -177,7 +177,7 @@ WebSocket 建立后，客户端的第一条消息必须是：
 | `workspace.review` | `wid`、`verdict`（`approved`/`rejected`）、`note` | 空 |
 | `options.get` | 无 | 可选的 agent 列表与仓库列表 |
 
-工作区摘要字段：`wid`、`name`、`repo`、`branch`、`agent`、`state`（`working`/`blocked`/`done`/`idle`/`error`/`exited`）、`state_detail`、`state_at`、`last_line`（最后一句话，单行，120 字符以内）、`diff_add`、`diff_del`、`review_state`、`alive`。
+工作区摘要字段：`wid`、`name`、`repo`、`branch`、`agent`（正在干活的 agent：优先取 hook 或进程探测到的，其次才是创建工作区时选的，所以在 shell 工作区里手动启动的 Claude Code 也是 `claude`）、`agent_label`（给人看的名字，如 `Claude Code`；纯终端是「终端」）、`state`（`working`/`blocked`/`done`/`idle`/`error`/`exited`）、`state_detail`、`state_at`、`last_line`（最后一句话，单行，120 字符以内）、`diff_add`、`diff_del`、`review_state`、`alive`。
 
 事件：
 
@@ -234,7 +234,7 @@ daemon 只在状态变化时发事件：agent 持续输出时状态一直是 `wo
 
 **列表（首页）**
 - 分组排序：等你处理（`blocked`、`error`）→ 做完待评审（`done` 且有改动、未评审）→ 进行中（`working`）→ 其余。组内按 `state_at` 倒序。
-- 卡片：名称、仓库与分支、agent、状态、最后一句话、增删行数。
+- 卡片：名称、agent 标签（`agent_label`，与状态并排，一眼看出是谁在干活）、状态、仓库与分支、最后一句话、增删行数。
 - 顶部：连接状态；右上角「新建任务」。
 
 **详情**

@@ -91,6 +91,32 @@ func agentKey(info engine.WorkspaceInfo) string {
 	return strings.ToLower(strings.TrimSpace(info.Agent))
 }
 
+// workingAgent 返回正在干活的 agent。工作区的状态取自状态优先级最高的那个终端，
+// 所以先看那个终端里探测到的 agent，再退回工作区级别的结果。
+func workingAgent(info engine.WorkspaceInfo) string {
+	for _, ti := range info.Terminals {
+		if ti.AgentState == info.AgentState {
+			if a := strings.TrimSpace(ti.DetectedAgent); a != "" {
+				return strings.ToLower(a)
+			}
+			break
+		}
+	}
+	return agentKey(info)
+}
+
+// agentLabel 把 agent 名换成给人看的名字。
+func agentLabel(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" || strings.EqualFold(name, "shell") {
+		return "终端"
+	}
+	if entry, ok := engine.LookupCatalogEntry(name); ok && entry.DisplayName != "" {
+		return entry.DisplayName
+	}
+	return name
+}
+
 func (b *EngineBackend) summarize(ws *engine.Workspace) (WorkspaceSummary, engine.WorkspaceInfo, string, *engine.PermissionRequest) {
 	info := ws.Info()
 	lastMsg, perm := ws.AgentReply()
@@ -102,8 +128,10 @@ func (b *EngineBackend) summarize(ws *engine.Workspace) (WorkspaceSummary, engin
 	if last == "" && info.LastNotify != nil {
 		last = firstLine(info.LastNotify.Body, 120)
 	}
+	agent := workingAgent(info)
 	return WorkspaceSummary{
-		WID: info.ID, Name: info.Name, Repo: filepath.Base(repo), Branch: info.Branch, Agent: info.Agent,
+		WID: info.ID, Name: info.Name, Repo: filepath.Base(repo), Branch: info.Branch,
+		Agent: agent, AgentLabel: agentLabel(agent),
 		State: info.AgentState, StateDetail: info.StateReason.Detail, StateAt: info.StateReason.At,
 		LastLine: last, DiffAdd: info.DiffAdd, DiffDel: info.DiffDel,
 		ReviewState: info.ReviewState, Alive: info.Alive,

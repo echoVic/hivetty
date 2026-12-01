@@ -288,3 +288,46 @@ func TestPermissionKeyTableIsWellFormed(t *testing.T) {
 		}
 	}
 }
+
+// 手机上要看得出是哪个 agent 在干活：用 shell 工作区手动启动的 agent（hook 上报的名字）
+// 要盖过工作区创建时的 "shell"，并带上给人看的名字。
+func TestEngineBackendSummaryNamesTheWorkingAgent(t *testing.T) {
+	b, wm, dir := newEngineBackendForTest(t)
+	wid := newCatWorkspace(t, wm, dir)
+
+	find := func() WorkspaceSummary {
+		t.Helper()
+		for _, s := range b.List() {
+			if s.WID == wid {
+				return s
+			}
+		}
+		t.Fatalf("列表里没有 %s", wid)
+		return WorkspaceSummary{}
+	}
+
+	if s := find(); s.Agent != "cat" || s.AgentLabel != "cat" {
+		t.Fatalf("没有上报时应显示创建时的 agent: agent=%q label=%q", s.Agent, s.AgentLabel)
+	}
+
+	if _, err := wm.ApplyHookEvent(engine.HookEvent{WorkspaceID: wid, State: engine.AgentStateWorking, Agent: "claude"}); err != nil {
+		t.Fatalf("ApplyHookEvent: %v", err)
+	}
+	if s := find(); s.Agent != "claude" || s.AgentLabel != "Claude Code" {
+		t.Fatalf("hook 上报的 agent 应盖过创建时的: agent=%q label=%q", s.Agent, s.AgentLabel)
+	}
+	d, err := b.Detail(wid)
+	if err != nil || d.AgentLabel != "Claude Code" {
+		t.Fatalf("详情也应带 agent 名: %q err=%v", d.AgentLabel, err)
+	}
+}
+
+func TestAgentLabel(t *testing.T) {
+	for in, want := range map[string]string{
+		"claude": "Claude Code", "Codex": "Codex", "shell": "终端", "": "终端", "my-tool": "my-tool",
+	} {
+		if got := agentLabel(in); got != want {
+			t.Errorf("agentLabel(%q) = %q，应为 %q", in, got, want)
+		}
+	}
+}

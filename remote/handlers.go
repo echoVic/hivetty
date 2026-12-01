@@ -24,11 +24,14 @@ const (
 // WorkspaceSummary 是列表页一张卡片需要的全部信息。
 // State 取值 working / blocked / done / idle / error / exited。
 type WorkspaceSummary struct {
-	WID         string    `json:"wid"`
-	Name        string    `json:"name"`
-	Repo        string    `json:"repo"`
-	Branch      string    `json:"branch"`
-	Agent       string    `json:"agent"`
+	WID    string `json:"wid"`
+	Name   string `json:"name"`
+	Repo   string `json:"repo"`
+	Branch string `json:"branch"`
+	// Agent 是正在这个工作区里干活的 agent：优先取 hook 或进程探测到的，其次才是创建工作区时选的。
+	Agent string `json:"agent"`
+	// AgentLabel 是给人看的名字（"Claude Code"），纯终端是「终端」。
+	AgentLabel  string    `json:"agent_label"`
 	State       string    `json:"state"`
 	StateDetail string    `json:"state_detail"`
 	StateAt     time.Time `json:"state_at"`

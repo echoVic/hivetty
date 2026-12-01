@@ -232,7 +232,8 @@
   const summaryOf = (wid) => state.list.find((w) => w.wid === wid);
   const connBadge = () => h('span', { class: 'conn conn-' + state.conn }, CONN_LABEL[state.conn] || '');
   const badge = (w) => h('span', { class: 'badge st-' + w.state }, STATE_LABEL[w.state] || w.state || '');
-  const metaLine = (w) => [w.repo, w.branch, w.agent].filter(Boolean).join(' · ');
+  const agentChip = (w) => (w.agent_label ? h('span', { class: 'agent', title: '正在这个工作区里干活的 agent' }, w.agent_label) : null);
+  const metaLine = (w) => [w.repo, w.branch].filter(Boolean).join(' · ');
 
   function since(at) {
     const t = Date.parse(at);
@@ -275,7 +276,7 @@
       body.push(h('h2', { class: 'group' }, title + ' · ' + items.length));
       for (const w of items) {
         body.push(h('a', { class: 'card', href: widHash(w.wid) },
-          h('div', { class: 'row' }, h('strong', { class: 'name' }, w.name || w.wid), badge(w)),
+          h('div', { class: 'row' }, h('strong', { class: 'name' }, w.name || w.wid), agentChip(w), badge(w)),
           h('div', { class: 'meta' }, metaLine(w)),
           w.last_line ? h('div', { class: 'last' }, w.last_line) : null,
           (w.diff_add || w.diff_del) ? h('div', { class: 'stat' },
@@ -291,7 +292,7 @@
   function detailBody() {
     const d = state.detail, wid = state.route.wid;
     if (!d) return [h('p', { class: 'empty' }, '加载中…')];
-    const out = [h('section', { class: 'status' }, badge(d),
+    const out = [h('section', { class: 'status' }, agentChip(d), badge(d),
       h('span', { class: 'meta' }, [d.state_detail, since(d.state_at)].filter(Boolean).join(' · ')),
       h('span', { class: 'meta' }, metaLine(d)))];
     const p = d.permission;

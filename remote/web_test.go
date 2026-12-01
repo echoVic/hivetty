@@ -98,3 +98,14 @@ func TestWebPageDeclaresIconAndPolls(t *testing.T) {
 		t.Fatal("app.js 应在页面可见时定时刷新当前页面的数据")
 	}
 }
+
+// 列表卡片和详情页都要标出是哪个 agent 在干活。
+func TestWebPageShowsAgentLabel(t *testing.T) {
+	js := readAsset(t, "app.js")
+	if !strings.Contains(js, "agent_label") || !strings.Contains(js, "agentChip(w)") || !strings.Contains(js, "agentChip(d)") {
+		t.Fatal("app.js 应在列表卡片和详情页显示 agent_label")
+	}
+	if css := readAsset(t, "app.css"); !strings.Contains(css, ".agent") {
+		t.Fatal("app.css 应有 agent 标签的样式")
+	}
+}
