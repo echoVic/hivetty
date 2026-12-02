@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"regexp"
@@ -42,7 +43,29 @@ type Status struct {
 	ConfigError string          `json:"config_error,omitempty"`
 	Devices     []DeviceView    `json:"devices"`
 	Addresses   []AddressOption `json:"addresses"`
+	// RelayURL 为空表示没有配置中继。访问密钥不回传，只说明有没有设置。
+	RelayURL       string `json:"relay_url,omitempty"`
+	RelayKeySet    bool   `json:"relay_key_set,omitempty"`
+	RelayConnected bool   `json:"relay_connected,omitempty"`
+	RelayError     string `json:"relay_error,omitempty"`
 }
+
+// Settings 是一次设置修改。RelayURL、RelayKey 为 nil 表示保持不变，
+// 这样不认识中继的旧版 GUI 保存设置时不会把中继配置清掉。
+type Settings struct {
+	Enabled   bool
+	BindAddr  string
+	Port      int
+	Hostnames []string
+	RelayURL  *string
+	RelayKey  *string
+}
+
+// 配对链接走哪条路。
+const (
+	ViaDirect = "direct"
+	ViaRelay  = "relay"
+)
 
 // Pairing 是一次配对的二维码内容与过期时间。
 type Pairing struct {
@@ -51,7 +74,7 @@ type Pairing struct {
 }
 
 var (
-	errNotEnabled   = errors.New("请先开启远程访问并选择绑定地址")
+	errNotEnabled   = errors.New("请先开启远程访问，并选择绑定地址或填写中继地址")
 	tailscaleCGNAT  = &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}
 	hostnamePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`)
 )
@@ -105,6 +128,8 @@ func (g *Gateway) Status() Status {
 	st.ListenAddr = g.Addr()
 	st.Listening = st.ListenAddr != ""
 	st.Error = g.ListenError()
+	st.RelayURL, st.RelayKeySet = cfg.RelayURL, cfg.RelayKey != ""
+	st.RelayConnected, st.RelayError = g.RelayState()
 	if err := g.store.LoadError(); err != nil {
 		st.ConfigError = "配置文件无法读取，已按关闭处理：" + err.Error()
 	}
@@ -115,8 +140,24 @@ func (g *Gateway) Status() Status {
 }
 
 // Configure 校验并保存远程访问设置，然后让网关立即生效。
-func (g *Gateway) Configure(enabled bool, bindAddr string, port int, hostnames []string) error {
-	bindAddr = strings.TrimSpace(bindAddr)
+func (g *Gateway) Configure(s Settings) error {
+	enabled, port, hostnames := s.Enabled, s.Port, s.Hostnames
+	bindAddr := strings.TrimSpace(s.BindAddr)
+	cur := g.store.Snapshot()
+	relayURL, relayKey := cur.RelayURL, cur.RelayKey
+	if s.RelayURL != nil {
+		normalized, err := normalizeRelayURL(*s.RelayURL)
+		if err != nil {
+			return err
+		}
+		relayURL = normalized
+	}
+	if s.RelayKey != nil {
+		relayKey = strings.TrimSpace(*s.RelayKey)
+		if len(relayKey) > 256 {
+			return fmt.Errorf("访问密钥太长")
+		}
+	}
 	if port == 0 {
 		port = DefaultPort
 	}
@@ -131,8 +172,8 @@ func (g *Gateway) Configure(enabled bool, bindAddr string, port int, hostnames [
 		if ip.IsUnspecified() {
 			return fmt.Errorf("不能监听所有网卡，请选择一个具体地址")
 		}
-	} else if enabled {
-		return fmt.Errorf("开启前请先选择绑定地址")
+	} else if enabled && relayURL == "" {
+		return fmt.Errorf("开启前请先选择绑定地址，或填写中继地址")
 	}
 	if len(hostnames) > 8 {
 		return fmt.Errorf("主机名最多 8 个")
@@ -150,6 +191,7 @@ func (g *Gateway) Configure(enabled bool, bindAddr string, port int, hostnames [
 	}
 	if err := g.store.Update(func(c *Config) error {
 		c.Enabled, c.BindAddr, c.Port, c.Hostnames = enabled, bindAddr, port, cleaned
+		c.RelayURL, c.RelayKey = relayURL, relayKey
 		return nil
 	}); err != nil {
 		return err
@@ -159,9 +201,19 @@ func (g *Gateway) Configure(enabled bool, bindAddr string, port int, hostnames [
 }
 
 // NewPairing 生成一次性配对码并拼出二维码 URL。参数放在 # 之后，不会发给服务器，也不进日志。
-func (g *Gateway) NewPairing() (Pairing, error) {
+// via 指定走直连还是中继；为空时优先直连（旧版 GUI 不传这个参数）。
+func (g *Gateway) NewPairing(via string) (Pairing, error) {
 	cfg := g.store.Snapshot()
-	if !cfg.Enabled || cfg.BindAddr == "" {
+	if via == "" {
+		via = ViaDirect
+		if cfg.BindAddr == "" {
+			via = ViaRelay
+		}
+	}
+	switch {
+	case via != ViaDirect && via != ViaRelay:
+		return Pairing{}, fmt.Errorf("不认识的配对方式 %q", via)
+	case !cfg.Enabled, via == ViaDirect && cfg.BindAddr == "", via == ViaRelay && cfg.RelayURL == "":
 		return Pairing{}, errNotEnabled
 	}
 	pk, err := g.store.PublicKey()
@@ -171,6 +223,10 @@ func (g *Gateway) NewPairing() (Pairing, error) {
 	code, expires, err := g.store.NewPairingCode()
 	if err != nil {
 		return Pairing{}, err
+	}
+	if via == ViaRelay {
+		link := cfg.RelayURL + "/#pair=" + code + "&pk=" + pk + "&room=" + relayRoom(cfg.RelaySecret)
+		return Pairing{URL: link, ExpiresAt: expires}, nil
 	}
 	host := g.Addr()
 	if host == "" {
@@ -204,19 +260,33 @@ func (g *Gateway) RegisterLocalRoutes(mux *http.ServeMux) {
 			BindAddr  string   `json:"bind_addr"`
 			Port      int      `json:"port"`
 			Hostnames []string `json:"hostnames"`
+			RelayURL  *string  `json:"relay_url"`
+			RelayKey  *string  `json:"relay_key"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&body); err != nil {
 			writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "body 必须为 JSON"})
 			return
 		}
-		if err := g.Configure(body.Enabled, body.BindAddr, body.Port, body.Hostnames); err != nil {
+		err := g.Configure(Settings{
+			Enabled: body.Enabled, BindAddr: body.BindAddr, Port: body.Port, Hostnames: body.Hostnames,
+			RelayURL: body.RelayURL, RelayKey: body.RelayKey,
+		})
+		if err != nil {
 			writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
 		writeJSONStatus(w, http.StatusOK, g.Status())
 	}))
 	mux.HandleFunc("POST /api/v1/remote/pairing", localOnly(func(w http.ResponseWriter, r *http.Request) {
-		p, err := g.NewPairing()
+		// 请求体可以为空（旧版 GUI），也可以是 {"via":"relay"}。
+		var body struct {
+			Via string `json:"via"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+			writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "body 必须为 JSON"})
+			return
+		}
+		p, err := g.NewPairing(body.Via)
 		if err != nil {
 			status := http.StatusInternalServerError
 			if errors.Is(err, errNotEnabled) {

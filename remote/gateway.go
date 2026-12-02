@@ -147,6 +147,8 @@ type Gateway struct {
 	authLimit  *hitLimiter
 	retryEvery time.Duration
 	wake       chan struct{}
+	relayWake  chan struct{}
+	relayRetry time.Duration // 测试用：大于 0 时固定用这个重连间隔
 
 	mu        sync.Mutex
 	srv       *http.Server
@@ -154,6 +156,8 @@ type Gateway struct {
 	wantAddr  string
 	listenOn  string
 	listenErr string
+	relayOn   bool
+	relayErr  string
 }
 
 func newGateway(store *Store, backend Backend, version string) *Gateway {
@@ -164,6 +168,7 @@ func newGateway(store *Store, backend Backend, version string) *Gateway {
 		authLimit:  newHitLimiter(10, time.Minute),
 		retryEvery: defaultRetryEvery,
 		wake:       make(chan struct{}, 1),
+		relayWake:  make(chan struct{}, 1),
 	}
 	store.OnRevoke(g.reg.closeDevice)
 	return g
@@ -173,15 +178,25 @@ func newGateway(store *Store, backend Backend, version string) *Gateway {
 func Start(ctx context.Context, store *Store, backend Backend, version string) *Gateway {
 	g := newGateway(store, backend, version)
 	go g.run(ctx)
+	go g.runRelay(ctx)
 	return g
 }
 
-// Apply 让网关立即按最新配置重新对齐监听状态。
+// Apply 让网关立即按最新配置重新对齐监听状态和中继连接。
 func (g *Gateway) Apply() {
-	select {
-	case g.wake <- struct{}{}:
-	default:
+	for _, ch := range []chan struct{}{g.wake, g.relayWake} {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
 	}
+}
+
+// RelayState 返回是否已连上中继，以及最近一次失败的原因。
+func (g *Gateway) RelayState() (connected bool, errText string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.relayOn, g.relayErr
 }
 
 // Addr 返回实际监听地址（host:port），未监听时为空。

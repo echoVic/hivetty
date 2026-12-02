@@ -245,6 +245,13 @@ type app struct {
 	remotePairing *client.RemotePairing
 	remoteQR      ui.ImageSource
 	remoteQRFor   string
+	// 中继设置的输入框草稿；remoteRelayFor 记下草稿是照哪个已保存的地址填的，地址变了就重新带入。
+	remoteRelayURL string
+	remoteRelayKey string
+	remoteRelayFor string
+	remoteRelaySet bool
+	// 监听或中继还没就绪时，定时重新读取状态；这里记下一次读取的时间。
+	remoteNextPoll time.Time
 
 	agentScan             []engine.AgentScanResult
 	agentScanning         bool

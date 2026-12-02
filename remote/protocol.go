@@ -29,6 +29,7 @@ const (
 	CodeRateLimited        = "rate_limited"
 	CodeTooLarge           = "too_large"
 	CodeInternal           = "internal"
+	CodePairingInvalid     = "pairing_invalid"
 )
 
 // Conn 是一条已建立的双向消息通道。直连时由 WebSocket 实现；
@@ -67,14 +68,21 @@ type ServeOptions struct {
 	HelloTimeout  time.Duration // 0 表示 5 秒
 	// OnAuthResult 在 token 校验后调用，供网关做失败限速；可为 nil。
 	OnAuthResult func(ok bool)
+	// Pair 处理握手之前的配对请求：手机经中继连进来时没有单独的 HTTP 接口可用，
+	// 配对码就在加密隧道里换成设备 token，随后照常发 hello。为 nil 时不接受配对（直连走 POST /pair）。
+	Pair func(code, deviceName string) (Device, string, *Error)
 	// OnAuthed 在握手通过后调用，closeConn 用于从外部断开这条连接（设备被吊销时）；可为 nil。
 	OnAuthed func(dev Device, closeConn func()) (unregister func())
 }
 
 type inbound struct {
-	Type   string          `json:"type"`
-	V      int             `json:"v"`
-	Token  string          `json:"token"`
+	Type  string `json:"type"`
+	V     int    `json:"v"`
+	Token string `json:"token"`
+	// Code 与 DeviceName 只出现在 pair 消息里。
+	Code       string `json:"code"`
+	DeviceName string `json:"device_name"`
+
 	ID     int64           `json:"id"`
 	Method string          `json:"method"`
 	Params json.RawMessage `json:"params"`
@@ -89,6 +97,12 @@ type readyMsg struct {
 	V        int        `json:"v"`
 	Features []string   `json:"features"`
 	Server   serverInfo `json:"server"`
+}
+
+type pairedMsg struct {
+	Type     string `json:"type"`
+	DeviceID string `json:"device_id"`
+	Token    string `json:"token"`
 }
 
 type rejectMsg struct {
@@ -142,13 +156,35 @@ func Serve(ctx context.Context, c Conn, o ServeOptions) error {
 	if timeout <= 0 {
 		timeout = defaultHelloTimeout
 	}
-	hctx, cancelHello := context.WithTimeout(ctx, timeout)
-	var first inbound
-	err := c.ReadJSON(hctx, &first)
-	cancelHello()
+	readFirst := func() (inbound, error) {
+		hctx, cancelHello := context.WithTimeout(ctx, timeout)
+		defer cancelHello()
+		var m inbound
+		err := c.ReadJSON(hctx, &m)
+		if err != nil {
+			_ = c.Close("hello_timeout")
+		}
+		return m, err
+	}
+	first, err := readFirst()
 	if err != nil {
-		_ = c.Close("hello_timeout")
 		return err
+	}
+	if first.Type == "pair" && o.Pair != nil {
+		dev, token, perr := o.Pair(first.Code, first.DeviceName)
+		if perr != nil {
+			return reject(ctx, c, rejectMsg{Type: "error", Code: perr.Code})
+		}
+		wctx, cancelWrite := context.WithTimeout(ctx, timeout)
+		err := c.WriteJSON(wctx, pairedMsg{Type: "paired", DeviceID: dev.ID, Token: token})
+		cancelWrite()
+		if err != nil {
+			_ = c.Close("closed")
+			return err
+		}
+		if first, err = readFirst(); err != nil {
+			return err
+		}
 	}
 	if first.Type != "hello" {
 		return reject(ctx, c, rejectMsg{Type: "error", Code: CodeUnauthorized})

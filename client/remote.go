@@ -32,6 +32,11 @@ type RemoteStatus struct {
 	ConfigError string          `json:"config_error"`
 	Devices     []RemoteDevice  `json:"devices"`
 	Addresses   []RemoteAddress `json:"addresses"`
+	// 中继：RelayURL 为空表示没有配置。访问密钥不回传，只说明有没有设置。
+	RelayURL       string `json:"relay_url"`
+	RelayKeySet    bool   `json:"relay_key_set"`
+	RelayConnected bool   `json:"relay_connected"`
+	RelayError     string `json:"relay_error"`
 }
 
 // RemoteUpdate 是修改远程访问设置的请求体。
@@ -40,7 +45,16 @@ type RemoteUpdate struct {
 	BindAddr  string   `json:"bind_addr"`
 	Port      int      `json:"port"`
 	Hostnames []string `json:"hostnames"`
+	// RelayURL、RelayKey 为 nil 表示保持不变。
+	RelayURL *string `json:"relay_url,omitempty"`
+	RelayKey *string `json:"relay_key,omitempty"`
 }
+
+// 配对链接走哪条路，传给 CreateRemotePairing。
+const (
+	RemoteViaDirect = "direct"
+	RemoteViaRelay  = "relay"
+)
 
 // RemotePairing 是一次配对的二维码内容与过期时间。
 type RemotePairing struct {
@@ -62,10 +76,14 @@ func (c *Client) UpdateRemote(req RemoteUpdate) (RemoteStatus, error) {
 	return st, err
 }
 
-// CreateRemotePairing 生成一次性配对码。
-func (c *Client) CreateRemotePairing() (RemotePairing, error) {
+// CreateRemotePairing 生成一次性配对码。via 指定配对链接走直连还是中继；为空由 daemon 决定。
+func (c *Client) CreateRemotePairing(via string) (RemotePairing, error) {
 	var p RemotePairing
-	err := c.postJSON("/api/v1/remote/pairing", nil, &p)
+	var body any
+	if via != "" {
+		body = map[string]string{"via": via}
+	}
+	err := c.postJSON("/api/v1/remote/pairing", body, &p)
 	return p, err
 }
 

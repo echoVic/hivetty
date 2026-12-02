@@ -15,6 +15,7 @@ type fakeRemoteAPI struct {
 	err      error
 	updates  []client.RemoteUpdate
 	pairings int
+	vias     []string
 	revoked  []string
 }
 
@@ -23,13 +24,24 @@ func (f *fakeRemoteAPI) RemoteStatus() (client.RemoteStatus, error) { return f.s
 func (f *fakeRemoteAPI) UpdateRemote(req client.RemoteUpdate) (client.RemoteStatus, error) {
 	f.updates = append(f.updates, req)
 	f.status.Enabled, f.status.BindAddr, f.status.Port = req.Enabled, req.BindAddr, req.Port
-	f.status.Listening = req.Enabled
+	f.status.Listening = req.Enabled && req.BindAddr != ""
+	if req.RelayURL != nil {
+		f.status.RelayURL = *req.RelayURL
+	}
+	if req.RelayKey != nil {
+		f.status.RelayKeySet = *req.RelayKey != ""
+	}
 	return f.status, nil
 }
 
-func (f *fakeRemoteAPI) CreateRemotePairing() (client.RemotePairing, error) {
+func (f *fakeRemoteAPI) CreateRemotePairing(via string) (client.RemotePairing, error) {
 	f.pairings++
-	return client.RemotePairing{URL: "http://100.64.0.1:18090/#pair=CODE&pk=PK", ExpiresAt: time.Now().Add(5 * time.Minute)}, nil
+	f.vias = append(f.vias, via)
+	link := "http://100.64.0.1:18090/#pair=CODE&pk=PK"
+	if via == client.RemoteViaRelay {
+		link = f.status.RelayURL + "/#pair=CODE&pk=PK&room=ROOM"
+	}
+	return client.RemotePairing{URL: link, ExpiresAt: time.Now().Add(5 * time.Minute)}, nil
 }
 
 func (f *fakeRemoteAPI) RevokeRemoteDevice(id string) error {
@@ -44,7 +56,8 @@ func newRemoteSettingsTester(t *testing.T, api *fakeRemoteAPI) (*app, *ui.Tester
 	a.remoteAPI = api
 	a.fontOpen = true
 	a.settingsTab = 2
-	tt := ui.NewTester(a.view, 1240, 760)
+	// 窗口要够高：这一页在矮窗口里会在弹窗内滚动，滚出可视区的按钮点不到。
+	tt := ui.NewTester(a.view, 1240, 1100)
 	tt.Frame() // 首帧触发加载，回调在下一帧生效
 	tt.Frame()
 	return a, tt
@@ -153,5 +166,97 @@ func TestRemoteSettingsShowsErrors(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("应显示监听失败原因: %v", bound.Texts())
+	}
+}
+
+func TestRemoteSettingsRelayOnly(t *testing.T) {
+	api := &fakeRemoteAPI{status: client.RemoteStatus{
+		Port:      18090,
+		Addresses: []client.RemoteAddress{{IP: "192.168.1.5", Kind: "lan"}},
+	}}
+	a, tt := newRemoteSettingsTester(t, api)
+	if tt.HasText("不直连，只用中继") {
+		t.Fatal("没配置中继时不应出现「只用中继」选项")
+	}
+
+	a.remoteRelayURL, a.remoteRelayKey = " https://relay.example.dev ", "k1"
+	tt.Frame()
+	mustClick(t, tt, "保存中继设置")
+	if len(api.updates) != 1 {
+		t.Fatalf("应保存一次，实际 %+v", api.updates)
+	}
+	up := api.updates[0]
+	if up.RelayURL == nil || *up.RelayURL != "https://relay.example.dev" || up.RelayKey == nil || *up.RelayKey != "k1" || up.Enabled {
+		t.Fatalf("应保存中继地址和密钥，且不改动开关: %+v", up)
+	}
+	if a.remoteRelayKey != "" {
+		t.Fatal("保存后密钥输入框应清空，不把密钥留在界面上")
+	}
+
+	// 配了中继之后开启：不再自动挑一个局域网地址去监听。
+	mustClick(t, tt, "开启远程访问")
+	up = api.updates[1]
+	if !up.Enabled || up.BindAddr != "" || up.RelayURL != nil {
+		t.Fatalf("有中继时开启应保持不直连，且不动中继设置: %+v", up)
+	}
+	if !tt.HasText("不直连，只用中继") || !tt.HasText("正在连接中继…") {
+		t.Fatalf("应显示只用中继的选项和连接状态: %v", tt.Texts())
+	}
+	if tt.HasText("同一网络内的其他人") {
+		t.Fatal("只用中继时不应显示局域网警告")
+	}
+
+	// 只有中继这一条路时，只有一个「添加设备」，生成的是中继链接。
+	mustClick(t, tt, "添加设备")
+	if len(api.vias) != 1 || api.vias[0] != client.RemoteViaRelay {
+		t.Fatalf("应生成中继配对链接: %v", api.vias)
+	}
+	if !tt.HasText("https://relay.example.dev/#pair=CODE&pk=PK&room=ROOM") {
+		t.Fatalf("应显示中继配对链接: %v", tt.Texts())
+	}
+
+	// 状态没就绪时定时刷新；连上之后显示出来。
+	api.status.RelayConnected = true
+	tt.Advance(remotePollEvery + time.Second)
+	tt.Frame()
+	if !tt.HasText("已连接中继") {
+		t.Fatalf("中继连上后应自动刷新出状态: %v", tt.Texts())
+	}
+
+	// 清空中继地址：它是唯一的通路，远程访问随之关闭，密钥一并清掉。
+	a.remoteRelayURL = ""
+	tt.Frame()
+	mustClick(t, tt, "保存中继设置")
+	up = api.updates[len(api.updates)-1]
+	if up.Enabled || up.RelayURL == nil || *up.RelayURL != "" || up.RelayKey == nil || *up.RelayKey != "" {
+		t.Fatalf("清空中继应关闭远程访问并清掉密钥: %+v", up)
+	}
+}
+
+func TestRemoteSettingsDirectAndRelayOfferBothPairings(t *testing.T) {
+	api := &fakeRemoteAPI{status: client.RemoteStatus{
+		Enabled: true, BindAddr: "100.64.0.1", Port: 18090, Listening: true, ListenAddr: "100.64.0.1:18090",
+		Addresses: []client.RemoteAddress{{IP: "100.64.0.1", Kind: "tailscale"}},
+		RelayURL:  "https://relay.example.dev", RelayKeySet: true, RelayError: "连不上中继：timeout",
+	}}
+	_, tt := newRemoteSettingsTester(t, api)
+	found := false
+	for _, s := range tt.Texts() {
+		if strings.Contains(s, "中继未连接") && strings.Contains(s, "timeout") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("应显示中继连接失败的原因: %v", tt.Texts())
+	}
+	mustClick(t, tt, "添加设备（中继）")
+	mustClick(t, tt, "添加设备（直连）")
+	if len(api.vias) != 2 || api.vias[0] != client.RemoteViaRelay || api.vias[1] != client.RemoteViaDirect {
+		t.Fatalf("两种配对方式都应可用: %v", api.vias)
+	}
+
+	mustClick(t, tt, "不直连，只用中继")
+	if up := api.updates[len(api.updates)-1]; up.BindAddr != "" || !up.Enabled || up.RelayURL != nil {
+		t.Fatalf("选「只用中继」应去掉绑定地址并保持开启: %+v", up)
 	}
 }

@@ -21,7 +21,7 @@ body { background: var(--bg); color: var(--text); font: 15px/1.5 -apple-system, 
 .back { font-size: 22px; text-decoration: none; color: var(--text); padding: 0 6px; }
 main { flex: 1; overflow-y: auto; padding: 12px 14px 20px; -webkit-overflow-scrolling: touch; }
 .conn { font-size: 12px; color: var(--muted); }
-.conn-offline { color: var(--danger); }
+.conn-offline, .conn-away { color: var(--danger); }
 .group { margin: 16px 0 6px; font-size: 12px; font-weight: 600; color: var(--muted); }
 .card { display: block; padding: 12px; margin-bottom: 8px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; color: inherit; text-decoration: none; }
 .row { display: flex; align-items: center; gap: 8px; }

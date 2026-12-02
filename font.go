@@ -336,7 +336,12 @@ func (a *app) fontSettingsModal(c *ui.Context, t *ui.Theme) {
 			}
 
 			if a.settingsTab == 2 {
-				a.remoteSettingsTab(c, t)
+				// 这一页内容多（地址、中继、二维码、设备列表），窗口不够高时在弹窗内滚动，
+				// 保证底部的「完成」始终看得到。
+				ui.Scroll(c.Key("remote-settings-scroll")).MaxHeight(max(float32(160), maxH-130)).FillWidth().Children(func() {
+					// 右侧留出滚动条的位置，免得它压在按钮上。
+					ui.Column(c).FillWidth().Padding(0, 12, 0, 0).Gap(14).Children(func() { a.remoteSettingsTab(c, t) })
+				})
 				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.Spacer(c)
 					ui.PrimaryButton(c.Key("remote-settings-done"), "完成").OnClick(func() {

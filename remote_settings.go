@@ -14,11 +14,13 @@ import (
 type remoteAPI interface {
 	RemoteStatus() (client.RemoteStatus, error)
 	UpdateRemote(client.RemoteUpdate) (client.RemoteStatus, error)
-	CreateRemotePairing() (client.RemotePairing, error)
+	CreateRemotePairing(via string) (client.RemotePairing, error)
 	RevokeRemoteDevice(id string) error
 }
 
-const remoteLANWarning = "⚠ 同一网络内的其他人可能嗅探到访问凭据和代码，建议使用 Tailscale。"
+const remotePollEvery = 2 * time.Second
+
+const remoteLANWarning = "⚠ 同一网络内的其他人可能嗅探到访问凭据和代码，建议使用 Tailscale 或中继。"
 
 func (a *app) remoteClient() remoteAPI {
 	if a.remoteAPI != nil {
@@ -75,17 +77,36 @@ func (a *app) loadRemoteStatus() {
 	})
 }
 
-// saveRemote 保存开关与绑定地址，其余设置保持不变。
+// saveRemote 保存开关与绑定地址，其余设置（包括中继）保持不变。bindAddr 为空表示不直连、只用中继。
 func (a *app) saveRemote(enabled bool, bindAddr string) {
+	if enabled && bindAddr == "" && a.remoteStatus.RelayURL == "" {
+		a.remoteErr = "没有可用的网络地址，请先连接 Tailscale 或 Wi-Fi，或者填写中继地址。"
+		return
+	}
+	a.updateRemote(client.RemoteUpdate{Enabled: enabled, BindAddr: bindAddr})
+}
+
+// saveRemoteRelay 保存中继地址和访问密钥。密钥输入框留空表示不修改；清空中继地址时密钥一并清掉。
+func (a *app) saveRemoteRelay() {
+	st := a.remoteStatus
+	relayURL := strings.TrimSpace(a.remoteRelayURL)
+	req := client.RemoteUpdate{Enabled: st.Enabled, BindAddr: st.BindAddr, RelayURL: &relayURL}
+	if key := strings.TrimSpace(a.remoteRelayKey); key != "" || relayURL == "" {
+		req.RelayKey = &key
+	}
+	if relayURL == "" && st.BindAddr == "" {
+		// 中继是唯一的通路，去掉它就没有可用的连接方式了。
+		req.Enabled = false
+	}
+	a.updateRemote(req)
+}
+
+func (a *app) updateRemote(req client.RemoteUpdate) {
 	if a.remoteBusy {
 		return
 	}
-	if enabled && bindAddr == "" {
-		a.remoteErr = "没有可用的网络地址，请先连接 Tailscale 或 Wi-Fi。"
-		return
-	}
 	a.remoteBusy = true
-	req := client.RemoteUpdate{Enabled: enabled, BindAddr: bindAddr, Port: a.remoteStatus.Port, Hostnames: a.remoteStatus.Hostnames}
+	req.Port, req.Hostnames = a.remoteStatus.Port, a.remoteStatus.Hostnames
 	api := a.remoteClient()
 	a.remoteRun(func() func() {
 		st, err := api.UpdateRemote(req)
@@ -99,18 +120,22 @@ func (a *app) saveRemote(enabled bool, bindAddr string) {
 			if !st.Enabled {
 				a.remotePairing, a.remoteQR, a.remoteQRFor = nil, nil, ""
 			}
+			if req.RelayURL != nil {
+				// 中继设置已保存：让输入框重新带入已保存的值，密钥不留在界面上。
+				a.remoteRelaySet = false
+			}
 		}
 	})
 }
 
-func (a *app) createRemotePairing() {
+func (a *app) createRemotePairing(via string) {
 	if a.remoteBusy {
 		return
 	}
 	a.remoteBusy = true
 	api := a.remoteClient()
 	a.remoteRun(func() func() {
-		p, err := api.CreateRemotePairing()
+		p, err := api.CreateRemotePairing(via)
 		return func() {
 			a.remoteBusy = false
 			if err != nil {
@@ -186,7 +211,7 @@ func (a *app) remoteSettingsTab(c *ui.Context, t *ui.Theme) {
 
 	ui.Column(c).FillWidth().Gap(3).Children(func() {
 		ui.Text(c, "远程访问").FontSize(16).FontWeight(uiWeightSemibold)
-		ui.Text(c, "在手机浏览器里给 agent 派任务、看状态和改动。手机需要能直接访问到这台 Mac（推荐 Tailscale）。").
+		ui.Text(c, "在手机浏览器里给 agent 派任务、看状态和改动。手机要么能直接访问到这台 Mac（推荐 Tailscale），要么经中继连接，后者在任何网络下都能用。").
 			FontSize(12).TextColor(t.TextMuted)
 	})
 
@@ -205,7 +230,7 @@ func (a *app) remoteSettingsTab(c *ui.Context, t *ui.Theme) {
 	ui.Toggle(c.Key("remote-enabled"), &enabled, "开启远程访问").FontSize(12)
 	if enabled != st.Enabled {
 		bind := st.BindAddr
-		if bind == "" && len(choices) > 0 {
+		if bind == "" && st.RelayURL == "" && len(choices) > 0 {
 			bind = choices[0].IP
 		}
 		a.saveRemote(enabled, bind)
@@ -215,6 +240,15 @@ func (a *app) remoteSettingsTab(c *ui.Context, t *ui.Theme) {
 		ui.Column(c).FillWidth().Gap(4).Children(func() {
 			if len(choices) == 0 {
 				ui.Text(c, "没有检测到可用的网络地址。").FontSize(12).TextColor(t.TextMuted)
+			}
+			if st.RelayURL != "" {
+				// 配了中继就可以不开直连端口：直连是明文 HTTP，只用中继更稳妥。
+				relayOnly := st.BindAddr == ""
+				on := relayOnly
+				ui.Toggle(c.Key("remote-addr-none"), &on, "不直连，只用中继").FontSize(12)
+				if on && !relayOnly {
+					a.saveRemote(st.Enabled, "")
+				}
 			}
 			for _, addr := range choices {
 				label := fmt.Sprintf("%s（%s）", addr.IP, remoteKindLabel(addr.Kind))
@@ -237,10 +271,27 @@ func (a *app) remoteSettingsTab(c *ui.Context, t *ui.Theme) {
 		}
 	}
 
+	a.remoteRelayFields(c, t)
+
 	if !st.Enabled {
 		return
 	}
+	// 监听和中继连接都是 daemon 在后台建立的，保存设置时拿到的状态往往还是「未就绪」：
+	// 没就绪就每 2 秒再读一次，就绪后停止。
+	if pending := (st.BindAddr != "" && !st.Listening) || (st.RelayURL != "" && !st.RelayConnected); !pending {
+		a.remoteNextPoll = time.Time{}
+	} else if !a.remoteBusy {
+		now := c.Now()
+		if a.remoteNextPoll.IsZero() {
+			a.remoteNextPoll = now.Add(remotePollEvery)
+		} else if !now.Before(a.remoteNextPoll) {
+			a.remoteNextPoll = now.Add(remotePollEvery)
+			a.loadRemoteStatus()
+		}
+		c.After(a.remoteNextPoll.Sub(now))
+	}
 	switch {
+	case st.BindAddr == "":
 	case st.Listening:
 		ui.Textf(c, "正在监听 %s", st.ListenAddr).FontSize(12).TextColor(t.TextMuted)
 	case st.Error != "":
@@ -252,8 +303,21 @@ func (a *app) remoteSettingsTab(c *ui.Context, t *ui.Theme) {
 	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, "配对后的设备可以让 agent 在这台 Mac 上执行任何操作，请只配对你自己的设备。").
 			FontSize(12).TextColor(t.TextMuted).Grow(1)
-		ui.Button(c.Key("remote-pair"), "添加设备").Height(26).Radius(radiusSm).FontSize(11).
-			Disabled(a.remoteBusy).OnClick(a.createRemotePairing)
+		// 两条路都开着时让用户选：直连链接只在同一网络内能打开，中继链接到哪都能用。
+		direct, relay := st.BindAddr != "", st.RelayURL != ""
+		pair := func(key, label, via string) {
+			ui.Button(c.Key(key), label).Height(26).Radius(radiusSm).FontSize(11).
+				Disabled(a.remoteBusy).OnClick(func() { a.createRemotePairing(via) })
+		}
+		switch {
+		case direct && relay:
+			pair("remote-pair", "添加设备（直连）", client.RemoteViaDirect)
+			pair("remote-pair-relay", "添加设备（中继）", client.RemoteViaRelay)
+		case relay:
+			pair("remote-pair-relay", "添加设备", client.RemoteViaRelay)
+		default:
+			pair("remote-pair", "添加设备", client.RemoteViaDirect)
+		}
 	})
 
 	if p := a.remotePairing; p != nil {
@@ -296,5 +360,46 @@ func (a *app) remoteSettingsTab(c *ui.Context, t *ui.Theme) {
 			ui.Button(c.Key("remote-revoke-"+dev.ID), "移除").Height(24).Radius(radiusSm).FontSize(11).
 				Disabled(a.remoteBusy).OnClick(func() { a.revokeRemoteDevice(dev.ID) })
 		})
+	}
+}
+
+// remoteRelayFields 是中继设置：地址、访问密钥和连接状态。
+func (a *app) remoteRelayFields(c *ui.Context, t *ui.Theme) {
+	pal := a.palette()
+	st := a.remoteStatus
+	// 输入框里是草稿；已保存的地址变了（首次加载或保存成功）就把草稿换成新值。
+	if !a.remoteRelaySet || a.remoteRelayFor != st.RelayURL {
+		a.remoteRelaySet, a.remoteRelayFor = true, st.RelayURL
+		a.remoteRelayURL, a.remoteRelayKey = st.RelayURL, ""
+	}
+
+	ui.Field(c, "中继地址", func() {
+		ui.Column(c).FillWidth().Gap(4).Children(func() {
+			ui.TextInput(c.Key("remote-relay-url"), &a.remoteRelayURL).Placeholder("https://hivetty-relay.你的子域.workers.dev").FillWidth()
+			ui.Text(c, "中继部署在你自己的 Cloudflare 账号下（见仓库 relay/ 目录）。手机和这台 Mac 之间端到端加密，中继只转发密文。").
+				FontSize(11).TextColor(t.TextMuted)
+		})
+	})
+	ui.Field(c, "访问密钥", func() {
+		hint := "可选，对应部署中继时设置的 ACCESS_KEY"
+		if st.RelayKeySet {
+			hint = "已设置，留空表示不修改"
+		}
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.TextInput(c.Key("remote-relay-key"), &a.remoteRelayKey).Placeholder(hint).Grow(1)
+			dirty := strings.TrimSpace(a.remoteRelayURL) != st.RelayURL || strings.TrimSpace(a.remoteRelayKey) != ""
+			ui.Button(c.Key("remote-relay-save"), "保存中继设置").Height(26).Radius(radiusSm).FontSize(11).
+				Disabled(a.remoteBusy || !dirty).OnClick(a.saveRemoteRelay)
+		})
+	})
+
+	switch {
+	case st.RelayURL == "" || !st.Enabled:
+	case st.RelayConnected:
+		ui.Text(c, "已连接中继").FontSize(12).TextColor(t.TextMuted)
+	case st.RelayError != "":
+		ui.Textf(c, "中继未连接，正在自动重试：%s", st.RelayError).FontSize(12).TextColor(ui.Hex(pal.Warn))
+	default:
+		ui.Text(c, "正在连接中继…").FontSize(12).TextColor(t.TextMuted)
 	}
 }

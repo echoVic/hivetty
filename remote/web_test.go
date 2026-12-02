@@ -21,6 +21,7 @@ func TestWebAssetsAreServedWithCorrectTypes(t *testing.T) {
 	tg := startTestGateway(t)
 	for path, wantType := range map[string]string{
 		"/app.js":               "javascript",
+		"/relay.js":             "javascript",
 		"/app.css":              "text/css",
 		"/manifest.webmanifest": "application/manifest+json",
 	} {
@@ -49,10 +50,12 @@ func TestWebAssetsAreServedWithCorrectTypes(t *testing.T) {
 
 // 页面只能用文本节点展示 daemon 发来的内容，并且必须满足 CSP（不能有内联脚本或内联事件）。
 func TestWebAppNeverInjectsHTML(t *testing.T) {
-	js := readAsset(t, "app.js")
-	for _, banned := range []string{"innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval("} {
-		if strings.Contains(js, banned) {
-			t.Fatalf("app.js 不得使用 %s", banned)
+	for _, name := range []string{"app.js", "relay.js"} {
+		js := readAsset(t, name)
+		for _, banned := range []string{"innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval("} {
+			if strings.Contains(js, banned) {
+				t.Fatalf("%s 不得使用 %s", name, banned)
+			}
 		}
 	}
 	html := readAsset(t, "index.html")
@@ -123,6 +126,33 @@ func TestWebPageHasEditKeysAndWaitsForTheTerminal(t *testing.T) {
 	for _, want := range []string{".waiting", "@keyframes", "prefers-reduced-motion"} {
 		if !strings.Contains(css, want) {
 			t.Fatalf("app.css 缺少 %s", want)
+		}
+	}
+}
+
+// 经中继时，页面来自中继：配对码和 token 只能走加密通道，不能交给中继的 HTTP 接口。
+func TestWebPagePairsThroughTheEncryptedChannelOnRelay(t *testing.T) {
+	html := readAsset(t, "index.html")
+	if strings.Index(html, `src="relay.js"`) < 0 || strings.Index(html, `src="relay.js"`) > strings.Index(html, `src="app.js"`) {
+		t.Fatal("index.html 应先加载 relay.js 再加载 app.js")
+	}
+	js := readAsset(t, "app.js")
+	for _, want := range []string{"q.get('room')", "type: 'pair'", "m.type === 'paired'", "'/v1/client/'", "HVRelay.connect", "code === 4001",
+		// 换了房间或公钥就不能再用旧 token。
+		"store.getItem('hv.room') !== room || store.getItem('hv.pk') !== pk"} {
+		if !strings.Contains(js, want) {
+			t.Fatalf("app.js 缺少中继相关的逻辑 %q", want)
+		}
+	}
+	// 走中继的分支必须在发起 POST /pair 之前返回。
+	relayBranch, post := strings.Index(js, "if (room) {"), strings.Index(js, "fetch('pair'")
+	if relayBranch < 0 || post < 0 || relayBranch > post {
+		t.Fatal("经中继配对时不应调用 POST /pair")
+	}
+	relay := readAsset(t, "relay.js")
+	for _, want := range []string{"Noise_NK_25519_AESGCM_SHA256", secureProtocol, "X25519", "AES-GCM"} {
+		if !strings.Contains(relay, want) {
+			t.Fatalf("relay.js 应包含 %q，与 daemon 端保持一致", want)
 		}
 	}
 }

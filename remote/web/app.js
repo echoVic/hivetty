@@ -4,7 +4,7 @@
   const store = window.localStorage;
   const STATE_LABEL = { working: '进行中', blocked: '等你确认', done: '已完成', idle: '空闲', error: '出错', exited: '已退出' };
   const REVIEW_LABEL = { approved: '已通过', rejected: '已打回', merged: '已合并' };
-  const CONN_LABEL = { online: '已连接', connecting: '连接中…', offline: '已断开，重连中…' };
+  const CONN_LABEL = { online: '已连接', connecting: '连接中…', offline: '已断开，重连中…', away: 'Mac 不在线，重试中…' };
   const KEYS = [['enter', '↵ 回车'], ['backspace', '⌫', '退格'], ['up', '↑', '上'], ['down', '↓', '下'], ['esc', 'Esc'], ['ctrl-u', '清行', '清空当前输入行'], ['ctrl-c', 'Ctrl+C']];
   // 按键、发消息之后隔多久去取一次屏幕文字（毫秒）。终端重绘通常在一两百毫秒内完成，
   // 取到变化就停；一直没变化（比如历史已经到头）约 3 秒后放弃。
@@ -13,7 +13,9 @@
 
   const state = { conn: 'connecting', notice: '', list: [], route: { name: 'list' }, detail: null, diff: null, options: null, drafts: {}, screenOpen: {} };
   const pending = new Map();
-  let ws = null, nextId = 1, retry = 0, retryTimer = null, detailTimer = null, toastTimer = null;
+  // link 是当前的连接：直连时是一条普通 WebSocket，经中继时是 relay.js 的加密通道，对外接口相同。
+  // pendingPair 是经中继配对时还没换成 token 的配对码（直连配对走 POST /pair，不用它）。
+  let link = null, pendingPair = null, nextId = 1, retry = 0, retryTimer = null, detailTimer = null, toastTimer = null;
   let detailJSON = '', renderedRoute = '', pollTick = 0, waitSeq = 0;
 
   // h 创建元素。子节点里的字符串一律成为文本节点，daemon 发来的内容不会被当成 HTML 解析。
@@ -44,53 +46,108 @@
   // ---------- 配对与连接 ----------
 
   async function pairIfNeeded() {
-    const m = location.hash.match(/^#pair=([^&]+)&pk=([^&]+)$/);
-    if (!m) return;
+    if (!/^#pair=/.test(location.hash)) return;
+    const q = new URLSearchParams(location.hash.slice(1));
+    const code = q.get('pair'), pk = q.get('pk'), room = q.get('room');
+    if (!code || !pk) return;
     // 立刻把配对码从地址栏拿掉，避免留在历史记录里。
     history.replaceState(null, '', location.pathname);
     const ua = navigator.userAgent;
     const name = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Android 手机' : '浏览器';
+    if (room) {
+      // 经中继配对：这个页面来自中继，配对码不能交给它。先记下房间和 daemon 公钥，
+      // 等加密通道建好后在通道里把配对码换成 token（见 connect）。
+      // 已有的 token 只属于原来那台 Mac：链接指向别的房间或公钥时先把它删掉，
+      // 免得配对失败后把它发给链接里的那一方。同一台 Mac 重新配对则留着，失败了还能照旧用。
+      if (store.getItem('hv.room') !== room || store.getItem('hv.pk') !== pk) store.removeItem('hv.token');
+      store.setItem('hv.room', room);
+      store.setItem('hv.pk', pk);
+      pendingPair = { code: code, name: name };
+      return;
+    }
     const res = await fetch('pair', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code: decodeURIComponent(m[1]), device_name: name }),
+      body: JSON.stringify({ code: code, device_name: name }),
     });
     if (!res.ok) {
       state.notice = res.status === 429 ? '尝试次数过多，请一分钟后再试。' : '配对码无效或已过期，请在 Mac 上重新生成。';
       return;
     }
     const body = await res.json();
+    store.removeItem('hv.room');
     store.setItem('hv.token', body.token);
     store.setItem('hv.device', body.device_id);
-    store.setItem('hv.pk', decodeURIComponent(m[2]));
+    store.setItem('hv.pk', pk);
   }
 
+  function directLink(url, on) {
+    const ws = new WebSocket(url);
+    ws.onopen = on.onopen;
+    ws.onmessage = (e) => on.onmessage(JSON.parse(e.data));
+    ws.onclose = (e) => on.onclose(e.code);
+    return {
+      send: (obj) => ws.send(JSON.stringify(obj)),
+      close: () => ws.close(),
+      isOpen: () => ws.readyState === WebSocket.OPEN,
+    };
+  }
+
+  const sendHello = () => link.send({ type: 'hello', v: 1, token: store.getItem('hv.token'), features: [] });
+
   function connect() {
-    const token = store.getItem('hv.token');
-    if (!token) { state.conn = 'unpaired'; render(); return; }
+    const room = store.getItem('hv.room');
+    if (!store.getItem('hv.token') && !(room && pendingPair)) { state.conn = 'unpaired'; render(); return; }
     state.conn = 'connecting';
     render();
     const scheme = location.protocol === 'https:' ? 'wss://' : 'ws://';
-    ws = new WebSocket(scheme + location.host + '/ws');
-    ws.onopen = () => ws.send(JSON.stringify({ type: 'hello', v: 1, token: token, features: [] }));
-    ws.onmessage = (e) => onMessage(JSON.parse(e.data));
-    ws.onclose = () => {
-      for (const p of pending.values()) { clearTimeout(p.timer); p.reject({ code: 'offline', message: '连接已断开' }); }
-      pending.clear();
-      if (state.conn === 'unpaired' || state.conn === 'outdated') return;
-      state.conn = 'offline';
-      render();
-      const delay = retry < RETRY_DELAYS.length ? RETRY_DELAYS[retry] : 15;
-      retry++;
-      clearTimeout(retryTimer);
-      retryTimer = setTimeout(connect, delay * 1000);
+    const on = {
+      onopen: () => {
+        if (pendingPair) link.send({ type: 'pair', code: pendingPair.code, device_name: pendingPair.name });
+        else sendHello();
+      },
+      onmessage: onMessage,
+      onclose: (code) => {
+        for (const p of pending.values()) { clearTimeout(p.timer); p.reject({ code: 'offline', message: '连接已断开' }); }
+        pending.clear();
+        if (state.conn === 'unpaired' || state.conn === 'outdated' || state.conn === 'unsupported') return;
+        // 4001 是中继在说：这台 Mac 现在没连着中继（没开机、没联网或 Hivetty 没在运行）。
+        state.conn = code === 4001 ? 'away' : 'offline';
+        render();
+        const delay = retry < RETRY_DELAYS.length ? RETRY_DELAYS[retry] : 15;
+        retry++;
+        clearTimeout(retryTimer);
+        retryTimer = setTimeout(connect, delay * 1000);
+      },
     };
+    if (!room) { link = directLink(scheme + location.host + '/ws', on); return; }
+    link = window.HVRelay.connect(Object.assign(on, {
+      url: scheme + location.host + '/v1/client/' + encodeURIComponent(room),
+      pk: store.getItem('hv.pk') || '',
+      room: room,
+      onunsupported: () => {
+        state.conn = 'unsupported';
+        state.notice = '这个浏览器不支持所需的加密功能，请把浏览器或系统升级到较新的版本。';
+        render();
+      },
+    }));
   }
 
   function onMessage(m) {
     if (m.type === 'ready') { retry = 0; state.conn = 'online'; refreshAll(); return; }
+    if (m.type === 'paired') {
+      pendingPair = null;
+      store.setItem('hv.token', m.token);
+      store.setItem('hv.device', m.device_id);
+      sendHello();
+      return;
+    }
     if (m.type === 'error') {
-      if (m.code === 'unauthorized') {
+      if (pendingPair) {
+        pendingPair = null;
+        state.conn = 'unpaired';
+        state.notice = m.code === 'rate_limited' ? '尝试次数过多，请一分钟后再试。' : '配对码无效或已过期，请在 Mac 上重新生成。';
+      } else if (m.code === 'unauthorized') {
         store.removeItem('hv.token');
         state.conn = 'unpaired';
         state.notice = '此设备已被移除，请重新配对。';
@@ -114,14 +171,14 @@
 
   function rpc(method, params, timeoutMs) {
     return new Promise((resolve, reject) => {
-      if (!ws || ws.readyState !== WebSocket.OPEN || state.conn !== 'online') {
+      if (!link || !link.isOpen() || state.conn !== 'online') {
         reject({ code: 'offline', message: '未连接，请稍后再试' });
         return;
       }
       const id = nextId++;
       const timer = setTimeout(() => { pending.delete(id); reject({ code: 'timeout', message: '请求超时，请重试' }); }, timeoutMs || 15000);
       pending.set(id, { resolve, reject, timer });
-      ws.send(JSON.stringify({ id: id, method: method, params: params || {} }));
+      link.send({ id: id, method: method, params: params || {} });
     });
   }
 
@@ -240,7 +297,7 @@
   });
 
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && state.conn === 'offline') { clearTimeout(retryTimer); retry = 0; connect(); }
+    if (!document.hidden && (state.conn === 'offline' || state.conn === 'away')) { clearTimeout(retryTimer); retry = 0; connect(); }
   });
 
   // daemon 只在状态变化时发事件。agent 持续输出时状态一直是「进行中」，没有事件，
@@ -289,7 +346,7 @@
   function viewNotice() {
     return page('Hivetty', null, h('main', null,
       state.notice ? h('p', { class: 'warn' }, state.notice) : null,
-      h('p', { class: 'empty' }, '请在 Mac 上打开 Hivetty → 设置 → 远程访问 → 添加设备，然后用这部手机扫码。')));
+      state.conn === 'unpaired' ? h('p', { class: 'empty' }, '请在 Mac 上打开 Hivetty → 设置 → 远程访问 → 添加设备，然后用这部手机扫码。') : null));
   }
 
   function viewList() {
@@ -447,7 +504,7 @@
 
   function render() {
     let view;
-    if (state.conn === 'unpaired' || state.conn === 'outdated') view = viewNotice();
+    if (state.conn === 'unpaired' || state.conn === 'outdated' || state.conn === 'unsupported') view = viewNotice();
     else if (state.route.name === 'detail') view = viewDetail();
     else if (state.route.name === 'diff') view = viewDiff();
     else if (state.route.name === 'new') view = viewNew();

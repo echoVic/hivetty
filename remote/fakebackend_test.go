@@ -12,6 +12,8 @@ type fakeBackend struct {
 	err    error
 	events chan Event
 	list   []WorkspaceSummary
+	// diffText 非空时作为 Diff 返回的文本，用来测试大消息。
+	diffText string
 }
 
 func newFakeBackend() *fakeBackend {
@@ -63,6 +65,9 @@ func (f *fakeBackend) SendKey(wid, key string, seq uint64) error {
 
 func (f *fakeBackend) Diff(wid string) (DiffView, error) {
 	err := f.record("Diff %s", wid)
+	if f.diffText != "" {
+		return DiffView{Files: []DiffFileView{{Path: "big.go", Add: 1, Text: f.diffText}}, Add: 1}, err
+	}
 	return DiffView{Files: []DiffFileView{{Path: "a.go", Add: 1, Text: "+x"}}, Add: 1}, err
 }
 

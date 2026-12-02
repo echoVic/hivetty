@@ -35,9 +35,15 @@ type Config struct {
 	BindAddr  string   `json:"bind_addr,omitempty"`
 	Port      int      `json:"port,omitempty"`
 	Hostnames []string `json:"hostnames,omitempty"`
-	// PrivateKey 是 daemon 的 X25519 私钥（base64）。第一版只把对应公钥随配对下发，供以后的中继使用。
-	PrivateKey string   `json:"private_key,omitempty"`
-	Devices    []Device `json:"devices,omitempty"`
+	// PrivateKey 是 daemon 的 X25519 私钥（base64）。公钥随配对下发；经中继连接时用它做端到端加密的握手。
+	PrivateKey string `json:"private_key,omitempty"`
+	// RelayURL 是中继的地址（https://…），为空表示不用中继。
+	RelayURL string `json:"relay_url,omitempty"`
+	// RelaySecret 是 daemon 在中继上认领房间用的密钥；房间号是它的 SHA-256，手机只知道房间号。
+	RelaySecret string `json:"relay_secret,omitempty"`
+	// RelayKey 是中继的访问密钥（部署中继时设置的 ACCESS_KEY），中继没设就留空。
+	RelayKey string   `json:"relay_key,omitempty"`
+	Devices  []Device `json:"devices,omitempty"`
 }
 
 func (c Config) clone() Config {
@@ -120,6 +126,13 @@ func (s *Store) updateLocked(fn func(*Config) error) error {
 			return err
 		}
 		next.PrivateKey = base64.StdEncoding.EncodeToString(key.Bytes())
+	}
+	if next.RelayURL != "" && next.RelaySecret == "" {
+		secret, err := randomToken(32)
+		if err != nil {
+			return err
+		}
+		next.RelaySecret = secret
 	}
 	if err := s.saveLocked(next); err != nil {
 		return err
