@@ -18,6 +18,14 @@ npx wrangler deploy
 
 部署完成后会打印一个地址，形如 `https://hivetty-relay.<你的子域>.workers.dev`。
 
+`workers.dev` 在中国大陆通常打不开。手机要在国内网络下直接用，就绑一个托管在同一个 Cloudflare 账号下的域名：
+
+```sh
+npx wrangler deploy --domain relay.example.com
+```
+
+这个子域名不能已经有 DNS 记录（在不能交互的终端里执行时，wrangler 会直接覆盖已有记录）。绑定后 `workers.dev` 地址会关闭，中继地址改用 `https://relay.example.com`。以后更新时照样带上 `--domain`，不带也不会解绑，但会重新打开 `workers.dev` 地址。
+
 建议再设置一个访问密钥，这样只有知道密钥的 Hivetty 能使用这个中继：
 
 ```sh
@@ -26,7 +34,7 @@ npx wrangler secret put ACCESS_KEY
 
 然后在 Hivetty 的「设置 → 远程访问」里填入中继地址和访问密钥，点「保存中继设置」，看到「已连接中继」后，用「添加设备（中继）」配对手机。
 
-Hivetty 升级后，重新执行一次 `npx wrangler deploy`，手机上的页面才会更新到新版本。
+Hivetty 升级后，重新执行一次 `npx wrangler deploy`（绑了域名就带上 `--domain`），手机上的页面才会更新到新版本。
 
 ## 本地调试
 
