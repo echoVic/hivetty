@@ -26,7 +26,7 @@
 - **主流 CLI Coding Agent 自动扫描与零配置 Hooks**：自动扫描本机已安装的 17+ 主流 CLI Coding Agent（Claude Code / Codex / Gemini CLI / OpenCode 等），支持按需开关接入与在终端中一键安装；`hivettyd` 启动时在用户缓存目录生成无侵入 PATH Shims 与 Hooks，原生支持 **OSC 7501 状态协议**（进度条、`blocked` 分类、子任务状态），配合桌面通知与 `⇧⌘U` 一键跳往待处理工作区。
 - **`.hivetty.json` 生命周期、三态外观与贴图直传**：按仓库 `.hivetty.json` / `.hivetty.local.json` 自动执行 `symlink`、`copy` 与异步 `setup` 初始化脚本；支持深色 / 浅色 / 跟随系统三种外观实时切换（含终端配色与轻量单层 Sheet 弹窗）；终端 `⌘V` 粘贴截图自动落盘并插入路径，也支持拖入或粘贴 Finder 文件路径。
 - **控制面 CLI 与 Stdio MCP Server**：内置 `hivetty ls / split / run / capture / send / wait`（支持 `HIVETTY_WORKSPACE_ID` 上下文自感知与 `--json`）、`hivettyctl` 与标准 JSON-RPC 2.0 `hivetty mcp` 服务端，便于脚本与 Agent 之间直接派活、读屏与协作。
-- **远程访问（手机控制台）**：在「设置 → 远程访问」开启后用手机扫码配对，即可在手机浏览器里查看各工作区状态与 Agent 的最新回复、新建任务、给 Agent 发消息、查看 Diff 并通过或打回。`hivettyd` 内置独立网关，默认关闭，只监听选定的单个地址，每台设备单独配对、可随时移除；推荐配合 Tailscale 使用。
+- **远程访问（手机控制台）**：在「设置 → 远程访问」开启后用手机扫码配对，即可在手机浏览器里查看各工作区状态与 Agent 的最新回复、新建任务、给 Agent 发消息、查看 Diff 并通过或打回。`hivettyd` 内置独立网关，默认关闭，只监听选定的单个地址，每台设备单独配对、可随时移除。可以直连（推荐配合 Tailscale），也可以经自己部署的中继在任何网络下使用，中继上端到端加密。
 
 ## 安装与快速开始
 
@@ -139,6 +139,16 @@ Hivetty 在 Mac 上运行时，可以用手机浏览器给 Agent 派任务、看
 - **「允许 / 拒绝」按钮目前只支持 Claude Code。** 其他 Agent 请对照屏幕文字，用页面底部的按键应答。Claude Code 开着 auto mode 时大多数操作不会弹确认。
 - 升级到带这项功能的版本后，需要重启 daemon（或重启电脑）才会生效。
 
+### 不在同一个网络时：中继
+
+手机和 Mac 不在同一个网络、又不想装 Tailscale 时，可以部署一个中继。Mac 上的 daemon 主动连到中继，手机打开中继上的页面，中继在两者之间转发。Mac 不需要开任何入站端口。
+
+1. 把中继部署到你自己的 Cloudflare 账号（免费额度足够个人使用），步骤见 [`relay/README.md`](relay/README.md)。
+2. 在「设置 → 远程访问」填入中继地址（以及访问密钥，如果部署时设置了），点「保存中继设置」，看到「已连接中继」。
+3. 点「添加设备（中继）」，用手机扫码。之后手机在任何网络下打开这个地址都能用。
+
+手机和 Mac 之间是端到端加密的：手机在配对时拿到 Mac 的公钥，之后的内容都在两端加解密，中继只转发密文。不过手机上的页面是由中继提供的，所以中继要部署在你自己信任的账号下。配了中继之后可以在绑定地址里选「不直连，只用中继」，把明文的直连端口关掉。
+
 ## 主要 HTTP / WebSocket API
 
 | 方法 | 路径 | 说明 |
@@ -204,7 +214,7 @@ hivetty/
 ├── update.go                  原生自动更新配置与偏好同步
 ├── cli_install.go             一键安装 CLI 到 PATH 与内置命令行分发
 ├── daemon_bootstrap.go        GUI 自动拉起 / 连接 hivettyd 与环境隔离
-├── remote_settings.go         设置弹窗「远程访问」分页：开关、绑定地址、配对二维码与设备列表
+├── remote_settings.go         设置弹窗「远程访问」分页：开关、绑定地址、中继、配对二维码与设备列表
 ├── wsgui.go                   GUI 终端 WebSocket 连接、尺寸握手同步与 resize_echo 队列
 ├── mygo.json                  应用包配置（Hivetty / dev.hivetty.app）
 ├── resources/                 品牌标记、字标（logo*.svg）与桌面图标（icon.svg / icon.png）
@@ -216,7 +226,8 @@ hivetty/
 ├── ctl/                       控制面 CLI 命令（ls / split / run / capture / send / wait）
 ├── mcp/                       JSON-RPC 2.0 Stdio MCP Server
 ├── server/                    daemon HTTP + WebSocket + SSE 路由处理器
-├── remote/                    远程访问网关：设备配对、消息协议、本机管理接口与内嵌手机网页（web/）
+├── remote/                    远程访问网关：设备配对、消息协议、中继连接与端到端加密、本机管理接口与内嵌手机网页（web/）
+├── relay/                     中继（Cloudflare Worker + Durable Object），可选，自行部署
 ├── cmd/
 │   ├── hivettyd/              headless daemon 入口
 │   └── hivettyctl/            CLI 客户端与 hook 子命令入口

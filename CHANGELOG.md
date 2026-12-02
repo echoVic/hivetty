@@ -7,6 +7,7 @@ All notable changes to Hivetty will be documented in this file.
 ### Added
 
 - **远程访问（手机控制台）**：在「设置 → 远程访问」开启后，手机扫码配对，即可在浏览器里查看各工作区状态与 Agent 的最新回复、新建任务、给 Agent 发消息、查看 Diff 并通过或打回（打回意见直接发给 Agent）。daemon 内置独立网关，默认关闭，只监听选定的单个地址；每台设备单独配对、可随时移除；校验 Host 与 Origin，握手通过前不发送任何数据。Claude Code 的权限确认可以在手机上直接「允许 / 拒绝」。推荐配合 Tailscale 使用；升级后需重启 daemon 才会启用。
+- **远程访问中继**：手机和 Mac 不在同一个网络时，可以把仓库 `relay/` 目录里的中继部署到自己的 Cloudflare 账号，在「设置 → 远程访问」填入中继地址后用「添加设备（中继）」配对，之后手机在任何网络下都能连上。daemon 主动连到中继，Mac 不需要开任何入站端口；手机与 Mac 之间用 Noise NK 端到端加密，中继只转发密文。配了中继后可以选「不直连，只用中继」，关掉明文的直连端口。
 
 ### Fixed
 

@@ -324,7 +324,7 @@ daemon 只在状态变化时发事件：agent 持续输出时状态一直是 `wo
 
 ## 9. 第二版方向（不属于本设计的实现范围）
 
-- 中继：daemon 主动连到中继服务，手机通过 HTTPS 页面连中继。用配对时下发的 daemon 公钥做 Noise `NK` 握手，中继只转发密文。实现 `Conn` 接口即可接入现有协议层。
+- 中继：已实现，见第 11 节。
 - 有了 HTTPS 之后的 Web Push 通知。
 - 通过 hook 等待手机决定的权限确认方式，替代发按键。
 
@@ -333,3 +333,61 @@ daemon 只在状态变化时发事件：agent 持续输出时状态一直是 `wo
 - Paseo（`getpaseo/paseo`）：daemon 加 WebSocket，直连与中继共用协议，配对链接片段携带 daemon 公钥，握手完成前不处理应用消息，Host 白名单防 DNS 重绑定。
 - VibeTunnel（`amantus-ai/vibetunnel`）：直连为主，可由 `tailscale serve` 代理出 HTTPS，daemon 只监听回环地址。
 - Happy（`slopus/happy`）：仅中继，服务器存客户端加密后的数据。
+
+## 11. 中继（第二版，已实现）
+
+目标：手机和 Mac 不在同一个网络、也没有 Tailscale 时仍然能用，并且不依赖任何第三方账号体系。
+
+### 11.1 组成
+
+- **中继**（`relay/`）：一个 Cloudflare Worker 加一个 Durable Object 类 `Room`，由用户部署在自己的账号下。每台 Mac 一个房间。中继不保存任何状态，空闲时休眠。它同时提供手机页面（就是 `remote/web/` 那一份），因此页面是 HTTPS，可以使用 `crypto.subtle`。
+- **daemon**（`remote/relay.go`）：配置了中继地址后主动连到 `wss://<中继>/v1/daemon/<房间号>`，断开后按 1、2、4、8、15、30 秒退避重连，每 25 秒发一次 WebSocket ping。Mac 不开入站端口。
+- **手机页面**（`remote/web/relay.js`）：连到 `wss://<中继>/v1/client/<房间号>`，握手后把原来的 JSON 消息放进加密通道，协议层与业务代码不变。
+
+### 11.2 房间与鉴权
+
+- daemon 首次保存中继地址时生成 256 位的房间密钥，存配置文件。**房间号 = base64url(SHA-256(房间密钥))**。
+- daemon 连接时出示 `Authorization: Bearer <房间密钥>`，Worker 重算哈希核对。手机只知道房间号，冒充不了 daemon；Worker 不需要存任何东西。
+- 部署中继时可以设置 `ACCESS_KEY`。设置后 daemon 还要带 `X-Relay-Key`，避免别人把这个中继拿去给自己的 Hivetty 用。
+- 手机一侧的连接不做鉴权（浏览器的 WebSocket 加不了请求头），只校验 `Origin` 必须是中继自己。它的身份由隧道里的握手和 token 来认。
+- 同一个房间来了新的 daemon 连接时，旧连接被顶替（关闭码 4000），房间里的手机全部断开重连。
+
+### 11.3 中继上的帧
+
+daemon 与中继之间一条 WebSocket，承载多台手机的虚连接。每个二进制帧：`[1 字节类型][4 字节连接号，大端][载荷]`。
+
+| 类型 | 方向 | 含义 |
+|---|---|---|
+| 1 open | 中继 → daemon | 有手机连进来，连接号由中继随机分配 |
+| 2 data | 双向 | 载荷是手机那条连接上的一个二进制消息，原样转发 |
+| 3 close | 双向 | 这条虚连接结束 |
+
+手机一侧看到的关闭码：4001 = 这台 Mac 现在没连着中继（页面显示「Mac 不在线」并继续重试），4002 = daemon 断开了它（握手失败、设备被移除等），4003 = 房间已满（每个房间最多 16 台手机）。
+
+### 11.4 端到端加密
+
+- `Noise_NK_25519_AESGCM_SHA256`。手机是发起方，在配对链接里拿到 daemon 的静态公钥；daemon 是应答方。握手的 prologue 是 `hivetty-relay-v1:<房间号>`，握手包换个房间重放不会成功。
+- 选 AES-GCM 而不是 ChaCha20-Poly1305，是因为浏览器的 WebCrypto 只有前者。daemon 端用 `flynn/noise`，页面端手写在 `relay.js` 里（X25519、HKDF、AES-GCM 都调用 WebCrypto），两边的互通由 `TestRelayWebClientInteroperatesWithDaemon` 用 Node 实际握手来保证。
+- 握手只证明「对面是 daemon」。手机是谁，仍由隧道里的 `hello`（设备 token）来认。握手包解不开时 daemon 直接断开，不回任何内容。
+- Noise 单条消息上限 65535 字节，而一份 Diff 可能更大，所以明文分块：每个密文包解开后的第一个字节是标志（0 = 这条消息结束，1 = 后面还有），每块最多 60000 字节。daemon 入站仍按直连的上限处理（拼起来超过 128 KB 断开，参数超过 64 KB 返回 `too_large`）。
+
+### 11.5 经中继配对
+
+- 配对链接：`https://<中继>/#pair=<配对码>&pk=<daemon 公钥>&room=<房间号>`。和直连一样，参数在 URL 片段里，不会发给中继。
+- 页面来自中继，所以配对码不走 HTTP：页面先建立加密通道，在通道里发 `{type:"pair", code, device_name}`，daemon 回 `{type:"paired", device_id, token}`，然后照常 `hello`。配对码无效时回 `{type:"error", code:"pairing_invalid"}`。
+- 中继上看不到来源 IP，隧道里的配对请求共用每分钟 5 次的限额。
+- 直连与中继的设备共用同一份设备列表；但两者是不同的网页来源，`localStorage` 不通，所以同一部手机要分别配对。
+
+### 11.6 设置与本机接口
+
+- 配置新增 `relay_url`、`relay_secret`、`relay_key`。`PUT /api/v1/remote` 新增可选的 `relay_url`、`relay_key`，不带表示不改，旧版 GUI 保存时不会清掉中继设置。状态新增 `relay_url`、`relay_key_set`、`relay_connected`、`relay_error`。
+- `POST /api/v1/remote/pairing` 接受 `{"via":"direct"|"relay"}`；不带时优先直连。
+- 中继地址必须是 `https://`，只填到域名；只有回环地址允许 `http://`，供 `wrangler dev` 调试。
+- 开启远程访问不再要求绑定地址：有中继地址即可，此时不监听任何端口。
+
+### 11.7 已知限制
+
+- **页面由中继提供。** 端到端加密防的是中继窥探流量，但中继可以下发被改过的页面，所以中继必须部署在用户自己信任的账号下。这是所有网页端到端加密的共同限制。
+- **知道房间号的人可以占满房间。** 房间号出现在配对链接里。每个房间最多 16 条连接，握手 10 秒内不完成会被断开，但持续占位仍可能让正常的手机连不进来。
+- **页面版本跟着中继走。** daemon 升级后，中继上的页面要重新部署才会更新；协议版本不匹配时页面会提示。
+- 需要较新的浏览器：WebCrypto 的 X25519 在 Chrome 133、Safari 17、Firefox 130 之后可用。不支持时页面会提示升级。
