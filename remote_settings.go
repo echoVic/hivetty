@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -107,6 +108,7 @@ func (a *app) updateRemote(req client.RemoteUpdate) {
 	}
 	a.remoteBusy = true
 	req.Port, req.Hostnames = a.remoteStatus.Port, a.remoteStatus.Hostnames
+	prev := a.remoteStatus
 	api := a.remoteClient()
 	a.remoteRun(func() func() {
 		st, err := api.UpdateRemote(req)
@@ -117,7 +119,8 @@ func (a *app) updateRemote(req client.RemoteUpdate) {
 				return
 			}
 			a.remoteErr, a.remoteStatus = "", st
-			if !st.Enabled {
+			if !st.Enabled || pairingAddressChanged(prev, st) {
+				// 屏幕上的配对链接是按旧地址生成的，留着只会让手机连到错的地方。
 				a.remotePairing, a.remoteQR, a.remoteQRFor = nil, nil, ""
 			}
 			if req.RelayURL != nil {
@@ -126,6 +129,13 @@ func (a *app) updateRemote(req client.RemoteUpdate) {
 			}
 		}
 	})
+}
+
+// pairingAddressChanged 判断两次设置之间，配对链接里用到的地址（直连地址、端口、主机名、中继地址）是否变了。
+// 访问密钥不在链接里，只改它不算。
+func pairingAddressChanged(prev, st client.RemoteStatus) bool {
+	return prev.BindAddr != st.BindAddr || prev.Port != st.Port || prev.RelayURL != st.RelayURL ||
+		!slices.Equal(prev.Hostnames, st.Hostnames)
 }
 
 func (a *app) createRemotePairing(via string) {

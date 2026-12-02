@@ -260,3 +260,46 @@ func TestRemoteSettingsDirectAndRelayOfferBothPairings(t *testing.T) {
 		t.Fatalf("选「只用中继」应去掉绑定地址并保持开启: %+v", up)
 	}
 }
+
+// 配对链接是按保存时的地址生成的：地址一改，屏幕上的旧二维码就指向错的地方，不能再留着。
+func TestRemoteSettingsDropsPairingWhenItsAddressChanges(t *testing.T) {
+	api := &fakeRemoteAPI{status: client.RemoteStatus{
+		Enabled: true, Port: 18090,
+		Addresses: []client.RemoteAddress{{IP: "100.64.0.1", Kind: "tailscale"}},
+		RelayURL:  "https://old-relay.example.dev", RelayConnected: true,
+	}}
+	a, tt := newRemoteSettingsTester(t, api)
+
+	mustClick(t, tt, "添加设备")
+	if !tt.HasText("https://old-relay.example.dev/#pair=CODE&pk=PK&room=ROOM") {
+		t.Fatalf("应显示旧中继的配对链接: %v", tt.Texts())
+	}
+
+	// 只改访问密钥：链接里没有密钥，二维码照样能用。
+	a.remoteRelayKey = "k2"
+	tt.Frame()
+	mustClick(t, tt, "保存中继设置")
+	if a.remotePairing == nil || !tt.HasText("https://old-relay.example.dev/#pair=CODE&pk=PK&room=ROOM") {
+		t.Fatalf("只改密钥不应清掉配对二维码: %v", tt.Texts())
+	}
+
+	a.remoteRelayURL = "https://relay.example.dev"
+	tt.Frame()
+	mustClick(t, tt, "保存中继设置")
+	if a.remotePairing != nil || a.remoteQR != nil || tt.HasText("https://old-relay.example.dev/#pair=CODE&pk=PK&room=ROOM") {
+		t.Fatalf("中继地址改了之后应清掉旧的配对二维码: %v", tt.Texts())
+	}
+	mustClick(t, tt, "添加设备")
+	if !tt.HasText("https://relay.example.dev/#pair=CODE&pk=PK&room=ROOM") {
+		t.Fatalf("重新添加应使用新的中继地址: %v", tt.Texts())
+	}
+
+	// 直连地址改了也一样。
+	mustClick(t, tt, "100.64.0.1（Tailscale）")
+	if up := api.updates[len(api.updates)-1]; up.BindAddr != "100.64.0.1" {
+		t.Fatalf("应保存新的绑定地址: %+v", up)
+	}
+	if a.remotePairing != nil {
+		t.Fatalf("绑定地址改了之后应清掉旧的配对二维码: %v", tt.Texts())
+	}
+}
