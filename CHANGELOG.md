@@ -2,7 +2,7 @@
 
 All notable changes to Hivetty will be documented in this file.
 
-## [Unreleased]
+## [0.4.0] - 2026-12-02
 
 ### Added
 
@@ -12,6 +12,7 @@ All notable changes to Hivetty will be documented in this file.
 ### Fixed
 
 - **新目录的信任确认不再吞掉预填的任务描述**：Claude Code 在新目录（包括每个新 Worktree）里会先询问是否信任该目录；此前预填的任务描述会被这个对话框吃掉。现在会等对话框处理完、终端重新就绪后再填入。
+- **退出 Hivetty 时不再可能连带结束 daemon 和所有终端会话**：此前 daemon 由 GUI 直接拉起，和 GUI 同属一个进程组合；退出 GUI 时如果 macOS 的后台任务管理判定不允许或者出错，会把 daemon 和其中所有 Agent 会话一起结束。现在 macOS 上 daemon 交给 launchd 在当前登录会话里启动（不会开机自启），不在 GUI 的进程组合里。升级后需重启 daemon 才会启用。
 
 ## [0.3.1] - 2026-11-28
 
