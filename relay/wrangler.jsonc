@@ -1,0 +1,17 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "hivetty-relay",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-01",
+  // 手机上打开的页面就是 daemon 内嵌的那一份，部署时直接从仓库里取。
+  "assets": {
+    "directory": "../remote/web",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "ROOMS", "class_name": "Room" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }],
+  "observability": { "enabled": true }
+}

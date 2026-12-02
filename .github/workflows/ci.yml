@@ -33,8 +33,20 @@ jobs:
         run: go vet ./...
       - name: MyGo vet
         run: go tool mygo vet .
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - name: Test
         run: go test -count=1 -timeout=10m ./...
+      - name: Test relay Worker
+        env:
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          # 在本机起真正的中继（wrangler dev，不需要 Cloudflare 账号），让 daemon 端的代码对着它跑一遍。
+          (cd relay && npm ci --no-audit --no-fund)
+          (cd relay && npx wrangler dev --ip 127.0.0.1 --port 8787 --show-interactive-dev-session=false > "$RUNNER_TEMP/relay.log" 2>&1 &)
+          for _ in $(seq 1 60); do curl -fs -o /dev/null http://127.0.0.1:8787/ && break; sleep 1; done
+          HIVETTY_TEST_RELAY=http://127.0.0.1:8787 go test -count=1 -v -run TestRelayAgainstRealWorker ./remote/ || { cat "$RUNNER_TEMP/relay.log"; exit 1; }
       - name: Smoke build binaries
         run: |
           go build -o "$RUNNER_TEMP/hivetty-desktop" .
