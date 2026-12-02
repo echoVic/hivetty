@@ -378,8 +378,8 @@ func runDaemonMode(addr, repoFlag string) error {
 
 // ensureDaemon 确保本地或远端 daemon 可达：
 //  1. 先探活 /healthz，已运行则直接复用（关窗后重开秒恢复）
-//  2. 未运行且为本机回环地址时，优先以脱离进程（setsid）方式拉起自身 `-daemon`，
-//     使终端会话在关闭 GUI 后依然存活
+//  2. 未运行且为本机回环地址时，拉起自身 `-daemon`，使终端会话在关闭 GUI 后依然存活：
+//     macOS 上交给 launchd，其它系统以脱离会话的子进程（setsid）方式
 //  3. 若脱离拉起失败（例如 go run 临时产物等），降级为进程内嵌 daemon
 func ensureDaemon(cli *client.Client, addr, repoDir string, autostart bool) (func(), error) {
 	if _, err := cli.HealthInfo(); err == nil {
@@ -414,7 +414,16 @@ func spawnDetachedDaemon(addr, repoDir string) error {
 	}
 	logDir := filepath.Join(cacheDir, "hivetty")
 	_ = os.MkdirAll(logDir, 0o755)
-	logFile, err := os.OpenFile(filepath.Join(logDir, "daemon.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	logPath := filepath.Join(logDir, "daemon.log")
+
+	// macOS 上交给 launchd 启动，退出 GUI 时系统不会把 daemon 当成 GUI 的残留进程一起杀掉。
+	if err := spawnDaemonService(exe, addr, repoDir, logPath); err == nil {
+		return nil
+	} else if !errors.Is(err, errors.ErrUnsupported) {
+		log.Printf("hivetty: 通过系统服务启动 daemon 失败，改为直接启动: %v", err)
+	}
+
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return err
 	}

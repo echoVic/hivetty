@@ -1,0 +1,217 @@
+//go:build darwin
+
+package main
+
+import (
+	"bytes"
+	"encoding/xml"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+)
+
+// GUI 直接拉起的 daemon 即便 setsid 了，也还和 GUI 同属一个进程组合（coalition）。
+// GUI 退出时还有进程留下，loginwindow 会去问「后台任务管理」这个 App 能不能在后台继续运行，
+// 回答「不能」或者出错，就把组合里剩下的进程全部杀掉，所有终端会话随之中断。
+// 交给 launchd 启动的 daemon 和它拉起的进程在自己的组合里，杀的时候不在名单上。
+// 这个任务仍会记在 GUI 名下（LaunchServices 的 loadedJobs），所以退出时照样会问一次，
+// 回答「允许」时 Dock 图标会留到 daemon 退出，和直接拉起时一样。
+//
+// 任务只加载进当前登录会话（gui/<uid> 域），不写进 ~/Library/LaunchAgents，
+// 所以不会开机自启；plist 加载完就删掉。
+
+const launchdDaemonLabelPrefix = "dev.hivetty.daemon."
+
+type launchdJob struct {
+	Label   string
+	Args    []string
+	Dir     string
+	Env     []string // KEY=VALUE，原样交给 daemon
+	LogPath string
+}
+
+type launchdJobState int
+
+const (
+	launchdJobAbsent launchdJobState = iota
+	launchdJobStopped
+	launchdJobRunning
+)
+
+func (s launchdJobState) String() string {
+	switch s {
+	case launchdJobStopped:
+		return "stopped"
+	case launchdJobRunning:
+		return "running"
+	}
+	return "absent"
+}
+
+// launchctlFunc 执行一次 launchctl，返回它的输出；测试里换成假的。
+type launchctlFunc func(args ...string) (string, error)
+
+func runLaunchctl(args ...string) (string, error) {
+	out, err := exec.Command("/bin/launchctl", args...).CombinedOutput()
+	return string(out), err
+}
+
+// spawnDaemonService 让 launchd 以当前环境变量拉起 `exe -daemon`。
+// 环境变量必须原样带过去：launchd 不继承调用方的环境，少了 HOME 之类的，daemon 会读写错的目录。
+func spawnDaemonService(exe, addr, repoDir, logPath string) error {
+	job := launchdJob{
+		Label:   launchdDaemonLabel(addr),
+		Args:    []string{exe, "-daemon", "-addr", addr, "-repo", repoDir},
+		Dir:     repoDir,
+		Env:     os.Environ(),
+		LogPath: logPath,
+	}
+	return startLaunchdJob(runLaunchctl, os.Getuid(), filepath.Dir(logPath), job)
+}
+
+// launchdDaemonLabel 每个监听地址一个任务，同一地址只会有一个 daemon。
+func launchdDaemonLabel(addr string) string {
+	return launchdDaemonLabelPrefix + strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '-':
+			return r
+		}
+		return '-'
+	}, addr)
+}
+
+// startLaunchdJob 把任务加载进当前用户的 GUI 会话并立即运行。
+// 任务已经在跑就不动它，由调用方去等它的健康检查；加载着但进程已退出的，先卸掉再加载。
+func startLaunchdJob(launchctl launchctlFunc, uid int, plistDir string, job launchdJob) error {
+	domain := fmt.Sprintf("gui/%d", uid)
+	target := domain + "/" + job.Label
+	switch launchdState(launchctl, target) {
+	case launchdJobRunning:
+		return nil
+	case launchdJobStopped:
+		if out, err := launchctl("bootout", target); err != nil {
+			return fmt.Errorf("launchctl bootout %s: %v: %s", target, err, strings.TrimSpace(out))
+		}
+	}
+
+	f, err := os.CreateTemp(plistDir, job.Label+"-*.plist")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err := f.Write(launchdPlist(job)); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if out, err := launchctl("bootstrap", domain, f.Name()); err != nil {
+		// 两个窗口同时启动时，另一个可能刚好抢先加载了同一个任务。
+		if launchdState(launchctl, target) == launchdJobRunning {
+			return nil
+		}
+		return fmt.Errorf("launchctl bootstrap %s: %v: %s", target, err, strings.TrimSpace(out))
+	}
+	return nil
+}
+
+func launchdState(launchctl launchctlFunc, target string) launchdJobState {
+	out, err := launchctl("print", target)
+	return parseLaunchdJobState(out, err)
+}
+
+// parseLaunchdJobState 读 `launchctl print` 的输出。只看顶层（一个制表符缩进）的 state，
+// 里面嵌套的 endpoints 等也有 state 行。
+func parseLaunchdJobState(out string, err error) launchdJobState {
+	if err != nil {
+		return launchdJobAbsent
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if v, ok := strings.CutPrefix(line, "\tstate = "); ok {
+			if strings.TrimSpace(v) == "running" {
+				return launchdJobRunning
+			}
+			return launchdJobStopped
+		}
+	}
+	return launchdJobStopped
+}
+
+// launchdManagedEnv 是 launchd 给每个任务自己设置的变量，不能用 GUI 进程的值去覆盖。
+var launchdManagedEnv = map[string]bool{"XPC_SERVICE_NAME": true, "XPC_FLAGS": true}
+
+func launchdPlist(job launchdJob) []byte {
+	var b bytes.Buffer
+	str := func(s string) {
+		b.WriteString("<string>")
+		_ = xml.EscapeText(&b, []byte(s))
+		b.WriteString("</string>")
+	}
+	key := func(k string) {
+		b.WriteString("\n\t<key>")
+		_ = xml.EscapeText(&b, []byte(k))
+		b.WriteString("</key>")
+	}
+
+	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>`)
+	key("Label")
+	str(job.Label)
+	key("ProgramArguments")
+	b.WriteString("<array>")
+	for _, a := range job.Args {
+		str(a)
+	}
+	b.WriteString("</array>")
+	key("WorkingDirectory")
+	str(job.Dir)
+
+	env := map[string]string{}
+	for _, kv := range job.Env {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok || k == "" || launchdManagedEnv[k] {
+			continue
+		}
+		env[k] = v
+	}
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	key("EnvironmentVariables")
+	b.WriteString("<dict>")
+	for _, k := range keys {
+		key(k)
+		str(env[k])
+	}
+	b.WriteString("\n\t</dict>")
+
+	key("StandardOutPath")
+	str(job.LogPath)
+	key("StandardErrorPath")
+	str(job.LogPath)
+	key("RunAtLoad")
+	b.WriteString("<true/>")
+	// daemon 退出（包括崩溃）后不自动重启，等下一次打开 GUI 再拉起，和直接启动时一样。
+	key("KeepAlive")
+	b.WriteString("<false/>")
+	// daemon 退出时不要连带结束它拉起的进程，那些由它自己收拾。
+	key("AbandonProcessGroup")
+	b.WriteString("<true/>")
+	// 终端会话是用户正在交互的东西，不能被当成后台任务降速。
+	key("ProcessType")
+	str("Interactive")
+	// 注销时 launchd 先发 SIGTERM，超时再 SIGKILL；默认只给 5 秒，
+	// daemon 要先关 HTTP 服务（最多 3 秒）、保存工作区，再逐个结束终端。
+	key("ExitTimeOut")
+	b.WriteString("<integer>20</integer>")
+	b.WriteString("\n</dict>\n</plist>\n")
+	return b.Bytes()
+}

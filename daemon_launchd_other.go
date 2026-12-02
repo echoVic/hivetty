@@ -1,0 +1,10 @@
+//go:build !darwin
+
+package main
+
+import "errors"
+
+// spawnDaemonService 只在 macOS 上有意义，其它系统直接用脱离会话的子进程。
+func spawnDaemonService(exe, addr, repoDir, logPath string) error {
+	return errors.ErrUnsupported
+}
