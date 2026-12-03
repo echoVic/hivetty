@@ -88,7 +88,7 @@ func (a *app) currentTermLigatures() bool {
 }
 
 func (a *app) currentTermThicken() bool {
-	return !a.termFontThickenOff
+	return a.termFontThicken
 }
 
 func (a *app) codeFontFamily() string {
@@ -170,7 +170,7 @@ func (a *app) resetFontSettings() {
 	a.termFontSize = defaultTermFontSize
 	a.termLineHeight = defaultTermLineHeight
 	a.termLigaturesOff = false
-	a.termFontThickenOff = false
+	a.termFontThicken = false
 	a.applyTerminalFontAll()
 }
 
@@ -455,9 +455,9 @@ func (a *app) fontSettingsModal(c *ui.Context, t *ui.Theme) {
 							a.termLigaturesOff = !ligOn
 							a.applyTerminalFontAll()
 						}
-						ui.Toggle(c.Key("font-thicken"), &thicken, tr("字体加粗平滑 (macOS)")).FontSize(12)
+						ui.Toggle(c.Key("font-thicken"), &thicken, tr("终端文字加粗 (macOS)")).FontSize(12)
 						if thicken != a.currentTermThicken() {
-							a.termFontThickenOff = !thicken
+							a.termFontThicken = thicken
 							a.applyTerminalFontAll()
 						}
 					})

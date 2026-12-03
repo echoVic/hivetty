@@ -1046,7 +1046,7 @@ func TestFontSettingsModalAndPersistence(t *testing.T) {
 
 	// 默认终端与 Diff 字体配置
 	tf := a.terminalFont()
-	if tf.Family != defaultCodeFontStack || tf.Size != defaultTermFontSize || tf.LineHeight != defaultTermLineHeight || !tf.Thicken || len(tf.Features) != 0 {
+	if tf.Family != defaultCodeFontStack || tf.Size != defaultTermFontSize || tf.LineHeight != defaultTermLineHeight || tf.Thicken || len(tf.Features) != 0 {
 		t.Fatalf("默认 terminalFont 异常: %+v", tf)
 	}
 	df := a.diffFont()
@@ -1081,10 +1081,10 @@ func TestFontSettingsModalAndPersistence(t *testing.T) {
 	a.termFontSize = 15
 	a.termLineHeight = 1.16
 	a.termLigaturesOff = true
-	a.termFontThickenOff = true
+	a.termFontThicken = true
 
 	tf2 := a.terminalFont()
-	if tf2.Family != "Fira Code, Menlo, PingFang SC" || tf2.Size != 15 || tf2.LineHeight != 1.16 || tf2.Thicken {
+	if tf2.Family != "Fira Code, Menlo, PingFang SC" || tf2.Size != 15 || tf2.LineHeight != 1.16 || !tf2.Thicken {
 		t.Fatalf("自定义 terminalFont 异常: %+v", tf2)
 	}
 	if len(tf2.Features) != 3 || tf2.Features[0] != "-calt" || tf2.Features[1] != "-liga" || tf2.Features[2] != "-dlig" {
@@ -1099,39 +1099,39 @@ func TestFontSettingsModalAndPersistence(t *testing.T) {
 	b := newTestWorkbench()
 	b.layoutPath = layoutFile
 	b.loadLayoutState()
-	if b.termFontFamily != "Fira Code" || b.currentTermFontSize() != 15 || b.currentTermLineHeight() != 1.16 || !b.termLigaturesOff || !b.termFontThickenOff {
-		t.Fatalf("字体设置持久化往返不一致: family=%q size=%v lh=%v ligOff=%v thickenOff=%v",
-			b.termFontFamily, b.currentTermFontSize(), b.currentTermLineHeight(), b.termLigaturesOff, b.termFontThickenOff)
+	if b.termFontFamily != "Fira Code" || b.currentTermFontSize() != 15 || b.currentTermLineHeight() != 1.16 || !b.termLigaturesOff || !b.termFontThicken {
+		t.Fatalf("字体设置持久化往返不一致: family=%q size=%v lh=%v ligOff=%v thicken=%v",
+			b.termFontFamily, b.currentTermFontSize(), b.currentTermLineHeight(), b.termLigaturesOff, b.termFontThicken)
 	}
 
 	b.resetFontSettings()
-	if b.termFontFamily != "" || b.currentTermFontSize() != defaultTermFontSize || b.currentTermLineHeight() != defaultTermLineHeight || b.termLigaturesOff || !b.currentTermThicken() {
+	if b.termFontFamily != "" || b.currentTermFontSize() != defaultTermFontSize || b.currentTermLineHeight() != defaultTermLineHeight || b.termLigaturesOff || b.currentTermThicken() {
 		t.Fatalf("resetFontSettings 后未回到默认: family=%q size=%v lh=%v ligOff=%v thicken=%v",
 			b.termFontFamily, b.currentTermFontSize(), b.currentTermLineHeight(), b.termLigaturesOff, b.currentTermThicken())
 	}
 
-	// v1/v2 未改动字体配置应自动迁移到 v3 默认（13 pt / 1.06 / Thicken=true），自定义偏好则保留
+	// v1/v2 未改动字体配置应自动迁移到 v3 默认（13 pt / 1.06 / 不加粗），自定义偏好则保留
 	v1Default := filepath.Join(t.TempDir(), "v1-default.json")
-	if err := os.WriteFile(v1Default, []byte(`{"version":1,"term_font_size":13,"term_line_height":1.24,"term_font_thicken":false}`), 0o600); err != nil {
+	if err := os.WriteFile(v1Default, []byte(`{"version":1,"term_font_size":13,"term_line_height":1.24,"term_font_thicken":true}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	v1App := newTestWorkbench()
 	v1App.layoutPath = v1Default
 	v1App.loadLayoutState()
-	if v1App.currentTermFontSize() != defaultTermFontSize || v1App.currentTermLineHeight() != defaultTermLineHeight || !v1App.currentTermThicken() {
-		t.Fatalf("v1 默认字体应平滑升级到 v3 (%v / %v / thicken=true)，实际 %v / %v / thicken=%v",
+	if v1App.currentTermFontSize() != defaultTermFontSize || v1App.currentTermLineHeight() != defaultTermLineHeight || v1App.currentTermThicken() {
+		t.Fatalf("v1 默认字体应平滑升级到 v3 (%v / %v / thicken=false)，实际 %v / %v / thicken=%v",
 			defaultTermFontSize, defaultTermLineHeight, v1App.currentTermFontSize(), v1App.currentTermLineHeight(), v1App.currentTermThicken())
 	}
 
 	v2Default := filepath.Join(t.TempDir(), "v2-default.json")
-	if err := os.WriteFile(v2Default, []byte(`{"version":2,"term_font_size":13.5,"term_line_height":1.35,"term_font_thicken":false}`), 0o600); err != nil {
+	if err := os.WriteFile(v2Default, []byte(`{"version":2,"term_font_size":13.5,"term_line_height":1.35,"term_font_thicken":true}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	v2App := newTestWorkbench()
 	v2App.layoutPath = v2Default
 	v2App.loadLayoutState()
-	if v2App.currentTermFontSize() != defaultTermFontSize || v2App.currentTermLineHeight() != defaultTermLineHeight || !v2App.currentTermThicken() {
-		t.Fatalf("v2 默认字体应平滑升级到 v3 (%v / %v / thicken=true)，实际 %v / %v / thicken=%v",
+	if v2App.currentTermFontSize() != defaultTermFontSize || v2App.currentTermLineHeight() != defaultTermLineHeight || v2App.currentTermThicken() {
+		t.Fatalf("v2 默认字体应平滑升级到 v3 (%v / %v / thicken=false)，实际 %v / %v / thicken=%v",
 			defaultTermFontSize, defaultTermLineHeight, v2App.currentTermFontSize(), v2App.currentTermLineHeight(), v2App.currentTermThicken())
 	}
 
@@ -2040,5 +2040,35 @@ func TestUpdateWithoutWindowRunsOnNextFrame(t *testing.T) {
 	tt.Frame()
 	if !applied {
 		t.Fatal("下一帧渲染时应在渲染 goroutine 中执行排队的 a.update 回调")
+	}
+}
+
+// v3 及更早的布局里「加粗」默认是开的，但那时它几乎不改变观感；升级到 v4 时一律按关处理，
+// v4 自己保存的选择则照常保留。
+func TestThickenResetsOnceWhenUpgradingToV4(t *testing.T) {
+	load := func(body string) *app {
+		path := filepath.Join(t.TempDir(), "layout.json")
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		a := newTestWorkbench()
+		a.layoutPath = path
+		a.loadLayoutState()
+		return a
+	}
+	if load(`{"version":3,"term_font_size":12,"term_line_height":1.06,"term_font_thicken":true}`).currentTermThicken() {
+		t.Fatalf("v3 布局里保存的加粗不应带到 v4")
+	}
+	if !load(`{"version":4,"term_font_size":12,"term_line_height":1.06,"term_font_thicken":true}`).currentTermThicken() {
+		t.Fatalf("v4 布局里用户选的加粗应保留")
+	}
+	if newTestWorkbench().currentTermThicken() {
+		t.Fatalf("加粗默认应是关的")
+	}
+	a := load(`{"version":3,"term_font_thicken":true}`)
+	a.saveLayoutIfChanged()
+	raw, err := os.ReadFile(a.layoutPath)
+	if err != nil || !strings.Contains(string(raw), `"version":4`) || !strings.Contains(string(raw), `"term_font_thicken":false`) {
+		t.Fatalf("保存后应是 v4 且加粗为关: %v %s", err, raw)
 	}
 }

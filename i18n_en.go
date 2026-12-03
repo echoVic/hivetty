@@ -226,7 +226,7 @@ var enMessages = map[string]string{
 	"宽松 1.16":           "Relaxed 1.16",
 	"终端行高":              "Terminal line height",
 	"启用编码连字 (=> != ->)": "Coding ligatures (=> != ->)",
-	"字体加粗平滑 (macOS)":    "Font smoothing boost (macOS)",
+	"终端文字加粗 (macOS)":    "Thicker terminal text (macOS)",
 	"终端与 Diff 实时预览 · 清晰区分 0/O 与 1/l/I": "Live preview for terminal and diff · tell 0/O and 1/l/I apart",
 	"软件更新":             "Software update",
 	"当前版本 Hivetty v%s": "Current version: Hivetty v%s",

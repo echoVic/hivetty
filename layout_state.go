@@ -276,7 +276,7 @@ func (a *app) snapshotLayout() persistedLayout {
 	dt := a.diffTreeView
 	sg := a.sidebarGrouped
 	out := persistedLayout{
-		Version:         3,
+		Version:         4,
 		SelectedWID:     a.selID,
 		WorkspaceOrder:  slices.Clone(a.workspaceOrder),
 		LastDir:         lastDir,
@@ -406,8 +406,10 @@ func (a *app) loadLayoutState() {
 		if st.TermLineHeight >= minTermLineHeight && st.TermLineHeight <= maxTermLineHeight {
 			a.termLineHeight = st.TermLineHeight
 		}
-		if st.TermFontThicken != nil {
-			a.termFontThickenOff = !*st.TermFontThicken
+		// v4 起应用默认不做系统的字体平滑，「加粗」才真正决定终端文字的粗细，默认关。
+		// 更早的版本里这一项默认开着却几乎看不出区别，算不上用户的选择，升级时一律按关处理。
+		if st.TermFontThicken != nil && st.Version >= 4 {
+			a.termFontThicken = *st.TermFontThicken
 		}
 	}
 	if st.TermLigatures != nil {

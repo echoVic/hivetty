@@ -137,7 +137,7 @@ type app struct {
 	termFontSize       float32
 	termLineHeight     float32
 	termLigaturesOff   bool
-	termFontThickenOff bool
+	termFontThicken    bool // 终端文字加粗（见 font_smoothing_darwin.go）；默认关
 	fontOpen           bool
 	fontCatalog        []string
 	fontCatalogLoaded  bool
@@ -2395,6 +2395,9 @@ func main() {
 
 	configureNativeUpdater()
 
+	if os.Getenv("HIVETTY_FONT_SMOOTHING") != "system" {
+		disableFontSmoothingByDefault()
+	}
 	mygo.App.SetLanguages(appLanguages...)
 	mygo.App.WhenReady(func() {
 		mygo.App.OnNotificationClick(func(id string) {
