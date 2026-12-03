@@ -3,10 +3,14 @@
   const $app = document.getElementById('app');
   // macs 是这部手机配对过的 Mac 列表（见 macs.js），当前连的是 macs.current()。
   const macs = window.HVMacs.open(window.localStorage);
-  const STATE_LABEL = { working: '进行中', blocked: '等你确认', done: '已完成', idle: '空闲', error: '出错', exited: '已退出' };
-  const REVIEW_LABEL = { approved: '已通过', rejected: '已打回', merged: '已合并' };
-  const CONN_LABEL = { online: '已连接', connecting: '连接中…', offline: '已断开，重连中…', away: 'Mac 不在线，重试中…' };
-  const KEYS = [['enter', '↵ 回车'], ['backspace', '⌫', '退格'], ['up', '↑', '上'], ['down', '↓', '下'], ['esc', 'Esc'], ['ctrl-u', '清行', '清空当前输入行'], ['ctrl-c', 'Ctrl+C']];
+  // t 把一条中文界面文字换成这部手机的语言（见 i18n.js）。
+  const t = window.HVI18n.t, td = window.HVI18n.td;
+  document.documentElement.lang = window.HVI18n.lang === 'zh' ? 'zh-CN' : 'en';
+  document.title = t('Hivetty 远程控制台');
+  const STATE_LABEL = { working: t('进行中'), blocked: t('等你确认'), done: t('已完成'), idle: t('空闲'), error: t('出错'), exited: t('已退出') };
+  const REVIEW_LABEL = { approved: t('已通过'), rejected: t('已打回'), merged: t('已合并') };
+  const CONN_LABEL = { online: t('已连接'), connecting: t('连接中…'), offline: t('已断开，重连中…'), away: t('Mac 不在线，重试中…') };
+  const KEYS = [['enter', t('↵ 回车')], ['backspace', '⌫', t('退格')], ['up', '↑', t('上')], ['down', '↓', t('下')], ['esc', 'Esc'], ['ctrl-u', t('清行'), t('清空当前输入行')], ['ctrl-c', 'Ctrl+C']];
   // 按键、发消息之后隔多久去取一次屏幕文字（毫秒）。终端重绘通常在一两百毫秒内完成，
   // 取到变化就停；一直没变化（比如历史已经到头）约 3 秒后放弃。
   const WAIT_STEPS = [120, 200, 300, 400, 600, 700, 800];
@@ -55,7 +59,7 @@
     // 立刻把配对码从地址栏拿掉，避免留在历史记录里。
     history.replaceState(null, '', location.pathname);
     const ua = navigator.userAgent;
-    const name = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Android 手机' : '浏览器';
+    const name = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? t('Android 手机') : t('浏览器');
     if (room) {
       // 经中继配对：这个页面来自中继，配对码不能交给它。先登记这台 Mac（房间和 daemon 公钥），
       // 等加密通道建好后在通道里把配对码换成 token（见 connect）。
@@ -71,7 +75,7 @@
       body: JSON.stringify({ code: code, device_name: name }),
     });
     if (!res.ok) {
-      state.notice = res.status === 429 ? '尝试次数过多，请一分钟后再试。' : '配对码无效或已过期，请在 Mac 上重新生成。';
+      state.notice = res.status === 429 ? t('尝试次数过多，请一分钟后再试。') : t('配对码无效或已过期，请在 Mac 上重新生成。');
       return;
     }
     const body = await res.json();
@@ -99,7 +103,7 @@
     pendingPair = null;
     clearTimeout(retryTimer);
     retry = 0;
-    for (const p of pending.values()) { clearTimeout(p.timer); p.reject({ code: 'offline', message: '已切换到另一台 Mac' }); }
+    for (const p of pending.values()) { clearTimeout(p.timer); p.reject({ code: 'offline', message: t('已切换到另一台 Mac') }); }
     pending.clear();
     const old = link;
     link = null;
@@ -141,7 +145,7 @@
       onmessage: (m) => { if (gen === connGen) onMessage(m); },
       onclose: (code) => {
         if (gen !== connGen) return;
-        for (const p of pending.values()) { clearTimeout(p.timer); p.reject({ code: 'offline', message: '连接已断开' }); }
+        for (const p of pending.values()) { clearTimeout(p.timer); p.reject({ code: 'offline', message: t('连接已断开') }); }
         pending.clear();
         if (state.conn === 'unpaired' || state.conn === 'outdated' || state.conn === 'unsupported') return;
         // 4001 是中继在说：这台 Mac 现在没连着中继（没开机、没联网或 Hivetty 没在运行）。
@@ -160,7 +164,7 @@
       room: room,
       onunsupported: () => {
         state.conn = 'unsupported';
-        state.notice = '这个浏览器不支持所需的加密功能，请把浏览器或系统升级到较新的版本。';
+        state.notice = t('这个浏览器不支持所需的加密功能，请把浏览器或系统升级到较新的版本。');
         render();
       },
     }));
@@ -185,14 +189,14 @@
       if (pendingPair) {
         pendingPair = null;
         state.conn = 'unpaired';
-        state.notice = m.code === 'rate_limited' ? '尝试次数过多，请一分钟后再试。' : '配对码无效或已过期，请在 Mac 上重新生成。';
+        state.notice = m.code === 'rate_limited' ? t('尝试次数过多，请一分钟后再试。') : t('配对码无效或已过期，请在 Mac 上重新生成。');
       } else if (m.code === 'unauthorized') {
         macs.update({ token: '', device: '' });
         state.conn = 'unpaired';
-        state.notice = '此设备已被移除，请重新配对。';
+        state.notice = t('此设备已被移除，请重新配对。');
       } else if (m.code === 'version_unsupported') {
         state.conn = 'outdated';
-        state.notice = '页面版本与 Hivetty 不匹配，请刷新页面。';
+        state.notice = t('页面版本与 Hivetty 不匹配，请刷新页面。');
       }
       render();
       return;
@@ -211,11 +215,11 @@
   function rpc(method, params, timeoutMs) {
     return new Promise((resolve, reject) => {
       if (!link || !link.isOpen() || state.conn !== 'online') {
-        reject({ code: 'offline', message: '未连接，请稍后再试' });
+        reject({ code: 'offline', message: t('未连接，请稍后再试') });
         return;
       }
       const id = nextId++;
-      const timer = setTimeout(() => { pending.delete(id); reject({ code: 'timeout', message: '请求超时，请重试' }); }, timeoutMs || 15000);
+      const timer = setTimeout(() => { pending.delete(id); reject({ code: 'timeout', message: t('请求超时，请重试') }); }, timeoutMs || 15000);
       pending.set(id, { resolve, reject, timer });
       link.send({ id: id, method: method, params: params || {} });
     });
@@ -224,7 +228,7 @@
   // act 执行一个操作并统一提示结果。
   function act(promise, okMsg) {
     promise.then(() => { if (okMsg) toast(okMsg); }).catch((e) => {
-      toast((e && e.message) || '操作失败');
+      toast((e && e.message) || t('操作失败'));
       if (e && e.code === 'stale') loadDetail();
       if (e && e.code === 'not_found') location.hash = '#/';
     });
@@ -234,7 +238,7 @@
 
   function refreshAll() {
     rpc('workspaces.list').then((list) => { state.list = list || []; render(); loadRoute(); })
-      .catch((e) => toast(e.message || '加载失败'));
+      .catch((e) => toast(e.message || t('加载失败')));
   }
 
   function refreshList() {
@@ -249,7 +253,7 @@
   function onEvent(name, data) {
     if (name === 'workspace.removed') {
       state.list = state.list.filter((w) => w.wid !== data.wid);
-      if (state.route.wid === data.wid) { toast('这个工作区已被归档'); location.hash = '#/'; return; }
+      if (state.route.wid === data.wid) { toast(t('这个工作区已被归档')); location.hash = '#/'; return; }
     } else if (name === 'workspace.changed' || name === 'workspace.added') {
       const i = state.list.findIndex((w) => w.wid === data.wid);
       if (i >= 0) state.list[i] = data; else state.list.push(data);
@@ -280,7 +284,7 @@
       const screen = body.querySelector('.screen');
       if (screen) screen.scrollLeft = left;
     }).catch((e) => {
-      toast(e.message || '加载失败');
+      toast(e.message || t('加载失败'));
       if (e.code === 'not_found') location.hash = '#/';
     });
   }
@@ -311,8 +315,8 @@
     if (state.conn !== 'online') return;
     const r = state.route;
     if (r.name === 'detail') loadDetail();
-    else if (r.name === 'diff') rpc('workspace.diff', { wid: r.wid }).then((d) => { state.diff = d; render(); }).catch((e) => toast(e.message || '加载失败'));
-    else if (r.name === 'new') rpc('options.get').then((o) => { state.options = o; render(); }).catch((e) => toast(e.message || '加载失败'));
+    else if (r.name === 'diff') rpc('workspace.diff', { wid: r.wid }).then((d) => { state.diff = d; render(); }).catch((e) => toast(e.message || t('加载失败')));
+    else if (r.name === 'new') rpc('options.get').then((o) => { state.options = o; render(); }).catch((e) => toast(e.message || t('加载失败')));
   }
 
   // ---------- 路由 ----------
@@ -354,17 +358,17 @@
   const summaryOf = (wid) => state.list.find((w) => w.wid === wid);
   const connBadge = () => h('span', { class: 'conn conn-' + state.conn }, CONN_LABEL[state.conn] || '');
   const badge = (w) => h('span', { class: 'badge st-' + w.state }, STATE_LABEL[w.state] || w.state || '');
-  const agentChip = (w) => (w.agent_label ? h('span', { class: 'agent', title: '正在这个工作区里干活的 agent' }, w.agent_label) : null);
+  const agentChip = (w) => (w.agent_label ? h('span', { class: 'agent', title: t('正在这个工作区里干活的 agent') }, td(w.agent_label)) : null);
   const metaLine = (w) => [w.repo, w.branch].filter(Boolean).join(' · ');
 
   function since(at) {
-    const t = Date.parse(at);
-    if (!t) return '';
-    const mins = Math.floor((Date.now() - t) / 60000);
-    if (mins < 1) return '刚刚';
-    if (mins < 60) return mins + ' 分钟前';
-    if (mins < 1440) return Math.floor(mins / 60) + ' 小时前';
-    return Math.floor(mins / 1440) + ' 天前';
+    const ts = Date.parse(at);
+    if (!ts) return '';
+    const mins = Math.floor((Date.now() - ts) / 60000);
+    if (mins < 1) return t('刚刚');
+    if (mins < 60) return mins + t(' 分钟前');
+    if (mins < 1440) return Math.floor(mins / 60) + t(' 小时前');
+    return Math.floor(mins / 1440) + t(' 天前');
   }
 
   function groupOf(w) {
@@ -377,7 +381,7 @@
   function page(title, backHref, main, footer, action) {
     return h('div', { class: 'page' },
       h('header', { class: 'bar' },
-        backHref ? h('a', { class: 'back', href: backHref, 'aria-label': '返回' }, '←') : null,
+        backHref ? h('a', { class: 'back', href: backHref, 'aria-label': t('返回') }, '←') : null,
         h('h1', null, title), connBadge(), action),
       main, footer);
   }
@@ -387,7 +391,7 @@
     const cur = macs.current(), all = macs.all();
     if (!cur) return 'Hivetty';
     if (all.length < 2) return macs.label(cur);
-    const sel = h('select', { class: 'macs', 'aria-label': '切换 Mac', onchange: (e) => switchMac(e.target.value) },
+    const sel = h('select', { class: 'macs', 'aria-label': t('切换 Mac'), onchange: (e) => switchMac(e.target.value) },
       all.map((m) => h('option', { value: m.id, selected: m.id === cur.id }, macs.label(m))));
     sel.value = cur.id;
     return sel;
@@ -397,14 +401,14 @@
     const cur = macs.current(), others = macs.all().length > 1;
     return page(macTitle(), null, h('main', null,
       state.notice ? h('p', { class: 'warn' }, state.notice) : null,
-      state.conn === 'unpaired' ? h('p', { class: 'empty' }, '请在 Mac 上打开 Hivetty → 设置 → 远程访问 → 添加设备，然后用这部手机扫码。') : null,
+      state.conn === 'unpaired' ? h('p', { class: 'empty' }, t('请在 Mac 上打开 Hivetty → 设置 → 远程访问 → 添加设备，然后用这部手机扫码。')) : null,
       // 这台配不上了、但还配对着别的 Mac：可以把它从列表里拿掉，上面的下拉框可以切到别的。
       state.conn === 'unpaired' && cur && others
-        ? h('p', null, h('button', { onclick: forgetMac }, '从列表里移除「' + macs.label(cur) + '」')) : null));
+        ? h('p', null, h('button', { onclick: forgetMac }, t('从列表里移除「{name}」').replace('{name}', macs.label(cur)))) : null));
   }
 
   function viewList() {
-    const groups = [['等你处理', []], ['做完待评审', []], ['进行中', []], ['其他', []]];
+    const groups = [[t('等你处理'), []], [t('做完待评审'), []], [t('进行中'), []], [t('其他'), []]];
     state.list.slice().sort((a, b) => (Date.parse(b.state_at) || 0) - (Date.parse(a.state_at) || 0))
       .forEach((w) => groups[groupOf(w)][1].push(w));
     const body = [];
@@ -421,50 +425,50 @@
             REVIEW_LABEL[w.review_state] ? ' · ' + REVIEW_LABEL[w.review_state] : '') : null));
       }
     }
-    if (!state.list.length) body.push(h('p', { class: 'empty' }, state.conn === 'online' ? '还没有工作区，点右上角新建任务。' : '正在连接…'));
+    if (!state.list.length) body.push(h('p', { class: 'empty' }, state.conn === 'online' ? t('还没有工作区，点右上角新建任务。') : t('正在连接…')));
     return page(macTitle(), null, h('main', null, body), null,
-      h('button', { class: 'primary', onclick: () => { location.hash = '#/new'; } }, '新建任务'));
+      h('button', { class: 'primary', onclick: () => { location.hash = '#/new'; } }, t('新建任务')));
   }
 
   function detailBody() {
     const d = state.detail, wid = state.route.wid;
-    if (!d) return [h('p', { class: 'empty' }, '加载中…')];
+    if (!d) return [h('p', { class: 'empty' }, t('加载中…'))];
     const out = [h('section', { class: 'status' }, agentChip(d), badge(d),
-      h('span', { class: 'meta' }, [d.state_detail, since(d.state_at)].filter(Boolean).join(' · ')),
+      h('span', { class: 'meta' }, [td(d.state_detail), since(d.state_at)].filter(Boolean).join(' · ')),
       h('span', { class: 'meta' }, metaLine(d)))];
     const p = d.permission;
     if (p) {
       const decide = (key, okMsg) => act(rpc('workspace.key', { wid: wid, key: key, permission_seq: p.seq }).then(() => awaitScreen(wid)), okMsg);
       out.push(h('section', { class: 'perm' },
-        h('h2', null, '想执行 ' + p.tool),
+        h('h2', null, t('想执行 ') + p.tool),
         p.input ? h('pre', null, p.input) : null,
         p.can_decide
           ? h('div', { class: 'row' },
-            h('button', { class: 'primary', onclick: () => decide('allow', '已允许') }, '允许'),
-            h('button', { class: 'danger', onclick: () => decide('deny', '已拒绝') }, '拒绝'))
-          : h('p', { class: 'meta' }, '这个 agent 不支持直接应答，请对照下面的屏幕文字，用底部的按键操作。')));
+            h('button', { class: 'primary', onclick: () => decide('allow', t('已允许')) }, t('允许')),
+            h('button', { class: 'danger', onclick: () => decide('deny', t('已拒绝')) }, t('拒绝')))
+          : h('p', { class: 'meta' }, t('这个 agent 不支持直接应答，请对照下面的屏幕文字，用底部的按键操作。'))));
     }
-    if (d.last_message) out.push(h('section', null, h('h2', null, '最新回复'), h('div', { class: 'reply' }, d.last_message)));
+    if (d.last_message) out.push(h('section', null, h('h2', null, t('最新回复')), h('div', { class: 'reply' }, d.last_message)));
     const open = wid in state.screenOpen ? state.screenOpen[wid] : !d.last_message;
     const screen = h('details', open ? { open: true } : null,
-      h('summary', null, '屏幕文字', h('span', { class: 'wait' }, ' · 等待终端…')), h('pre', { class: 'screen' }, d.screen_text || '（空）'));
+      h('summary', null, t('屏幕文字'), h('span', { class: 'wait' }, t(' · 等待终端…'))), h('pre', { class: 'screen' }, d.screen_text || t('（空）')));
     screen.addEventListener('toggle', () => { state.screenOpen[wid] = screen.open; });
     out.push(screen);
-    out.push(h('a', { class: 'button wide', href: widHash(wid) + '/diff' }, '查看改动  +' + d.diff_add + ' −' + d.diff_del));
+    out.push(h('a', { class: 'button wide', href: widHash(wid) + '/diff' }, t('查看改动  +') + d.diff_add + ' −' + d.diff_del));
     return out;
   }
 
   function viewDetail() {
     const wid = state.route.wid;
     const s = state.detail || summaryOf(wid) || { name: wid };
-    const input = h('textarea', { name: 'message', rows: '2', placeholder: '给 agent 发一段话…', 'aria-label': '给 agent 发一段话' });
+    const input = h('textarea', { name: 'message', rows: '2', placeholder: t('给 agent 发一段话…'), 'aria-label': t('给 agent 发一段话') });
     input.value = state.drafts[wid] || '';
     input.addEventListener('input', () => { state.drafts[wid] = input.value; });
     const send = h('button', { class: 'primary', onclick: () => {
       const text = input.value.trim();
       if (!text) return;
-      act(rpc('workspace.send', { wid: wid, text: text }).then(() => { input.value = ''; state.drafts[wid] = ''; awaitScreen(wid); }), '已发送');
-    } }, '发送');
+      act(rpc('workspace.send', { wid: wid, text: text }).then(() => { input.value = ''; state.drafts[wid] = ''; awaitScreen(wid); }), t('已发送'));
+    } }, t('发送'));
     // 按键的结果只能在屏幕文字里看到：按下时展开屏幕文字，并等终端重绘。
     const press = (key) => {
       state.screenOpen[wid] = true;
@@ -482,7 +486,7 @@
     const block = h('details', { class: 'file' },
       h('summary', null, f.path, ' ', h('span', { class: 'add' }, '+' + f.add), ' ', h('span', { class: 'del' }, '−' + f.del)),
       pre,
-      f.truncated ? h('p', { class: 'warn' }, '这个文件的改动太大，只显示了开头，完整内容请在 Mac 上查看。') : null);
+      f.truncated ? h('p', { class: 'warn' }, t('这个文件的改动太大，只显示了开头，完整内容请在 Mac 上查看。')) : null);
     // 展开时才生成各行，避免大 diff 一次性创建上万个节点。
     block.addEventListener('toggle', () => {
       if (!block.open || pre.childNodes.length) return;
@@ -500,35 +504,35 @@
   function viewDiff() {
     const wid = state.route.wid, d = state.diff;
     const body = [];
-    if (!d) body.push(h('p', { class: 'empty' }, '加载中…'));
+    if (!d) body.push(h('p', { class: 'empty' }, t('加载中…')));
     else {
       if (d.err) body.push(h('p', { class: 'warn' }, d.err));
-      if (!d.files.length) body.push(h('p', { class: 'empty' }, '没有改动。'));
+      if (!d.files.length) body.push(h('p', { class: 'empty' }, t('没有改动。')));
       for (const f of d.files) body.push(fileBlock(f));
     }
     const done = () => { location.hash = widHash(wid); };
-    const note = h('textarea', { name: 'note', rows: '3', placeholder: '写清楚要改什么，会直接发给 agent', 'aria-label': '打回说明', hidden: true });
+    const note = h('textarea', { name: 'note', rows: '3', placeholder: t('写清楚要改什么，会直接发给 agent'), 'aria-label': t('打回说明'), hidden: true });
     const reject = h('button', { class: 'danger', onclick: () => {
-      if (note.hidden) { note.hidden = false; note.focus(); reject.textContent = '发送打回意见'; return; }
+      if (note.hidden) { note.hidden = false; note.focus(); reject.textContent = t('发送打回意见'); return; }
       const text = note.value.trim();
-      if (!text) { toast('请写明要改什么'); return; }
-      act(rpc('workspace.review', { wid: wid, verdict: 'rejected', note: text }).then(done), '已打回，意见已发给 agent');
-    } }, '打回');
+      if (!text) { toast(t('请写明要改什么')); return; }
+      act(rpc('workspace.review', { wid: wid, verdict: 'rejected', note: text }).then(done), t('已打回，意见已发给 agent'));
+    } }, t('打回'));
     const approve = h('button', { class: 'primary', onclick: () => {
-      act(rpc('workspace.review', { wid: wid, verdict: 'approved', note: '' }).then(done), '已通过，合并请在 Mac 上操作');
-    } }, '通过');
+      act(rpc('workspace.review', { wid: wid, verdict: 'approved', note: '' }).then(done), t('已通过，合并请在 Mac 上操作'));
+    } }, t('通过'));
     const s = summaryOf(wid) || {};
-    return page('改动 · ' + (s.name || wid), widHash(wid), h('main', null, body),
+    return page(t('改动 · ') + (s.name || wid), widHash(wid), h('main', null, body),
       h('footer', { class: 'composer' }, note, h('div', { class: 'row' }, approve, reject)));
   }
 
   function viewNew() {
     const o = state.options;
-    if (!o) return page('新建任务', '#/', h('main', null, h('p', { class: 'empty' }, '加载中…')));
+    if (!o) return page(t('新建任务'), '#/', h('main', null, h('p', { class: 'empty' }, t('加载中…'))));
     if (!o.repos.length || !o.agents.length) {
-      return page('新建任务', '#/', h('main', null, h('p', { class: 'empty' }, '没有可用的仓库或 agent，请先在 Mac 上创建一个工作区。')));
+      return page(t('新建任务'), '#/', h('main', null, h('p', { class: 'empty' }, t('没有可用的仓库或 agent，请先在 Mac 上创建一个工作区。'))));
     }
-    const repo = h('select', { id: 'f-repo', name: 'repo' }, o.repos.map((r) => h('option', { value: r.id }, r.name + (r.git ? '' : '（非 git 目录）'))));
+    const repo = h('select', { id: 'f-repo', name: 'repo' }, o.repos.map((r) => h('option', { value: r.id }, r.name + (r.git ? '' : t('（非 git 目录）')))));
     const agent = h('select', { id: 'f-agent', name: 'agent' }, o.agents.map((a) => h('option', { value: a.name }, a.label)));
     const worktree = h('input', { type: 'checkbox', id: 'f-wt', name: 'worktree' });
     const syncWorktree = () => {
@@ -538,21 +542,21 @@
     };
     repo.addEventListener('change', syncWorktree);
     syncWorktree();
-    const prompt = h('textarea', { id: 'f-prompt', name: 'prompt', rows: '6', placeholder: '描述要做的事…' });
+    const prompt = h('textarea', { id: 'f-prompt', name: 'prompt', rows: '6', placeholder: t('描述要做的事…') });
     const submit = h('button', { class: 'primary wide', onclick: () => {
       const text = prompt.value.trim();
-      if (!text) { toast('请填写任务描述'); return; }
+      if (!text) { toast(t('请填写任务描述')); return; }
       submit.disabled = true;
       // 建 worktree 可能要几秒到几十秒，超时放宽到 60 秒。
       rpc('workspace.create', { repo_id: repo.value, agent: agent.value, worktree: worktree.checked, prompt: text }, 60000)
-        .then((w) => { toast('已创建'); location.hash = widHash(w.wid); })
-        .catch((e) => { submit.disabled = false; toast(e.message || '创建失败'); });
-    } }, '开始');
-    return page('新建任务', '#/', h('main', null,
-      h('label', { for: 'f-repo' }, '仓库'), repo,
+        .then((w) => { toast(t('已创建')); location.hash = widHash(w.wid); })
+        .catch((e) => { submit.disabled = false; toast(e.message || t('创建失败')); });
+    } }, t('开始'));
+    return page(t('新建任务'), '#/', h('main', null,
+      h('label', { for: 'f-repo' }, t('仓库')), repo,
       h('label', { for: 'f-agent' }, 'Agent'), agent,
-      h('div', { class: 'check' }, worktree, h('label', { for: 'f-wt' }, '在独立的 worktree 分支里做（推荐）')),
-      h('label', { for: 'f-prompt' }, '任务描述'), prompt,
+      h('div', { class: 'check' }, worktree, h('label', { for: 'f-wt' }, t('在独立的 worktree 分支里做（推荐）'))),
+      h('label', { for: 'f-prompt' }, t('任务描述')), prompt,
       h('p', null, submit)));
   }
 
@@ -574,6 +578,6 @@
   }
 
   pairIfNeeded()
-    .catch(() => { state.notice = '配对失败，请检查网络后在 Mac 上重新生成二维码。'; })
+    .catch(() => { state.notice = t('配对失败，请检查网络后在 Mac 上重新生成二维码。'); })
     .then(() => { state.route = parseRoute(); connect(); });
 })();

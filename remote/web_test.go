@@ -25,6 +25,7 @@ func TestWebAssetsAreServedWithCorrectTypes(t *testing.T) {
 		"/app.js":               "javascript",
 		"/relay.js":             "javascript",
 		"/macs.js":              "javascript",
+		"/i18n.js":              "javascript",
 		"/app.css":              "text/css",
 		"/manifest.webmanifest": "application/manifest+json",
 	} {
@@ -53,7 +54,7 @@ func TestWebAssetsAreServedWithCorrectTypes(t *testing.T) {
 
 // 页面只能用文本节点展示 daemon 发来的内容，并且必须满足 CSP（不能有内联脚本或内联事件）。
 func TestWebAppNeverInjectsHTML(t *testing.T) {
-	for _, name := range []string{"app.js", "relay.js", "macs.js"} {
+	for _, name := range []string{"app.js", "relay.js", "macs.js", "i18n.js"} {
 		js := readAsset(t, name)
 		for _, banned := range []string{"innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval("} {
 			if strings.Contains(js, banned) {
@@ -213,5 +214,80 @@ func TestCleanComputerName(t *testing.T) {
 	}
 	if computerName() == "" {
 		t.Errorf("这台电脑应能取到一个名字")
+	}
+}
+
+// 控制台页面里每一处 t('…') 的中文原文都要在 i18n.js 里有英文，否则英文手机上会夹着中文。
+func TestWebConsoleStringsAllHaveEnglish(t *testing.T) {
+	app := readAsset(t, "app.js")
+	table := readAsset(t, "i18n.js")
+	en := map[string]string{}
+	for _, m := range regexp.MustCompile(`(?m)^\s+("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'): ("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'),$`).FindAllStringSubmatch(table, -1) {
+		en[m[1][1:len(m[1])-1]] = m[2][1 : len(m[2])-1]
+	}
+	if len(en) < 60 {
+		t.Fatalf("只从 i18n.js 读到 %d 条译文，解析可能出了问题", len(en))
+	}
+	han := regexp.MustCompile(`\p{Han}`)
+	var missing []string
+	used := map[string]bool{"Hivetty 远程控制台": true}
+	for _, m := range regexp.MustCompile(`\bt\('((?:[^'\\]|\\.)*)'\)`).FindAllStringSubmatch(app, -1) {
+		used[m[1]] = true
+		if _, ok := en[m[1]]; !ok {
+			missing = append(missing, m[1])
+		}
+	}
+	if len(missing) > 0 {
+		t.Errorf("这些文字在 i18n.js 里没有英文：%q", missing)
+	}
+	for _, m := range regexp.MustCompile(`(?m)^    ("(?:[^"\\]|\\.)*"): "`).FindAllStringSubmatch(table[strings.Index(table, "const DAEMON = {"):strings.Index(table, "const DAEMON_PREFIXES")], -1) {
+		used[m[1][1:len(m[1])-1]] = true // daemon 发来的说法，经 td() 翻译
+	}
+	for zh, e := range en {
+		if !used[zh] {
+			t.Errorf("i18n.js 里的 %q 页面已经不用了，请删掉", zh)
+		}
+		if han.MatchString(e) {
+			t.Errorf("%q 的英文译文里还有中文：%q", zh, e)
+		}
+	}
+	// 页面里不应再有绕过 t() 直接写的中文（注释除外）。
+	for i, line := range strings.Split(app, "\n") {
+		code := line
+		if j := strings.Index(code, "//"); j >= 0 && !strings.Contains(code[:j], "http") {
+			code = code[:j]
+		}
+		code = regexp.MustCompile(`\bt\('(?:[^'\\]|\\.)*'\)`).ReplaceAllString(code, "")
+		if han.MatchString(code) {
+			t.Errorf("app.js 第 %d 行有没经过 t() 的中文：%s", i+1, strings.TrimSpace(line))
+		}
+	}
+	html := readAsset(t, "index.html")
+	if strings.Index(html, `src="i18n.js"`) < 0 || strings.Index(html, `src="i18n.js"`) > strings.Index(html, `src="app.js"`) {
+		t.Fatal("index.html 应在 app.js 之前加载 i18n.js")
+	}
+}
+
+// 手机的语言是中文时显示中文，其它语言显示英文；没有译文的文字原样显示。
+func TestWebConsoleLanguageFollowsThePhone(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("没有 node，跳过网页端逻辑检查")
+	}
+	js, err := filepath.Abs(filepath.Join("web", "i18n.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for langs, want := range map[string]string{
+		"zh-CN,en": "zh|新建任务|feat/login 分支|等待输入|运行中: npm test|终端|需要写权限",
+		"zh-Hant":  "zh|新建任务|feat/login 分支|等待输入|运行中: npm test|终端|需要写权限",
+		"en-US,zh": "en|New task|feat/login 分支|waiting for input|running: npm test|Terminal|需要写权限",
+		"ja-JP":    "en|New task|feat/login 分支|waiting for input|running: npm test|Terminal|需要写权限",
+		"":         "zh|新建任务|feat/login 分支|等待输入|运行中: npm test|终端|需要写权限",
+	} {
+		out, err := exec.Command(node, filepath.Join("testdata", "i18n_check.js"), js, langs).CombinedOutput()
+		if got := strings.TrimSpace(string(out)); err != nil || got != want {
+			t.Errorf("语言 %q：得到 %q（%v），应为 %q", langs, got, err, want)
+		}
 	}
 }
