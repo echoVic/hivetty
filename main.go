@@ -209,6 +209,9 @@ type app struct {
 	confirmUntil time.Time
 
 	// daemon 版本：和应用版本不一致时提示升级（见 daemon_upgrade_ui.go）
+	// langChoice 是设置里选的界面语言：空表示跟随系统，否则 langZH / langEN（见 i18n.go）
+	langChoice string
+
 	daemonChecked     bool
 	daemonVersion     string
 	daemonHandoff     int
@@ -359,21 +362,21 @@ func stateSymbol(st string) string {
 func statusLabel(st string) string {
 	switch st {
 	case "working":
-		return "工作中"
+		return tr("工作中")
 	case "blocked":
-		return "待确认"
+		return tr("待确认")
 	case "idle":
-		return "空闲"
+		return tr("空闲")
 	case "exited":
-		return "已退出"
+		return tr("已退出")
 	case "pending":
-		return "待启动"
+		return tr("待启动")
 	case "running":
-		return "运行中"
+		return tr("运行中")
 	case "done":
-		return "已完成"
+		return tr("已完成")
 	case "failed":
-		return "失败"
+		return tr("失败")
 	default:
 		return st
 	}
@@ -762,11 +765,11 @@ func (a *app) recordStates(ss []client.Workspace, notifyBlocked bool) {
 		if notifyBlocked && s.AgentState == "blocked" && prev != "blocked" {
 			if now.Sub(a.blockedNotify[s.ID]) >= blockedCooldown {
 				a.blockedNotify[s.ID] = now
-				detail := "等待确认"
+				detail := tr("等待确认")
 				if s.StateReason.Detail != "" {
-					detail = s.StateReason.Detail
+					detail = trDaemon(s.StateReason.Detail)
 				}
-				a.notify(s.Name + " 需要确认：" + detail)
+				a.notify(s.Name + tr(" 需要确认：") + detail)
 				a.recordNotification(s.ID, "", s.Name, detail, now)
 				a.sendDesktopNotification(s.ID, s.Name, detail)
 				if s.ID != a.selID {
@@ -784,11 +787,11 @@ func (a *app) recordStates(ss []client.Workspace, notifyBlocked bool) {
 		} else if notifyBlocked && s.AgentState == "error" && prev != "error" {
 			if now.Sub(a.errorNotify[s.ID]) >= blockedCooldown {
 				a.errorNotify[s.ID] = now
-				detail := "执行出错"
+				detail := tr("执行出错")
 				if s.StateReason.Detail != "" {
-					detail = s.StateReason.Detail
+					detail = trDaemon(s.StateReason.Detail)
 				}
-				a.notify(s.Name + " 执行出错：" + detail)
+				a.notify(s.Name + tr(" 执行出错：") + detail)
 				a.recordNotification(s.ID, "", s.Name, detail, now)
 				a.sendDesktopNotification(s.ID, s.Name, detail)
 			}
@@ -816,7 +819,7 @@ func (a *app) quickNewWorkspace() {
 		})
 		a.update(func() {
 			if err != nil {
-				a.notifyErr("新建工作区失败", err)
+				a.notifyErr(tr("新建工作区失败"), err)
 				return
 			}
 			a.upsertWorkspace(s)
@@ -913,7 +916,7 @@ func (a *app) attentionTargets() []attentionTarget {
 func (a *app) jumpToLatestUnread() {
 	targets := a.attentionTargets()
 	if len(targets) == 0 {
-		a.notify("当前没有待确认、报错、未读或刚完成的工作区")
+		a.notify(tr("当前没有待确认、报错、未读或刚完成的工作区"))
 		return
 	}
 
@@ -983,13 +986,13 @@ func (a *app) renameModal(c *ui.Context, t *ui.Theme) {
 	ui.Modal(c, &a.renameOpen, func() {
 		ui.Row(c).FillWidth().Padding(14, 18, 12, 18).Gap(8).AlignItems(ui.Center).
 			BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
-			ui.Text(c, "重命名工作区").FontSize(15).FontWeight(uiWeightSemibold).Grow(1)
-			iconButton(c, "rn-close", iconClose, 12, 24, 24, "关闭", "关闭 (Esc)",
+			ui.Text(c, tr("重命名工作区")).FontSize(15).FontWeight(uiWeightSemibold).Grow(1)
+			iconButton(c, "rn-close", iconClose, 12, 24, 24, tr("关闭"), tr("关闭 (Esc)"),
 				t.TextMuted, ui.Transparent, false, func() { a.renameOpen = false })
 		})
 		ui.Column(c).FillWidth().Padding(14, 18, 14, 18).Gap(10).Children(func() {
 			in := ui.TextInput(c.Key("rn-name"), &a.renameName).
-				Placeholder("输入工作区名称…").AutoFocus().FillWidth()
+				Placeholder(tr("输入工作区名称…")).AutoFocus().FillWidth()
 			if in.Submitted() {
 				a.submitRename()
 			}
@@ -999,10 +1002,10 @@ func (a *app) renameModal(c *ui.Context, t *ui.Theme) {
 		})
 		ui.Row(c).FillWidth().Padding(10, 18, 12, 18).Gap(8).Justify(ui.End).
 			Background(ui.Hex(pal.SidebarBg)).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
-			ui.Button(c.Key("rn-cancel"), "取消").OnClick(func() {
+			ui.Button(c.Key("rn-cancel"), tr("取消")).OnClick(func() {
 				a.renameOpen = false
 			})
-			ui.PrimaryButton(c.Key("rn-save"), "保存").
+			ui.PrimaryButton(c.Key("rn-save"), tr("保存")).
 				Disabled(strings.TrimSpace(a.renameName) == "").
 				OnClick(a.submitRename)
 		})
@@ -1014,7 +1017,7 @@ func (a *app) renameModal(c *ui.Context, t *ui.Theme) {
 func (a *app) submitRename() {
 	name := strings.TrimSpace(a.renameName)
 	if name == "" {
-		a.renameErr = "工作区名称不能为空"
+		a.renameErr = tr("工作区名称不能为空")
 		return
 	}
 	sid := a.renameSID
@@ -1060,7 +1063,7 @@ func (a *app) renameWorkspaceInline(sid, rawName string) {
 				if cur := a.findWorkspace(sid); cur != nil && cur.Name == name {
 					cur.Name = prev
 				}
-				a.notifyErr("重命名失败", err)
+				a.notifyErr(tr("重命名失败"), err)
 				return
 			}
 			a.upsertWorkspace(updated)
@@ -1160,7 +1163,7 @@ func (a *app) act(okMsg, failLabel string, fn func() error) {
 		err := fn()
 		a.update(func() {
 			if err != nil {
-				a.notifyErr(failLabel+"失败", err)
+				a.notifyErr(failLabel+tr("失败"), err)
 			} else if okMsg != "" {
 				a.notify(okMsg)
 			}
@@ -1186,11 +1189,11 @@ func (a *app) openDirtyArchiveAlert(sid, detail string) {
 			label += " (" + s.Branch + ")"
 		}
 	}
-	msg := fmt.Sprintf("工作区「%s」的 Worktree 仍有未提交改动，为避免丢失代码已阻止归档。", label)
+	msg := trf("工作区「%s」的 Worktree 仍有未提交改动，为避免丢失代码已阻止归档。", label)
 	if d := strings.TrimSpace(detail); d != "" {
 		msg += "\n\n" + d
 	}
-	msg += "\n\n请先在 Diff 评审抽屉检查并提交或清理改动后再归档。"
+	msg += tr("\n\n请先在 Diff 评审抽屉检查并提交或清理改动后再归档。")
 	a.dirtyArchiveWID = sid
 	a.dirtyArchiveMsg = msg
 	a.dirtyArchiveOpen = true
@@ -1203,7 +1206,7 @@ func (a *app) archiveWorkspaceWithFeedback(sid string, showToast bool) {
 	if a.skipDial || a.cli == nil {
 		a.removeWorkspaceLocal(sid)
 		if showToast {
-			a.notify("已关闭工作区")
+			a.notify(tr("已关闭工作区"))
 		}
 		return
 	}
@@ -1217,13 +1220,13 @@ func (a *app) archiveWorkspaceWithFeedback(sid string, showToast bool) {
 					return
 				}
 				if showToast {
-					a.notifyErr("归档失败", err)
+					a.notifyErr(tr("归档失败"), err)
 				}
 				return
 			}
 			a.removeWorkspaceLocal(sid)
 			if showToast {
-				a.notify("已关闭工作区")
+				a.notify(tr("已关闭工作区"))
 			}
 		})
 	}()
@@ -1234,7 +1237,7 @@ func (a *app) refreshAll() {
 		a.connect()
 		return
 	}
-	a.act("已刷新", "刷新 ", func() error {
+	a.act(tr("已刷新"), tr("刷新 "), func() error {
 		ss, err := a.cli.ListWorkspaces()
 		if err != nil {
 			return err
@@ -1420,9 +1423,9 @@ func (a *app) view(c *ui.Context) {
 	a.daemonUpgradeDialog(c)
 
 	switch ui.AlertDialog(c, &a.dirtyArchiveOpen,
-		"Worktree 有未提交改动，无法归档",
+		tr("Worktree 有未提交改动，无法归档"),
 		a.dirtyArchiveMsg,
-		"关闭", "查看 Diff 评审",
+		tr("关闭"), tr("查看 Diff 评审"),
 	) {
 	case 1:
 		wid := a.dirtyArchiveWID
@@ -1565,7 +1568,7 @@ func (a *app) titleBarQuickControls(c *ui.Context, t *ui.Theme) {
 		sbBg = ui.Hex(pal.SurfaceHov)
 		sbFg = ui.Hex(pal.Text)
 	}
-	iconButton(c, "tb-sidebar", iconSidebar, 14, 26, 26, "切换工作区栏", "展开/收起工作区栏 ⌘B",
+	iconButton(c, "tb-sidebar", iconSidebar, 14, 26, 26, tr("切换工作区栏"), tr("展开/收起工作区栏 ⌘B"),
 		sbFg, sbBg, false, func() {
 			a.sidebarOpen = !a.sidebarOpen
 			a.saveLayoutIfChanged()
@@ -1578,22 +1581,22 @@ func (a *app) titleBarQuickControls(c *ui.Context, t *ui.Theme) {
 			grpBg = ui.Hex(pal.SurfaceHov)
 			grpFg = ui.Hex(pal.Accent)
 		}
-		iconButton(c, "tb-repo-group", iconGroup, 13, 26, 26, "按仓库分组", "切换侧栏平铺 / 按仓库分组",
+		iconButton(c, "tb-repo-group", iconGroup, 13, 26, 26, tr("按仓库分组"), tr("切换侧栏平铺 / 按仓库分组"),
 			grpFg, grpBg, false, a.toggleSidebarGrouped)
 	}
 
-	iconButton(c, "tb-new", iconPlus, 14, 26, 26, "新建工作区", "秒开新终端工作区 ⌘N",
+	iconButton(c, "tb-new", iconPlus, 14, 26, 26, tr("新建工作区"), tr("秒开新终端工作区 ⌘N"),
 		t.TextMuted, ui.Transparent, !a.connOK, a.quickNewWorkspace)
 
 	unread := a.totalUnread()
 	var bellEl ui.Element
 	if unread == 0 {
-		bellEl = iconButton(c, "tb-unread", iconBell, 14, 26, 26, "通知历史", "查看通知历史（⇧⌘U 跳到未读）",
+		bellEl = iconButton(c, "tb-unread", iconBell, 14, 26, 26, tr("通知历史"), tr("查看通知历史（⇧⌘U 跳到未读）"),
 			t.TextMuted, ui.Transparent, false, func() { a.notifyOpen = !a.notifyOpen })
 	} else {
 		bellBtn := ui.ButtonBase(c.Key("tb-unread")).Height(26).Padding(0, 8, 0, 7).Gap(4).Radius(radiusSm).Center().
 			Background(ui.Hex(pal.NotifyBg)).TextColor(ui.Hex(pal.Notify)).
-			Label(fmt.Sprintf("🔔 %d", unread)).Tooltip("查看通知历史（⇧⌘U 跳到未读）")
+			Label(fmt.Sprintf("🔔 %d", unread)).Tooltip(tr("查看通知历史（⇧⌘U 跳到未读）"))
 		bellBtn.Children(func() {
 			renderUIIcon(c, iconBellBadge, 13, ui.Hex(pal.Notify))
 			ui.Textf(c, "%d", unread).FontSize(11).FontWeight(uiWeightSemibold).FontFeatures("tnum")
@@ -1655,13 +1658,13 @@ func (a *app) sidebar(c *ui.Context, t *ui.Theme) {
 			ui.Column(c).Grow(1).FillWidth().Center().Gap(8).Children(func() {
 				if a.connecting {
 					ui.Spinner(c)
-					ui.Text(c, "启动工作区中…").FontSize(12).TextColor(t.TextMuted)
+					ui.Text(c, tr("启动工作区中…")).FontSize(12).TextColor(t.TextMuted)
 				} else {
-					ui.Text(c, "暂无工作区").FontSize(13).TextColor(t.TextMuted)
-					ui.Button(c.Key("sb-empty-new"), "＋ 新建工作区").Height(28).
+					ui.Text(c, tr("暂无工作区")).FontSize(13).TextColor(t.TextMuted)
+					ui.Button(c.Key("sb-empty-new"), tr("＋ 新建工作区")).Height(28).
 						Disabled(!a.connOK).OnClick(a.quickNewWorkspace)
 					if len(a.savedSessions) > 0 {
-						ui.Button(c.Key("sb-empty-restore"), fmt.Sprintf("↺ 恢复上次会话 (%d)", len(a.savedSessions))).Height(28).
+						ui.Button(c.Key("sb-empty-restore"), trf("↺ 恢复上次会话 (%d)", len(a.savedSessions))).Height(28).
 							Disabled(!a.connOK || a.restoringSession).OnClick(a.restoreSavedSessionAction)
 					}
 				}
@@ -1745,13 +1748,13 @@ func (a *app) sidebar(c *ui.Context, t *ui.Theme) {
 			wtBtn := ui.SplitButton(c.Key("sb-new-wt"), "＋ Worktree")
 			wtBtn.Group.Height(24).Radius(radiusSm).Disabled(!a.connOK)
 			wtBtn.Button.FontSize(11).TextColor(t.TextMuted).Padding(0, 8, 0, 8).
-				Tooltip("新建 Worktree / Agent 工作区 ⇧⌘N")
-			wtBtn.Arrow.Label("新建工作区选项").Padding(0, 5, 0, 5).Tooltip("选择新建工作区方式")
+				Tooltip(tr("新建 Worktree / Agent 工作区 ⇧⌘N"))
+			wtBtn.Arrow.Label(tr("新建工作区选项")).Padding(0, 5, 0, 5).Tooltip(tr("选择新建工作区方式"))
 			wtBtn.Arrow.PopoverMenuButton(func(m *ui.Menu) {
-				if m.Item("新建本地终端 (⌘N)").Chosen() {
+				if m.Item(tr("新建本地终端 (⌘N)")).Chosen() {
 					a.quickNewWorkspace()
 				}
-				if m.Item("新建 Worktree / Agent… (⇧⌘N)").Chosen() {
+				if m.Item(tr("新建 Worktree / Agent… (⇧⌘N)")).Chosen() {
 					a.openCreate()
 				}
 				var availAgents []client.Agent
@@ -1764,13 +1767,13 @@ func (a *app) sidebar(c *ui.Context, t *ui.Theme) {
 					m.Separator()
 					for _, ag := range availAgents {
 						name := ag.Name
-						if m.Item("新建 " + name + " 工作区…").Chosen() {
+						if m.Item(tr("新建 ") + name + tr(" 工作区…")).Chosen() {
 							a.openCreateWithAgent(name)
 						}
 					}
 				}
 				m.Separator()
-				if m.Item("管理 Agent 接入…").Chosen() {
+				if m.Item(tr("管理 Agent 接入…")).Chosen() {
 					a.openAgentSettingsModal()
 				}
 			}, ui.PopoverMenuButtonOptions{At: ui.AnchorTopStart, Self: ui.AnchorBottomStart})
@@ -1783,7 +1786,7 @@ func (a *app) sidebar(c *ui.Context, t *ui.Theme) {
 			dotTip := a.errMsg
 			if a.connecting {
 				dotCol = ui.Hex(pal.Warn)
-				dotTip = "正在连接 daemon…"
+				dotTip = tr("正在连接 daemon…")
 			} else if a.connOK {
 				dotCol = ui.Hex(pal.Success)
 				dotTip = a.cli.Base + " · " + a.repoDir
@@ -1791,9 +1794,9 @@ func (a *app) sidebar(c *ui.Context, t *ui.Theme) {
 			a.daemonUpgradeButton(c)
 			ui.Text(c, "●").FontSize(9).TextColor(dotCol).Tooltip(dotTip)
 
-			iconButton(c, "sb-settings", iconGear, 12, 22, 22, "设置与 Agent 接入", "打开设置与 Agent 接入面板",
+			iconButton(c, "sb-settings", iconGear, 12, 22, 22, tr("设置与 Agent 接入"), tr("打开设置与 Agent 接入面板"),
 				t.TextMuted, ui.Transparent, false, a.openAgentSettingsModal)
-			iconButton(c, "sb-refresh", iconRefresh, 12, 22, 22, "刷新", "刷新工作区 ⌘R",
+			iconButton(c, "sb-refresh", iconRefresh, 12, 22, 22, tr("刷新"), tr("刷新工作区 ⌘R"),
 				t.TextMuted, ui.Transparent, false, a.refreshAll)
 		})
 	})
@@ -1841,7 +1844,7 @@ func (a *app) renderWorkspaceCard(c *ui.Context, t *ui.Theme, s *client.Workspac
 		a.refreshPRStatusAsync(s)
 	}
 
-	tip := s.StateReason.Detail
+	tip := trDaemon(s.StateReason.Detail)
 	if s.StateReason.Source != "" {
 		tip = fmt.Sprintf("[%s] %s", s.StateReason.Source, tip)
 	}
@@ -1869,31 +1872,31 @@ func (a *app) renderWorkspaceCard(c *ui.Context, t *ui.Theme, s *client.Workspac
 	}
 	_ = unread
 	card.PopoverMenu(func(m *ui.Menu) {
-		if m.Item("新开终端标签页").Chosen() {
+		if m.Item(tr("新开终端标签页")).Chosen() {
 			a.addShellTab(s.ID)
 		}
-		if m.Item("重命名工作区…").Chosen() {
+		if m.Item(tr("重命名工作区…")).Chosen() {
 			a.openRename(s.ID)
 		}
-		if m.Item("新建 Worktree 隔离工作区…").Chosen() {
+		if m.Item(tr("新建 Worktree 隔离工作区…")).Chosen() {
 			a.openCreate()
 		}
-		if m.Item("查看 Diff 评审").Chosen() {
+		if m.Item(tr("查看 Diff 评审")).Chosen() {
 			a.selectWorkspace(s.ID)
 			a.openDiffTab(s.ID)
 		}
 		if s.AgentSessionID != "" {
-			if m.Item("续接 Agent 对话 (Resume)").Chosen() {
+			if m.Item(tr("续接 Agent 对话 (Resume)")).Chosen() {
 				a.resumeWorkspaceMain(s.ID)
 			}
 		}
-		if m.Item("重启主终端").Chosen() {
+		if m.Item(tr("重启主终端")).Chosen() {
 			a.restartWorkspaceMain(s.ID)
 		}
 		m.Separator()
-		archLabel := "关闭工作区"
+		archLabel := tr("关闭工作区")
 		if s.Kind == "worktree" {
-			archLabel = "归档并清理 Worktree"
+			archLabel = tr("归档并清理 Worktree")
 		}
 		if m.Item(archLabel).Danger().Chosen() {
 			a.archiveWorkspace(s.ID)
@@ -1964,11 +1967,11 @@ func (a *app) renderWorkspaceCard(c *ui.Context, t *ui.Theme, s *client.Workspac
 					ui.Text(c, symRV).FontSize(11).TextColor(colRV)
 				}
 				if isHover {
-					archTip := "关闭工作区"
+					archTip := tr("关闭工作区")
 					if s.Kind == "worktree" {
-						archTip = "归档并清理 Worktree"
+						archTip = tr("归档并清理 Worktree")
 					}
-					iconButton(c, "sb-close-"+s.ID, iconClose, 10, 18, 18, "关闭工作区 "+s.Name, archTip,
+					iconButton(c, "sb-close-"+s.ID, iconClose, 10, 18, 18, tr("关闭工作区 ")+s.Name, archTip,
 						subCol, ui.Transparent, false, func() { a.archiveWorkspace(s.ID) })
 				}
 			})
@@ -1989,7 +1992,7 @@ func (a *app) renderWorkspaceCard(c *ui.Context, t *ui.Theme, s *client.Workspac
 			}
 			extra := strings.TrimSpace(s.StatusText)
 			if extra == "" && (s.StateReason.Source == "hook" || s.StateReason.Source == "osc7501") {
-				extra = strings.TrimSpace(s.StateReason.Detail)
+				extra = trDaemon(strings.TrimSpace(s.StateReason.Detail))
 			}
 			if extra == "" && s.ActiveCmd != "" && !strings.EqualFold(s.ActiveCmd, badgeAgent) {
 				extra = s.ActiveCmd
@@ -2114,7 +2117,7 @@ func (a *app) sidebarPRBadge(c *ui.Context, wid string, pr *client.PRStatus, sel
 		tip = lbl
 	}
 	if pr.URL != "" {
-		tip += " · " + pr.URL + " · 点击在浏览器打开（右键更多）"
+		tip += " · " + pr.URL + tr(" · 点击在浏览器打开（右键更多）")
 	}
 	btn := ui.ButtonBase(c.Key("sb-pr-"+wid)).Height(16).Shrink(0).Padding(0, 5, 0, 5).Radius(radiusXs).
 		Background(prCol.Alpha(0.14)).AlignItems(ui.Center).Label(lbl).Tooltip(tip)
@@ -2124,13 +2127,13 @@ func (a *app) sidebarPRBadge(c *ui.Context, wid string, pr *client.PRStatus, sel
 	})
 	if pr.URL != "" {
 		btn.ContextMenu(func(m *ui.Menu) {
-			if m.Item("在浏览器打开 "+lbl).Chosen() && !a.skipDial {
+			if m.Item(tr("在浏览器打开 ")+lbl).Chosen() && !a.skipDial {
 				_ = mygo.Shell.OpenExternal(pr.URL)
 			}
-			if m.Item("复制链接").Chosen() {
+			if m.Item(tr("复制链接")).Chosen() {
 				a.copyReviewURL(c, pr.URL)
 			}
-			if m.Item("在 Web Tab 打开").Chosen() {
+			if m.Item(tr("在 Web Tab 打开")).Chosen() {
 				a.openWebPreview(pr.URL)
 			}
 		})
@@ -2151,7 +2154,7 @@ func (a *app) sidebarPortsRow(c *ui.Context, s *client.Workspace, portsStr strin
 			targetURL := fmt.Sprintf("http://127.0.0.1:%d", port)
 			btn := ui.ButtonBase(c.Key(fmt.Sprintf("sb-port-%s-%d", wid, port))).
 				Height(16).Padding(0, 4, 0, 4).Radius(radiusXs).AlignItems(ui.Center).
-				Label(lbl).Tooltip("内嵌 WebView 预览 " + targetURL)
+				Label(lbl).Tooltip(tr("内嵌 WebView 预览 ") + targetURL)
 			if btn.Hovered() {
 				btn.Background(ui.Hex(pal.SurfaceHov))
 			}
@@ -2177,11 +2180,11 @@ func (a *app) sidebarDiffBadge(c *ui.Context, s *client.Workspace, sel bool) {
 	if sel {
 		txtCol = ui.Hex(pal.SelSub)
 	}
-	label := fmt.Sprintf("%d 文件", s.DiffFiles)
+	label := trf("%d 文件", s.DiffFiles)
 	if s.DiffAdd > 0 || s.DiffDel > 0 {
 		label = fmt.Sprintf("+%d −%d", s.DiffAdd, s.DiffDel)
 	}
-	tip := fmt.Sprintf("%d 个文件改动 (+%d −%d) · 点击打开 Diff 评审", s.DiffFiles, s.DiffAdd, s.DiffDel)
+	tip := trf("%d 个文件改动 (+%d −%d) · 点击打开 Diff 评审", s.DiffFiles, s.DiffAdd, s.DiffDel)
 	btn := ui.ButtonBase(c.Key("sb-diff-"+wid)).Height(16).Shrink(0).Padding(0, 4, 0, 4).Gap(3).Radius(radiusXs).
 		Background(ui.Transparent).AlignItems(ui.Center).Label(label).Tooltip(tip)
 	btn.Children(func() {
@@ -2199,7 +2202,7 @@ func (a *app) mainArea(c *ui.Context, t *ui.Theme) {
 	if a.connecting && len(a.workspaces) == 0 {
 		ui.Column(c).Fill().Center().Gap(10).Children(func() {
 			ui.Spinner(c)
-			ui.Text(c, "正在启动本地终端工作台…").FontSize(13).TextColor(t.TextMuted)
+			ui.Text(c, tr("正在启动本地终端工作台…")).FontSize(13).TextColor(t.TextMuted)
 		})
 		return
 	}
@@ -2211,22 +2214,22 @@ func (a *app) mainArea(c *ui.Context, t *ui.Theme) {
 	if s == nil {
 		ui.Column(c).Fill().Center().Gap(12).Children(func() {
 			logoMark(c, 56)
-			ui.Text(c, "还没有活跃工作区").FontSize(15).FontWeight(uiWeightSemibold)
-			ui.Text(c, "按 ⌘N 秒开终端工作区，或按 ⇧⌘N 新建 Worktree / Agent 工作区").FontSize(12).TextColor(t.TextMuted)
+			ui.Text(c, tr("还没有活跃工作区")).FontSize(15).FontWeight(uiWeightSemibold)
+			ui.Text(c, tr("按 ⌘N 秒开终端工作区，或按 ⇧⌘N 新建 Worktree / Agent 工作区")).FontSize(12).TextColor(t.TextMuted)
 			ui.Row(c).Gap(8).Children(func() {
 				if len(a.savedSessions) > 0 {
-					restoreLbl := fmt.Sprintf("↺ 恢复上次会话 (%d 个工作区)", len(a.savedSessions))
+					restoreLbl := trf("↺ 恢复上次会话 (%d 个工作区)", len(a.savedSessions))
 					if a.restoringSession {
-						restoreLbl = "正在恢复会话…"
+						restoreLbl = tr("正在恢复会话…")
 					}
 					ui.PrimaryButton(c.Key("empty-restore-session"), restoreLbl).
 						Disabled(a.restoringSession).
 						OnClick(a.restoreSavedSessionAction)
-					ui.Button(c.Key("empty-new-ws"), "＋ 新建工作区").OnClick(a.quickNewWorkspace)
+					ui.Button(c.Key("empty-new-ws"), tr("＋ 新建工作区")).OnClick(a.quickNewWorkspace)
 				} else {
-					ui.PrimaryButton(c.Key("empty-new-ws"), "＋ 新建工作区").OnClick(a.quickNewWorkspace)
+					ui.PrimaryButton(c.Key("empty-new-ws"), tr("＋ 新建工作区")).OnClick(a.quickNewWorkspace)
 				}
-				ui.Button(c.Key("empty-new-wt"), "新建 Worktree / Agent…").OnClick(a.openCreate)
+				ui.Button(c.Key("empty-new-wt"), tr("新建 Worktree / Agent…")).OnClick(a.openCreate)
 			})
 		})
 		return
@@ -2238,13 +2241,13 @@ func (a *app) mainArea(c *ui.Context, t *ui.Theme) {
 func (a *app) errorState(c *ui.Context, t *ui.Theme) {
 	pal := a.palette()
 	ui.Column(c).Fill().Center().Gap(12).Children(func() {
-		ui.Text(c, "✘ 无法连接 daemon").FontSize(16).FontWeight(uiWeightSemibold).TextColor(ui.Hex(pal.Danger))
+		ui.Text(c, tr("✘ 无法连接 daemon")).FontSize(16).FontWeight(uiWeightSemibold).TextColor(ui.Hex(pal.Danger))
 		if a.errMsg != "" {
 			ui.Text(c, a.errMsg).FontSize(12).TextColor(t.TextMuted)
 		}
 		ui.Text(c, "hivetty -daemon -addr "+a.listenAddr).
 			FontSize(12).Font(a.codeFontFamily()).Background(ui.Hex(pal.Surface)).Radius(radiusSm).Padding(6, 10, 6, 10)
-		ui.PrimaryButton(c.Key("err-reconnect"), "重连").OnClick(a.connect)
+		ui.PrimaryButton(c.Key("err-reconnect"), tr("重连")).OnClick(a.connect)
 	})
 }
 
@@ -2392,6 +2395,7 @@ func main() {
 
 	configureNativeUpdater()
 
+	mygo.App.SetLanguages(appLanguages...)
 	mygo.App.WhenReady(func() {
 		mygo.App.OnNotificationClick(func(id string) {
 			sid := strings.TrimPrefix(id, "hivetty:")
@@ -2405,151 +2409,164 @@ func main() {
 			})
 		})
 
-		mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
-			{Label: "Hivetty", Submenu: []*mygo.MenuItem{
-				{Role: mygo.RoleAbout},
-				updaterMenuItem(),
-				mygo.Separator(),
-				{Label: "字体与排版设置…", Accelerator: "CmdOrCtrl+,", Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.update(a.openFontModal)
+		// 菜单项的文字在建菜单时就定下来了，所以语言一变要重建一次。
+		buildMenu := func() {
+			mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
+				{Label: "Hivetty", Submenu: []*mygo.MenuItem{
+					{Role: mygo.RoleAbout},
+					updaterMenuItem(),
+					mygo.Separator(),
+					{Label: tr("字体与排版设置…"), Accelerator: "CmdOrCtrl+,", Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.update(a.openFontModal)
+					}},
+					{Label: tr("Agent 接入设置…"), Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.update(a.openAgentSettingsModal)
+					}},
+					{Label: tr("远程访问设置…"), Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.update(a.openRemoteSettingsModal)
+					}},
+					mygo.Separator(),
+					{Role: mygo.RoleServices},
+					mygo.Separator(),
+					{Role: mygo.RoleHide},
+					{Role: mygo.RoleHideOthers},
+					{Role: mygo.RoleUnhide},
+					mygo.Separator(),
+					{Role: mygo.RoleQuit},
 				}},
-				{Label: "Agent 接入设置…", Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.update(a.openAgentSettingsModal)
-				}},
-				{Label: "远程访问设置…", Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.update(a.openRemoteSettingsModal)
-				}},
-				mygo.Separator(),
-				{Role: mygo.RoleServices},
-				mygo.Separator(),
-				{Role: mygo.RoleHide},
-				{Role: mygo.RoleHideOthers},
-				{Role: mygo.RoleUnhide},
-				mygo.Separator(),
-				{Role: mygo.RoleQuit},
-			}},
-			{Label: "工作区与终端", Submenu: []*mygo.MenuItem{
-				{Label: "快速切换 / 命令面板…", Accelerator: "CmdOrCtrl+P", Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.update(a.openCommandPalette)
-				}},
-				{Label: "新建终端工作区", Accelerator: "CmdOrCtrl+N", Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.update(a.quickNewWorkspace)
-				}},
-				{Label: "新建 Worktree / Agent 工作区…", Accelerator: "CmdOrCtrl+Shift+N", Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.update(a.openCreate)
-				}},
-				{Label: "新建终端标签页", Accelerator: "CmdOrCtrl+T", Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.update(func() {
-						if s := a.selWorkspace(); s != nil {
-							a.addShellTab(s.ID)
+				{Label: tr("工作区与终端"), Submenu: []*mygo.MenuItem{
+					{Label: tr("快速切换 / 命令面板…"), Accelerator: "CmdOrCtrl+P", Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.update(a.openCommandPalette)
+					}},
+					{Label: tr("新建终端工作区"), Accelerator: "CmdOrCtrl+N", Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.update(a.quickNewWorkspace)
+					}},
+					{Label: tr("新建 Worktree / Agent 工作区…"), Accelerator: "CmdOrCtrl+Shift+N", Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.update(a.openCreate)
+					}},
+					{Label: tr("新建终端标签页"), Accelerator: "CmdOrCtrl+T", Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.update(func() {
+							if s := a.selWorkspace(); s != nil {
+								a.addShellTab(s.ID)
+							}
+						})
+					}},
+					{Label: tr("重命名当前工作区…"), Accelerator: "CmdOrCtrl+Shift+R", Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.update(a.openRenameCurrent)
+					}},
+					{Label: tr("跳到最新未读工作区"), Accelerator: "CmdOrCtrl+Shift+U", Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.update(a.jumpToLatestUnread)
+					}},
+					mygo.Separator(),
+					{Label: tr("上一个终端标签"), Accelerator: "CmdOrCtrl+Shift+[", Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.update(func() { a.switchTabDelta(-1) })
+					}},
+					{Label: tr("下一个终端标签"), Accelerator: "CmdOrCtrl+Shift+]", Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.update(func() { a.switchTabDelta(1) })
+					}},
+					mygo.Separator(),
+					{Label: tr("左右分屏"), Accelerator: "CmdOrCtrl+D", Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.update(func() { a.splitFocusedPane(splitHorizontal) })
+					}},
+					{Label: tr("上下分屏"), Accelerator: "CmdOrCtrl+Shift+D", Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.update(func() { a.splitFocusedPane(splitVertical) })
+					}},
+					{Label: tr("放大/还原当前窗格"), Accelerator: "CmdOrCtrl+Shift+Enter", Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.update(a.togglePaneZoom)
+					}},
+					{Label: tr("上一个分屏窗格"), Accelerator: "CmdOrCtrl+[", Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.update(func() { a.focusPaneDelta(-1) })
+					}},
+					{Label: tr("下一个分屏窗格"), Accelerator: "CmdOrCtrl+]", Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.update(func() { a.focusPaneDelta(1) })
+					}},
+					{Label: tr("聚焦左侧窗格"), Accelerator: "Alt+CmdOrCtrl+Left", Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.update(func() { a.focusPaneDirection(-1, 0) })
+					}},
+					{Label: tr("聚焦右侧窗格"), Accelerator: "Alt+CmdOrCtrl+Right", Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.update(func() { a.focusPaneDirection(1, 0) })
+					}},
+					{Label: tr("聚焦上方窗格"), Accelerator: "Alt+CmdOrCtrl+Up", Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.update(func() { a.focusPaneDirection(0, -1) })
+					}},
+					{Label: tr("聚焦下方窗格"), Accelerator: "Alt+CmdOrCtrl+Down", Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.update(func() { a.focusPaneDirection(0, 1) })
+					}},
+					mygo.Separator(),
+					{Label: tr("关闭当前终端 / 窗格"), Accelerator: "CmdOrCtrl+W", Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.update(a.closeActivePaneOrTab)
+					}},
+					{Label: tr("刷新"), Accelerator: "CmdOrCtrl+R", Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.update(a.refreshAll)
+					}},
+					{Label: tr("恢复上次工作区会话…"), Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.update(a.restoreSavedSessionAction)
+					}},
+					{Label: tr("保存工作区会话快照"), Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.update(a.saveSessionSnapshotAction)
+					}},
+					mygo.Separator(),
+					{Label: tr("安装 / 更新 Claude Code Hook"), Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.update(a.installClaudeHooksAction)
+					}},
+					{Label: tr("检查 Agent Hook 状态"), Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.update(a.checkAgentHooksAction)
+					}},
+					{Label: tr("安装 CLI 命令到 PATH (hivetty)"), Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.update(a.installCLICommandAction)
+					}},
+					mygo.Separator(),
+					{Label: tr("关闭窗口"), Accelerator: "CmdOrCtrl+Shift+W", Click: func(_ *mygo.MenuItem, w *mygo.Window) {
+						if w != nil {
+							w.Close()
 						}
-					})
+					}},
 				}},
-				{Label: "重命名当前工作区…", Accelerator: "CmdOrCtrl+Shift+R", Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.update(a.openRenameCurrent)
+				{Role: mygo.RoleEditMenu},
+				{Label: tr("视图"), Submenu: []*mygo.MenuItem{
+					{Label: tr("切换工作区栏"), Accelerator: "CmdOrCtrl+B", Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.update(func() {
+							a.sidebarOpen = !a.sidebarOpen
+							a.saveLayoutIfChanged()
+						})
+					}},
+					{Label: tr("切换侧栏多仓库分组"), Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.update(a.toggleSidebarGrouped)
+					}},
+					{Label: tr("切换外观主题（深色 / 浅色 / 跟随系统）"), Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.update(a.cycleThemeMode)
+					}},
+					{Label: tr("打开/关闭 Diff 评审标签页"), Accelerator: "CmdOrCtrl+Shift+G", Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.update(a.toggleDiffTab)
+					}},
+					mygo.Separator(),
+					{Label: tr("字体与排版设置…"), Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.update(a.openFontModal)
+					}},
+					mygo.Separator(),
+					{Label: tr("放大字体"), Accelerator: "CmdOrCtrl+=", Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.update(func() { a.applyTermZoom(terminal.Zoom{Steps: 1}) })
+					}},
+					{Label: tr("缩小字体"), Accelerator: "CmdOrCtrl+-", Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.update(func() { a.applyTermZoom(terminal.Zoom{Steps: -1}) })
+					}},
+					{Label: tr("重置字体大小"), Accelerator: "CmdOrCtrl+0", Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.update(func() { a.applyTermZoom(terminal.Zoom{Reset: true}) })
+					}},
 				}},
-				{Label: "跳到最新未读工作区", Accelerator: "CmdOrCtrl+Shift+U", Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.update(a.jumpToLatestUnread)
-				}},
-				mygo.Separator(),
-				{Label: "上一个终端标签", Accelerator: "CmdOrCtrl+Shift+[", Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.update(func() { a.switchTabDelta(-1) })
-				}},
-				{Label: "下一个终端标签", Accelerator: "CmdOrCtrl+Shift+]", Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.update(func() { a.switchTabDelta(1) })
-				}},
-				mygo.Separator(),
-				{Label: "左右分屏", Accelerator: "CmdOrCtrl+D", Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.update(func() { a.splitFocusedPane(splitHorizontal) })
-				}},
-				{Label: "上下分屏", Accelerator: "CmdOrCtrl+Shift+D", Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.update(func() { a.splitFocusedPane(splitVertical) })
-				}},
-				{Label: "放大/还原当前窗格", Accelerator: "CmdOrCtrl+Shift+Enter", Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.update(a.togglePaneZoom)
-				}},
-				{Label: "上一个分屏窗格", Accelerator: "CmdOrCtrl+[", Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.update(func() { a.focusPaneDelta(-1) })
-				}},
-				{Label: "下一个分屏窗格", Accelerator: "CmdOrCtrl+]", Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.update(func() { a.focusPaneDelta(1) })
-				}},
-				{Label: "聚焦左侧窗格", Accelerator: "Alt+CmdOrCtrl+Left", Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.update(func() { a.focusPaneDirection(-1, 0) })
-				}},
-				{Label: "聚焦右侧窗格", Accelerator: "Alt+CmdOrCtrl+Right", Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.update(func() { a.focusPaneDirection(1, 0) })
-				}},
-				{Label: "聚焦上方窗格", Accelerator: "Alt+CmdOrCtrl+Up", Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.update(func() { a.focusPaneDirection(0, -1) })
-				}},
-				{Label: "聚焦下方窗格", Accelerator: "Alt+CmdOrCtrl+Down", Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.update(func() { a.focusPaneDirection(0, 1) })
-				}},
-				mygo.Separator(),
-				{Label: "关闭当前终端 / 窗格", Accelerator: "CmdOrCtrl+W", Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.update(a.closeActivePaneOrTab)
-				}},
-				{Label: "刷新", Accelerator: "CmdOrCtrl+R", Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.update(a.refreshAll)
-				}},
-				{Label: "恢复上次工作区会话…", Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.update(a.restoreSavedSessionAction)
-				}},
-				{Label: "保存工作区会话快照", Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.update(a.saveSessionSnapshotAction)
-				}},
-				mygo.Separator(),
-				{Label: "安装 / 更新 Claude Code Hook", Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.update(a.installClaudeHooksAction)
-				}},
-				{Label: "检查 Agent Hook 状态", Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.update(a.checkAgentHooksAction)
-				}},
-				{Label: "安装 CLI 命令到 PATH (hivetty)", Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.update(a.installCLICommandAction)
-				}},
-				mygo.Separator(),
-				{Label: "关闭窗口", Accelerator: "CmdOrCtrl+Shift+W", Click: func(_ *mygo.MenuItem, w *mygo.Window) {
-					if w != nil {
-						w.Close()
-					}
-				}},
-			}},
-			{Role: mygo.RoleEditMenu},
-			{Label: "视图", Submenu: []*mygo.MenuItem{
-				{Label: "切换工作区栏", Accelerator: "CmdOrCtrl+B", Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.update(func() {
-						a.sidebarOpen = !a.sidebarOpen
-						a.saveLayoutIfChanged()
-					})
-				}},
-				{Label: "切换侧栏多仓库分组", Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.update(a.toggleSidebarGrouped)
-				}},
-				{Label: "切换外观主题（深色 / 浅色 / 跟随系统）", Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.update(a.cycleThemeMode)
-				}},
-				{Label: "打开/关闭 Diff 评审标签页", Accelerator: "CmdOrCtrl+Shift+G", Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.update(a.toggleDiffTab)
-				}},
-				mygo.Separator(),
-				{Label: "字体与排版设置…", Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.update(a.openFontModal)
-				}},
-				mygo.Separator(),
-				{Label: "放大字体", Accelerator: "CmdOrCtrl+=", Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.update(func() { a.applyTermZoom(terminal.Zoom{Steps: 1}) })
-				}},
-				{Label: "缩小字体", Accelerator: "CmdOrCtrl+-", Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.update(func() { a.applyTermZoom(terminal.Zoom{Steps: -1}) })
-				}},
-				{Label: "重置字体大小", Accelerator: "CmdOrCtrl+0", Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.update(func() { a.applyTermZoom(terminal.Zoom{Reset: true}) })
-				}},
-			}},
-			{Role: mygo.RoleWindowMenu},
-		}))
+				{Role: mygo.RoleWindowMenu},
+			}))
+		}
+		setUILang(mygo.App.Locale())
+		a.langChoice = languageChoiceForTag(mygo.App.ChosenLocale())
+		buildMenu()
+		mygo.App.OnLocaleChanged(func(locale string) {
+			setUILang(locale)
+			buildMenu()
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+		})
 
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:                "Hivetty",

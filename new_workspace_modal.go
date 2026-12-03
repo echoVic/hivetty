@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -160,7 +159,7 @@ func (a *app) pickModalDirectory() {
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent:            win,
-			Title:             "选择项目目录",
+			Title:             tr("选择项目目录"),
 			DefaultPath:       cur,
 			Directory:         true,
 			CreateDirectories: true,
@@ -253,9 +252,9 @@ func (a *app) newWorkspaceModal(c *ui.Context, t *ui.Theme) {
 		// 顶部标题栏：标题 + 模式切换 Segmented + 关闭按钮
 		ui.Row(c).FillWidth().Padding(14, 18, 12, 18).Gap(10).AlignItems(ui.Center).
 			BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
-			ui.Text(c, "新建 Worktree / Agent 工作区").FontSize(15).FontWeight(uiWeightSemibold).Grow(1)
-			ui.Segmented(c.Key("ns-kind"), &a.fKind, "Worktree 隔离", "本地目录").Label("工作区模式")
-			iconButton(c, "ns-close", iconClose, 12, 24, 24, "关闭", "关闭 (Esc)",
+			ui.Text(c, tr("新建 Worktree / Agent 工作区")).FontSize(15).FontWeight(uiWeightSemibold).Grow(1)
+			ui.Segmented(c.Key("ns-kind"), &a.fKind, tr("Worktree 隔离"), tr("本地目录")).Label(tr("工作区模式"))
+			iconButton(c, "ns-close", iconClose, 12, 24, 24, tr("关闭"), tr("关闭 (Esc)"),
 				t.TextMuted, ui.Transparent, false, func() { a.createOpen = false })
 		})
 
@@ -264,24 +263,24 @@ func (a *app) newWorkspaceModal(c *ui.Context, t *ui.Theme) {
 			// 项目目录 + 内联 Git 状态徽章
 			ui.Column(c).FillWidth().Gap(5).Children(func() {
 				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "项目目录").FontSize(12).FontWeight(uiWeightMedium).TextColor(t.TextMuted)
+					ui.Text(c, tr("项目目录")).FontSize(12).FontWeight(uiWeightMedium).TextColor(t.TextMuted)
 					ui.Spacer(c)
 					switch {
 					case a.fDirProbing != "":
-						ui.Text(c, "检测中…").FontSize(11).TextColor(t.TextMuted)
+						ui.Text(c, tr("检测中…")).FontSize(11).TextColor(t.TextMuted)
 					case dirReady && dirIsGit:
 						cleanDir := filepath.Clean(engine.ExpandHomePath(a.fDir))
 						resolvedDir := cleanDir
 						if r, err := filepath.EvalSymlinks(cleanDir); err == nil {
 							resolvedDir = r
 						}
-						msg := fmt.Sprintf("✓ Git 仓库（默认分支 %s）", baseName)
+						msg := trf("✓ Git 仓库（默认分支 %s）", baseName)
 						if a.fDirRepoRoot != "" && a.fDirRepoRoot != cleanDir && a.fDirRepoRoot != resolvedDir {
-							msg = fmt.Sprintf("✓ Git 仓库（主仓库 %s · %s）", a.shortHomePath(a.fDirRepoRoot), baseName)
+							msg = trf("✓ Git 仓库（主仓库 %s · %s）", a.shortHomePath(a.fDirRepoRoot), baseName)
 						}
 						ui.Text(c, msg).FontSize(11).TextColor(ui.Hex(pal.Success)).SingleLine()
 					case dirReady && !dirIsGit:
-						ui.Text(c, "非 Git 目录 · 仅本地模式").FontSize(11).TextColor(ui.Hex(pal.Warn)).SingleLine()
+						ui.Text(c, tr("非 Git 目录 · 仅本地模式")).FontSize(11).TextColor(ui.Hex(pal.Warn)).SingleLine()
 					}
 				})
 				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
@@ -291,7 +290,7 @@ func (a *app) newWorkspaceModal(c *ui.Context, t *ui.Theme) {
 						a.fDirProbing = ""
 						a.probeModalDir(a.fDir)
 					}
-					ui.Button(c.Key("ns-browse"), "选择目录…").Height(30).Radius(radiusSm).FontSize(12).
+					ui.Button(c.Key("ns-browse"), tr("选择目录…")).Height(30).Radius(radiusSm).FontSize(12).
 						OnClick(a.pickModalDirectory)
 				})
 			})
@@ -304,8 +303,8 @@ func (a *app) newWorkspaceModal(c *ui.Context, t *ui.Theme) {
 			curAgent := strings.ToLower(parseAgentOption(a.fAgent))
 			ui.Column(c).FillWidth().Gap(5).Children(func() {
 				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "Agent / 终端").FontSize(12).FontWeight(uiWeightMedium).TextColor(t.TextMuted).Grow(1)
-					ui.Button(c.Key("ns-manage-agents"), "管理接入…").Height(20).Padding(0, 6, 0, 6).
+					ui.Text(c, tr("Agent / 终端")).FontSize(12).FontWeight(uiWeightMedium).TextColor(t.TextMuted).Grow(1)
+					ui.Button(c.Key("ns-manage-agents"), tr("管理接入…")).Height(20).Padding(0, 6, 0, 6).
 						Radius(radiusXs).FontSize(11).Background(ui.Transparent).TextColor(t.TextMuted).
 						OnClick(func() {
 							a.createOpen = false
@@ -353,32 +352,32 @@ func (a *app) newWorkspaceModal(c *ui.Context, t *ui.Theme) {
 				}
 				ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Start).Children(func() {
 					ui.Box(c).Grow(1).Children(func() {
-						ui.Field(c, "名称（可选）", func() {
-							ui.TextInput(c.Key("ns-name"), &a.fName).Placeholder("留空自动命名").AutoFocus().FillWidth()
+						ui.Field(c, tr("名称（可选）"), func() {
+							ui.TextInput(c.Key("ns-name"), &a.fName).Placeholder(tr("留空自动命名")).AutoFocus().FillWidth()
 						})
 					})
 					ui.Box(c).Grow(1).Children(func() {
-						ui.Field(c, "基于分支", func() {
+						ui.Field(c, tr("基于分支"), func() {
 							ui.Combobox(c.Key("ns-base-branch"), &a.fBaseBranch, branchOpts).
-								Placeholder(baseName).Label("基于分支").FillWidth()
+								Placeholder(baseName).Label(tr("基于分支")).FillWidth()
 						})
 					})
 					ui.Box(c).Grow(1).Children(func() {
-						ui.Field(c, "新分支名（可选）", func() {
-							ui.TextInput(c.Key("ns-branch"), &a.fBranch).Placeholder("留空 feat/<id>").FillWidth()
+						ui.Field(c, tr("新分支名（可选）"), func() {
+							ui.TextInput(c.Key("ns-branch"), &a.fBranch).Placeholder(tr("留空 feat/<id>")).FillWidth()
 						})
 					})
 				})
 			} else {
-				ui.Field(c, "名称（可选）", func() {
-					ui.TextInput(c.Key("ns-name"), &a.fName).Placeholder("留空按目录自动命名").AutoFocus().FillWidth()
+				ui.Field(c, tr("名称（可选）"), func() {
+					ui.TextInput(c.Key("ns-name"), &a.fName).Placeholder(tr("留空按目录自动命名")).AutoFocus().FillWidth()
 				})
 			}
 
 			// 初始 Prompt
-			ui.Field(c, "初始 Prompt（可选）", func() {
+			ui.Field(c, tr("初始 Prompt（可选）"), func() {
 				ui.TextArea(c.Key("ns-prompt"), &a.fPrompt).
-					Placeholder("终端就绪后自动预填至输入框，不自动回车…").
+					Placeholder(tr("终端就绪后自动预填至输入框，不自动回车…")).
 					Font(a.codeFontFamily()).FontSize(12).LineHeight(1.45).Height(64).FillWidth()
 			})
 
@@ -390,15 +389,15 @@ func (a *app) newWorkspaceModal(c *ui.Context, t *ui.Theme) {
 		// 底部操作条（与主面板区分的微抬升底栏）
 		ui.Row(c).FillWidth().Padding(10, 18, 12, 18).Gap(8).AlignItems(ui.Center).
 			Background(ui.Hex(pal.SidebarBg)).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
-			tip := "⌘N 秒开本地终端 · Esc 关闭"
+			tip := tr("⌘N 秒开本地终端 · Esc 关闭")
 			if a.fKind == 0 {
-				tip = fmt.Sprintf("基于 %s 创建独立 git worktree 与分支 · ⇧⌘G Diff 评审", selectedBase)
+				tip = trf("基于 %s 创建独立 git worktree 与分支 · ⇧⌘G Diff 评审", selectedBase)
 			}
 			ui.Text(c, tip).FontSize(11).TextColor(t.TextMuted).SingleLine().Grow(1)
-			ui.Button(c.Key("ns-cancel"), "取消").OnClick(func() {
+			ui.Button(c.Key("ns-cancel"), tr("取消")).OnClick(func() {
 				a.createOpen = false
 			})
-			ui.PrimaryButton(c.Key("ns-submit"), "创建并进入终端").
+			ui.PrimaryButton(c.Key("ns-submit"), tr("创建并进入终端")).
 				Disabled(a.fKind == 0 && dirReady && !dirIsGit).
 				OnClick(a.submitNewWorkspace)
 		})
@@ -410,7 +409,7 @@ func (a *app) newWorkspaceModal(c *ui.Context, t *ui.Theme) {
 func (a *app) submitNewWorkspace() {
 	agName := parseAgentOption(a.fAgent)
 	if agName == "" {
-		a.fErr = "请选择一个 Agent 或 Shell"
+		a.fErr = tr("请选择一个 Agent 或 Shell")
 		return
 	}
 	kind := "worktree"
@@ -420,7 +419,7 @@ func (a *app) submitNewWorkspace() {
 	dir := strings.TrimSpace(a.fDir)
 	a.probeModalDir(dir)
 	if kind == "worktree" && a.fDirChecked != "" && !a.fDirIsGit {
-		a.fErr = "所选目录不是 Git 仓库，请更换 Git 目录或切换为「本地目录」"
+		a.fErr = tr("所选目录不是 Git 仓库，请更换 Git 目录或切换为「本地目录」")
 		return
 	}
 	a.fErr = ""
@@ -458,7 +457,7 @@ func (a *app) submitNewWorkspace() {
 		if err != nil {
 			a.update(func() {
 				a.fErr = err.Error()
-				a.notifyErr("创建工作区失败", err)
+				a.notifyErr(tr("创建工作区失败"), err)
 			})
 			return
 		}
@@ -471,7 +470,7 @@ func (a *app) submitNewWorkspace() {
 			a.fErr = ""
 			a.upsertWorkspace(ws)
 			a.selectWorkspace(ws.ID)
-			a.notify(fmt.Sprintf("已创建工作区：%s", ws.Name))
+			a.notify(trf("已创建工作区：%s", ws.Name))
 		})
 		if launchedFallback != "" {
 			time.Sleep(350 * time.Millisecond)

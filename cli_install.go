@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -34,7 +35,7 @@ func isOldHivettySymlink(targetPath string) bool {
 func installCLISymlink(exePath string, candidateDirs []string) (targetPath string, alreadyCurrent bool, err error) {
 	exePath = strings.TrimSpace(exePath)
 	if exePath == "" {
-		return "", false, fmt.Errorf("无法定位当前可执行文件路径")
+		return "", false, errors.New(tr("无法定位当前可执行文件路径"))
 	}
 	if resolved, rerr := filepath.EvalSymlinks(exePath); rerr == nil {
 		exePath = resolved
@@ -45,7 +46,7 @@ func installCLISymlink(exePath string, candidateDirs []string) (targetPath strin
 		candidateDirs = defaultCLICandidateDirs()
 	}
 	if len(candidateDirs) == 0 {
-		return "", false, fmt.Errorf("未找到可用的 PATH 安装目录")
+		return "", false, errors.New(tr("未找到可用的 PATH 安装目录"))
 	}
 
 	var lastErr error
@@ -62,13 +63,13 @@ func installCLISymlink(exePath string, candidateDirs []string) (targetPath strin
 		info, lerr := os.Lstat(cand)
 		if lerr == nil {
 			if info.Mode()&os.ModeSymlink == 0 {
-				return "", false, fmt.Errorf("%s 已存在且不是符号链接，拒绝覆盖", cand)
+				return "", false, fmt.Errorf(tr("%s 已存在且不是符号链接，拒绝覆盖"), cand)
 			}
 			if curResolved, rerr := filepath.EvalSymlinks(cand); rerr == nil && curResolved == exePath {
 				return cand, true, nil
 			}
 			if !isOldHivettySymlink(cand) {
-				return "", false, fmt.Errorf("%s 已存在且指向其他程序，拒绝覆盖", cand)
+				return "", false, fmt.Errorf(tr("%s 已存在且指向其他程序，拒绝覆盖"), cand)
 			}
 			tmp := filepath.Join(dir, fmt.Sprintf(".hivetty-link-%d", os.Getpid()))
 			if serr := os.Symlink(exePath, tmp); serr != nil {
@@ -93,7 +94,7 @@ func installCLISymlink(exePath string, candidateDirs []string) (targetPath strin
 		return cand, false, nil
 	}
 	if lastErr == nil {
-		lastErr = fmt.Errorf("没有可写的安装目录")
+		lastErr = errors.New(tr("没有可写的安装目录"))
 	}
 	return "", false, lastErr
 }
@@ -117,12 +118,12 @@ func runInstallCLICommand() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	msg := fmt.Sprintf("已安装 CLI 命令：%s -> %s", target, exe)
+	msg := trf("已安装 CLI 命令：%s -> %s", target, exe)
 	if already {
-		msg = fmt.Sprintf("CLI 命令已就绪：%s", target)
+		msg = trf("CLI 命令已就绪：%s", target)
 	}
 	if dir := filepath.Dir(target); !pathContainsDir(os.Getenv("PATH"), dir) {
-		msg += fmt.Sprintf("（请确认 PATH 包含 %s）", dir)
+		msg += trf("（请确认 PATH 包含 %s）", dir)
 	}
 	return msg, nil
 }

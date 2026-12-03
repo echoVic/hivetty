@@ -2,6 +2,12 @@
 
 All notable changes to Hivetty will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- **英文界面**：主窗口、菜单、设置、命令面板和各个弹窗现在有中英文两套文字。默认跟随系统语言（系统是中文时显示中文，其它语言显示英文），也可以在「设置 → 字体与排版 → 语言 / Language」里固定为中文或 English，切换立即生效。工作区卡片上 daemon 给出的固定状态说明（如「等待输入」）也会按界面语言显示。手机远程控制台和 daemon 返回的错误信息暂时仍是中文。
+
 ## [0.4.3] - 2026-12-03
 
 ### Added

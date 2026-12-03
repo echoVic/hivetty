@@ -93,42 +93,42 @@ func (a *app) paletteItems(query string) []paletteItem {
 	cmds := []paletteItem{
 		{
 			id: "cmd-new-ws", kind: "command",
-			title: "新建本地终端工作区", subtitle: "在当前目录秒开 Shell 工作区", shortcut: "⌘N",
+			title: tr("新建本地终端工作区"), subtitle: tr("在当前目录秒开 Shell 工作区"), shortcut: "⌘N",
 			run: a.quickNewWorkspace,
 		},
 		{
 			id: "cmd-new-wt", kind: "command",
-			title: "新建 Worktree / Agent 工作区…", subtitle: "创建独立分支与 Worktree 工作区", shortcut: "⇧⌘N",
+			title: tr("新建 Worktree / Agent 工作区…"), subtitle: tr("创建独立分支与 Worktree 工作区"), shortcut: "⇧⌘N",
 			run: a.openCreate,
 		},
 		{
 			id: "cmd-split-h", kind: "command",
-			title: "左右分屏", subtitle: "在当前窗格右侧拆分新终端", shortcut: "⌘D",
+			title: tr("左右分屏"), subtitle: tr("在当前窗格右侧拆分新终端"), shortcut: "⌘D",
 			run: func() { a.splitFocusedPane(splitHorizontal) },
 		},
 		{
 			id: "cmd-split-v", kind: "command",
-			title: "上下分屏", subtitle: "在当前窗格下方拆分新终端", shortcut: "⇧⌘D",
+			title: tr("上下分屏"), subtitle: tr("在当前窗格下方拆分新终端"), shortcut: "⇧⌘D",
 			run: func() { a.splitFocusedPane(splitVertical) },
 		},
 		{
 			id: "cmd-zoom", kind: "command",
-			title: "放大/还原当前窗格", subtitle: "切换单窗格全屏缩放", shortcut: "⇧⌘↩",
+			title: tr("放大/还原当前窗格"), subtitle: tr("切换单窗格全屏缩放"), shortcut: "⇧⌘↩",
 			run: a.togglePaneZoom,
 		},
 		{
 			id: "cmd-diff", kind: "command",
-			title: "打开/关闭 Diff 评审标签页", subtitle: "自动分屏打开或切换工作区 Diff 评审 Tab", shortcut: "⇧⌘G",
+			title: tr("打开/关闭 Diff 评审标签页"), subtitle: tr("自动分屏打开或切换工作区 Diff 评审 Tab"), shortcut: "⇧⌘G",
 			run: a.toggleDiffTab,
 		},
 		{
 			id: "cmd-web-preview", kind: "command",
-			title: "新建 Web 预览标签页", subtitle: "自动分屏新建内嵌 WebView 预览本地端口或网页", shortcut: "",
+			title: tr("新建 Web 预览标签页"), subtitle: tr("自动分屏新建内嵌 WebView 预览本地端口或网页"), shortcut: "",
 			run: func() { a.openNewWebTab(a.defaultWebPreviewURL()) },
 		},
 		{
 			id: "cmd-diff-tree", kind: "command",
-			title: "切换 Diff 树形目录 / 平铺列表", subtitle: "在 Diff 抽屉中切换 Outline 文件夹树或平铺文件列表", shortcut: "",
+			title: tr("切换 Diff 树形目录 / 平铺列表"), subtitle: tr("在 Diff 抽屉中切换 Outline 文件夹树或平铺文件列表"), shortcut: "",
 			run: func() {
 				a.diffTreeView = !a.diffTreeView
 				a.saveLayoutIfChanged()
@@ -136,32 +136,32 @@ func (a *app) paletteItems(query string) []paletteItem {
 		},
 		{
 			id: "cmd-preview-file", kind: "command",
-			title: "打开并预览文件…", subtitle: "使用内嵌 Markdown 渲染或代码语法高亮快览本地文件", shortcut: "",
+			title: tr("打开并预览文件…"), subtitle: tr("使用内嵌 Markdown 渲染或代码语法高亮快览本地文件"), shortcut: "",
 			run: a.openFileDialogForPreview,
 		},
 		{
 			id: "cmd-font-settings", kind: "command",
-			title: "字体与排版设置…", subtitle: "调整终端与 Diff 字体 (Font)、字号、行高、连字与平滑", shortcut: "⌘,",
+			title: tr("字体与排版设置…"), subtitle: tr("调整终端与 Diff 字体 (Font)、字号、行高、连字与平滑"), shortcut: "⌘,",
 			run: a.openFontModal,
 		},
 		{
 			id: "cmd-agent-settings", kind: "command",
-			title: "Agent 接入设置…", subtitle: "自动扫描本机已安装的 Claude Code / Codex / Gemini 等主流 Agent，支持一键安装", shortcut: "",
+			title: tr("Agent 接入设置…"), subtitle: tr("自动扫描本机已安装的 Claude Code / Codex / Gemini 等主流 Agent，支持一键安装"), shortcut: "",
 			run: a.openAgentSettingsModal,
 		},
 		{
 			id: "cmd-rename", kind: "command",
-			title: "重命名当前工作区…", subtitle: "固定工作区显示名称", shortcut: "⇧⌘R",
+			title: tr("重命名当前工作区…"), subtitle: tr("固定工作区显示名称"), shortcut: "⇧⌘R",
 			run: a.openRenameCurrent,
 		},
 		{
 			id: "cmd-unread", kind: "command",
-			title: "Attention Cycle：跳到待处理 / 未读工作区", subtitle: "按 blocked > error > 未读 > done 循环切换需要关注的工作区", shortcut: "⇧⌘U",
+			title: tr("Attention Cycle：跳到待处理 / 未读工作区"), subtitle: tr("按 blocked > error > 未读 > done 循环切换需要关注的工作区"), shortcut: "⇧⌘U",
 			run: a.jumpToLatestUnread,
 		},
 		{
 			id: "cmd-sidebar", kind: "command",
-			title: "切换工作区栏", subtitle: "展开或收起左侧工作区列表", shortcut: "⌘B",
+			title: tr("切换工作区栏"), subtitle: tr("展开或收起左侧工作区列表"), shortcut: "⌘B",
 			run: func() {
 				a.sidebarOpen = !a.sidebarOpen
 				a.saveLayoutIfChanged()
@@ -169,42 +169,42 @@ func (a *app) paletteItems(query string) []paletteItem {
 		},
 		{
 			id: "cmd-sidebar-group", kind: "command",
-			title: "切换侧栏多仓库分组 / 平铺列表", subtitle: "按所属 Git 仓库折叠分组显示或平铺排序", shortcut: "",
+			title: tr("切换侧栏多仓库分组 / 平铺列表"), subtitle: tr("按所属 Git 仓库折叠分组显示或平铺排序"), shortcut: "",
 			run: a.toggleSidebarGrouped,
 		},
 		{
 			id: "cmd-theme-cycle", kind: "command",
-			title: "切换外观主题（深色 / 浅色 / 跟随系统）", subtitle: fmt.Sprintf("当前外观：%s", themeModeLabel(a.themeMode)), shortcut: "",
+			title: tr("切换外观主题（深色 / 浅色 / 跟随系统）"), subtitle: trf("当前外观：%s", themeModeLabel(a.themeMode)), shortcut: "",
 			run: a.cycleThemeMode,
 		},
 		{
 			id: "cmd-session-restore", kind: "command",
-			title: "恢复上次工作区会话（含分屏与 --resume）", subtitle: "从会话快照重建目录、分支、分屏结构并续接 Agent 对话", shortcut: "",
+			title: tr("恢复上次工作区会话（含分屏与 --resume）"), subtitle: tr("从会话快照重建目录、分支、分屏结构并续接 Agent 对话"), shortcut: "",
 			run: a.restoreSavedSessionAction,
 		},
 		{
 			id: "cmd-session-save", kind: "command",
-			title: "保存当前工作区会话快照", subtitle: "立即落盘工作区目录、分屏树与捕获到的 SessionID", shortcut: "",
+			title: tr("保存当前工作区会话快照"), subtitle: tr("立即落盘工作区目录、分屏树与捕获到的 SessionID"), shortcut: "",
 			run: a.saveSessionSnapshotAction,
 		},
 		{
 			id: "cmd-hook-install", kind: "command",
-			title: "安装 / 更新 Claude Code Hook", subtitle: "无损写入 ~/.claude/settings.json 启用精准状态感知", shortcut: "",
+			title: tr("安装 / 更新 Claude Code Hook"), subtitle: tr("无损写入 ~/.claude/settings.json 启用精准状态感知"), shortcut: "",
 			run: a.installClaudeHooksAction,
 		},
 		{
 			id: "cmd-hook-status", kind: "command",
-			title: "检查 Agent Hook 状态", subtitle: "查看 Claude Code 与 Codex Hook 安装状态", shortcut: "",
+			title: tr("检查 Agent Hook 状态"), subtitle: tr("查看 Claude Code 与 Codex Hook 安装状态"), shortcut: "",
 			run: a.checkAgentHooksAction,
 		},
 		{
 			id: "cmd-install-cli", kind: "command",
-			title: "安装 CLI 命令到 PATH (hivetty)", subtitle: "创建符号链接，在终端里直接使用 hivetty / hivetty hook", shortcut: "",
+			title: tr("安装 CLI 命令到 PATH (hivetty)"), subtitle: tr("创建符号链接，在终端里直接使用 hivetty / hivetty hook"), shortcut: "",
 			run: a.installCLICommandAction,
 		},
 		{
 			id: "cmd-check-updates", kind: "command",
-			title: "检查更新…", subtitle: fmt.Sprintf("当前版本 v%s · 检查并安装 Hivetty 新版本", applicationVersion()), shortcut: "",
+			title: tr("检查更新…"), subtitle: trf("当前版本 v%s · 检查并安装 Hivetty 新版本", applicationVersion()), shortcut: "",
 			run: a.checkForUpdates,
 		},
 	}
@@ -255,8 +255,8 @@ func (a *app) commandPaletteModal(c *ui.Context, t *ui.Theme) {
 		})
 
 		in := ui.SearchField(c.Key("pal-query"), &a.paletteQuery).
-			Label("搜索工作区或命令").
-			Placeholder("搜索工作区、目录、分支或命令…").AutoFocus().FillWidth()
+			Label(tr("搜索工作区或命令")).
+			Placeholder(tr("搜索工作区、目录、分支或命令…")).AutoFocus().FillWidth()
 		if in.Changed() {
 			a.paletteIdx = 0
 			a.paletteScroll.Y = 0
@@ -273,7 +273,7 @@ func (a *app) commandPaletteModal(c *ui.Context, t *ui.Theme) {
 
 		if len(items) == 0 {
 			ui.Row(c).FillWidth().Padding(14, 8, 14, 8).Center().Children(func() {
-				ui.Text(c, "无匹配的工作区或命令").FontSize(12).TextColor(t.TextMuted)
+				ui.Text(c, tr("无匹配的工作区或命令")).FontSize(12).TextColor(t.TextMuted)
 			})
 			return
 		}
@@ -437,9 +437,9 @@ func (a *app) notifyPopoverContent(c *ui.Context, t *ui.Theme) {
 		Material(glass.Glass{Style: glass.Regular, Tint: ui.Hex(pal.Surface).Alpha(0.84)}).
 		Padding(10).Gap(8).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "通知").FontSize(13).FontWeight(uiWeightSemibold)
+			ui.Text(c, tr("通知")).FontSize(13).FontWeight(uiWeightSemibold)
 			ui.Spacer(c)
-			ui.Button(c.Key("np-read-all"), "全部已读").Height(22).Radius(radiusSm).FontSize(11).
+			ui.Button(c.Key("np-read-all"), tr("全部已读")).Height(22).Radius(radiusSm).FontSize(11).
 				Background(ui.Transparent).TextColor(t.TextMuted).
 				Disabled(len(a.notifyHistory) == 0).
 				OnClick(a.markAllNotificationsRead)
@@ -447,7 +447,7 @@ func (a *app) notifyPopoverContent(c *ui.Context, t *ui.Theme) {
 
 		if len(a.notifyHistory) == 0 {
 			ui.Column(c).FillWidth().Padding(18, 8, 18, 8).Center().Children(func() {
-				ui.Text(c, "暂无通知").FontSize(12).TextColor(t.TextMuted)
+				ui.Text(c, tr("暂无通知")).FontSize(12).TextColor(t.TextMuted)
 			})
 			return
 		}
@@ -538,13 +538,13 @@ func (a *app) installClaudeHooksAction() {
 		changed, err := engine.InstallClaudeHooks("", "")
 		a.update(func() {
 			if err != nil {
-				a.notifyErr("安装 Claude Code Hook 失败", err)
+				a.notifyErr(tr("安装 Claude Code Hook 失败"), err)
 				return
 			}
 			if changed {
-				a.notify("已安装 / 更新 Claude Code Hook (~/.claude/settings.json)")
+				a.notify(tr("已安装 / 更新 Claude Code Hook (~/.claude/settings.json)"))
 			} else {
-				a.notify("Claude Code Hook 已是最新")
+				a.notify(tr("Claude Code Hook 已是最新"))
 			}
 		})
 	}()
@@ -554,24 +554,24 @@ func (a *app) checkAgentHooksAction() {
 	go func() {
 		cInst, cEvents, cErr := engine.ClaudeHooksStatus("")
 		xInst, xOther, xErr := engine.CodexHooksStatus("")
-		parts := []string{"运行时 Shim: 已内置开箱启用 (claude/codex)"}
+		parts := []string{tr("运行时 Shim: 已内置开箱启用 (claude/codex)")}
 		switch {
 		case cErr != nil:
-			parts = append(parts, "全局 Claude: 读取失败")
+			parts = append(parts, tr("全局 Claude: 读取失败"))
 		case cInst:
-			parts = append(parts, fmt.Sprintf("全局 Claude: 已安装(%d 事件)", len(cEvents)))
+			parts = append(parts, trf("全局 Claude: 已安装(%d 事件)", len(cEvents)))
 		default:
-			parts = append(parts, "全局 Claude: 未写配置")
+			parts = append(parts, tr("全局 Claude: 未写配置"))
 		}
 		switch {
 		case xErr != nil:
-			parts = append(parts, "全局 Codex: 读取失败")
+			parts = append(parts, tr("全局 Codex: 读取失败"))
 		case xInst:
-			parts = append(parts, "全局 Codex: 已安装")
+			parts = append(parts, tr("全局 Codex: 已安装"))
 		case xOther:
-			parts = append(parts, "全局 Codex: 已有自定义 notify")
+			parts = append(parts, tr("全局 Codex: 已有自定义 notify"))
 		default:
-			parts = append(parts, "全局 Codex: 未写配置")
+			parts = append(parts, tr("全局 Codex: 未写配置"))
 		}
 		summary := strings.Join(parts, " · ")
 		a.update(func() { a.notify(summary) })
@@ -583,7 +583,7 @@ func (a *app) installCLICommandAction() {
 		msg, err := runInstallCLICommand()
 		a.update(func() {
 			if err != nil {
-				a.notifyErr("安装 CLI 命令失败", err)
+				a.notifyErr(tr("安装 CLI 命令失败"), err)
 				return
 			}
 			a.notify(msg)

@@ -356,13 +356,13 @@ func (a *app) openReviewMenu(m *ui.Menu, c *ui.Context, links []reviewLink) {
 	}
 	primary := links[0]
 	lbl := primary.ShortLabel()
-	if m.Item("在浏览器打开 "+lbl).Chosen() && !a.skipDial {
+	if m.Item(tr("在浏览器打开 ")+lbl).Chosen() && !a.skipDial {
 		_ = mygo.Shell.OpenExternal(primary.URL)
 	}
-	if m.Item("复制 " + lbl + " 链接").Chosen() {
+	if m.Item(tr("复制 ") + lbl + tr(" 链接")).Chosen() {
 		a.copyReviewURL(c, primary.URL)
 	}
-	if m.Item("在 Web Tab 打开").Chosen() {
+	if m.Item(tr("在 Web Tab 打开")).Chosen() {
 		a.openWebPreview(primary.URL)
 	}
 	if len(links) > 1 {
@@ -373,7 +373,7 @@ func (a *app) openReviewMenu(m *ui.Menu, c *ui.Context, links []reviewLink) {
 				itemLbl += " · " + item.Repo
 			}
 			u := item.URL
-			if m.Item("打开 "+itemLbl).Chosen() && !a.skipDial {
+			if m.Item(tr("打开 ")+itemLbl).Chosen() && !a.skipDial {
 				_ = mygo.Shell.OpenExternal(u)
 			}
 		}
@@ -388,9 +388,9 @@ func (a *app) copyReviewURL(c *ui.Context, rawURL string) {
 	c.WriteClipboardThen(u, func(err error) {
 		a.update(func() {
 			if err != nil {
-				a.notifyErr("复制链接失败", err)
+				a.notifyErr(tr("复制链接失败"), err)
 			} else {
-				a.notify("已复制链接: " + u)
+				a.notify(tr("已复制链接: ") + u)
 			}
 		})
 	})
@@ -406,7 +406,7 @@ func (a *app) paneReviewPill(c *ui.Context, t *ui.Theme, wid string, links []rev
 	if len(links) > 1 {
 		label = fmt.Sprintf("%s ·%d", label, len(links))
 	}
-	tip := primary.URL + " · 点击在浏览器打开"
+	tip := primary.URL + tr(" · 点击在浏览器打开")
 	if primary.Title != "" {
 		tip = primary.Title + " · " + tip
 	}
@@ -415,8 +415,8 @@ func (a *app) paneReviewPill(c *ui.Context, t *ui.Theme, wid string, links []rev
 	sb.Group.Height(24).Radius(radiusSm).Background(ui.Hex(pal.Accent).Alpha(0.14))
 	sb.Button.FontSize(11).FontWeight(uiWeightMedium).TextColor(ui.Hex(pal.Accent)).
 		Padding(0, 7, 0, 7).Tooltip(tip)
-	sb.Arrow.Label("MR/PR 链接操作").Padding(0, 4, 0, 4).TextColor(ui.Hex(pal.Accent)).
-		Tooltip("打开、复制或在 WebView 预览")
+	sb.Arrow.Label(tr("MR/PR 链接操作")).Padding(0, 4, 0, 4).TextColor(ui.Hex(pal.Accent)).
+		Tooltip(tr("打开、复制或在 WebView 预览"))
 	sb.Arrow.PopoverMenuButton(func(m *ui.Menu) {
 		a.openReviewMenu(m, c, links)
 	}, ui.PopoverMenuButtonOptions{At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd})
@@ -446,9 +446,9 @@ func (a *app) renderHoveredLinkPreview(c *ui.Context, t *ui.Theme, wsDir, rawLin
 			displayText = fmt.Sprintf("%s:%d", displayText, line)
 		}
 		if isPreviewableFile(p) {
-			actionHint = "⌘点击 预览"
+			actionHint = tr("⌘点击 预览")
 		} else {
-			actionHint = "⌘点击 打开"
+			actionHint = tr("⌘点击 打开")
 		}
 	} else {
 		clean := sanitizeTerminalURL(rawLink)
@@ -458,9 +458,9 @@ func (a *app) renderHoveredLinkPreview(c *ui.Context, t *ui.Theme, wsDir, rawLin
 		displayText = clean
 		if ref, ok := parseReviewLink(clean); ok {
 			badge = ref.ShortLabel()
-			actionHint = "⌘点击 打开"
+			actionHint = tr("⌘点击 打开")
 		} else {
-			actionHint = "⌘点击 浏览器打开"
+			actionHint = tr("⌘点击 浏览器打开")
 		}
 	}
 

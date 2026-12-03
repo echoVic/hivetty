@@ -206,6 +206,7 @@ hivetty/
 ├── session_restore.go         会话快照采集与 --resume 一键恢复
 ├── sidebar_and_theme.go       多仓库分组折叠与浅色 / 深色 / 跟随系统外观切换
 ├── terminal_scheme.go         终端配色方案：内置与自定义方案的读取，并由方案推算主窗口界面配色
+├── i18n.go / i18n_en.go       界面语言：中文原文经 tr 显示，英文译文表与语言切换
 ├── agent_settings.go          本机 CLI Coding Agent 扫描列表、接入开关与一键安装弹窗
 ├── palette_and_notify.go      命令面板（⌘P）、通知中心、macOS 原生桌面通知与 Hook 检查
 ├── paste_image.go             剪贴板截图落盘与 Finder 文件路径粘贴

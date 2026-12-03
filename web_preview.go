@@ -77,7 +77,7 @@ func (a *app) openWebTabInternal(targetPaneID, rawURL string, forceNew bool) {
 			ID:     a.nextPanelTabID(panelTabWeb),
 			Kind:   panelTabWeb,
 			Title:  "Web",
-			WebErr: "仅支持 http:// 或 https:// 本地/网页地址",
+			WebErr: tr("仅支持 http:// 或 https:// 本地/网页地址"),
 		}
 		attach(pt)
 		return
@@ -122,7 +122,7 @@ func (a *app) ensureWebTabView(wid string, pt *panelTab) {
 		Page:            mygo.PageOptions{Untrusted: true},
 	})
 	if err != nil {
-		pt.WebErr = "创建内嵌 WebView 失败：" + err.Error()
+		pt.WebErr = tr("创建内嵌 WebView 失败：") + err.Error()
 		return
 	}
 	wv.Page().OnDidNavigate(func(navURL string) {
@@ -148,7 +148,7 @@ func (a *app) navigateWebTab(wid string, pt *panelTab, rawURL string) {
 	}
 	u := normalizePreviewURL(rawURL)
 	if u == "" {
-		pt.WebErr = "仅支持 http:// 或 https:// 本地/网页地址"
+		pt.WebErr = tr("仅支持 http:// 或 https:// 本地/网页地址")
 		return
 	}
 	pt.WebURL = u
@@ -165,7 +165,7 @@ func (a *app) navigateWebTab(wid string, pt *panelTab, rawURL string) {
 		return
 	}
 	if err := pt.WebView.Page().LoadURL(u); err != nil {
-		pt.WebErr = "加载页面失败：" + err.Error()
+		pt.WebErr = tr("加载页面失败：") + err.Error()
 	}
 }
 
@@ -187,19 +187,19 @@ func (a *app) webPanelBody(c *ui.Context, t *ui.Theme, s *client.Workspace, pt *
 		// 导航与端口快捷栏
 		ui.Row(c).FillWidth().Padding(5, 8, 5, 8).Gap(4).AlignItems(ui.Center).
 			BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
-			iconButton(c, "wv-back-"+pt.ID, iconChevronLeft, 12, 24, 24, "后退", "后退",
+			iconButton(c, "wv-back-"+pt.ID, iconChevronLeft, 12, 24, 24, tr("后退"), tr("后退"),
 				t.TextMuted, ui.Transparent, !canBack, func() {
 					if hasPage {
 						pt.WebView.Page().GoBack()
 					}
 				})
-			iconButton(c, "wv-fwd-"+pt.ID, iconChevronRight, 12, 24, 24, "前进", "前进",
+			iconButton(c, "wv-fwd-"+pt.ID, iconChevronRight, 12, 24, 24, tr("前进"), tr("前进"),
 				t.TextMuted, ui.Transparent, !canFwd, func() {
 					if hasPage {
 						pt.WebView.Page().GoForward()
 					}
 				})
-			iconButton(c, "wv-reload-"+pt.ID, iconRefresh, 12, 24, 24, "刷新页面", "重新加载页面",
+			iconButton(c, "wv-reload-"+pt.ID, iconRefresh, 12, 24, 24, tr("刷新页面"), tr("重新加载页面"),
 				t.TextMuted, ui.Transparent, !hasPage && pt.WebURL == "", func() {
 					if hasPage {
 						pt.WebView.Page().Reload()
@@ -223,25 +223,25 @@ func (a *app) webPanelBody(c *ui.Context, t *ui.Theme, s *client.Workspace, pt *
 					}
 					ui.Button(c.Key(fmt.Sprintf("wv-port-%s-%d", pt.ID, port)), lbl).Height(22).Radius(radiusXs).
 						FontSize(11).Font(uiMonoFontFamily).FontFeatures("tnum").
-						Background(pBg).TextColor(pFg).Tooltip("在当前 Tab 打开 " + portURL).
+						Background(pBg).TextColor(pFg).Tooltip(tr("在当前 Tab 打开 ") + portURL).
 						OnClick(func() { a.navigateWebTab(s.ID, pt, portURL) })
 				}
 			}
 
 			in := ui.TextInput(c.Key("wv-url-"+pt.ID), &pt.WebURLInput).
-				Placeholder("输入端口（如 5173）或 http://127.0.0.1:3000…").Grow(1)
+				Placeholder(tr("输入端口（如 5173）或 http://127.0.0.1:3000…")).Grow(1)
 			if in.Submitted() {
 				a.navigateWebTab(s.ID, pt, pt.WebURLInput)
 			}
 
-			ui.Button(c.Key("wv-devtools-"+pt.ID), "检查").Height(24).Radius(radiusSm).FontSize(11).
-				Disabled(!hasPage).Tooltip("打开 / 关闭 WebView 开发者工具").
+			ui.Button(c.Key("wv-devtools-"+pt.ID), tr("检查")).Height(24).Radius(radiusSm).FontSize(11).
+				Disabled(!hasPage).Tooltip(tr("打开 / 关闭 WebView 开发者工具")).
 				OnClick(func() {
 					if hasPage {
 						pt.WebView.Page().ToggleDevTools()
 					}
 				})
-			iconButton(c, "wv-external-"+pt.ID, iconExternal, 12, 24, 24, "在浏览器打开", "在系统默认浏览器中打开当前页面",
+			iconButton(c, "wv-external-"+pt.ID, iconExternal, 12, 24, 24, tr("在浏览器打开"), tr("在系统默认浏览器中打开当前页面"),
 				t.TextMuted, ui.Transparent, pt.WebURL == "", func() {
 					if !a.skipDial && pt.WebURL != "" {
 						_ = mygo.Shell.OpenExternal(pt.WebURL)
@@ -253,7 +253,7 @@ func (a *app) webPanelBody(c *ui.Context, t *ui.Theme, s *client.Workspace, pt *
 		if pt.WebErr != "" {
 			ui.Column(c).Grow(1).FillWidth().Center().Gap(10).Padding(24).Children(func() {
 				ui.Text(c, pt.WebErr).FontSize(12).TextColor(ui.Hex(pal.Danger))
-				ui.PrimaryButton(c.Key("wv-retry-"+pt.ID), "重新加载").OnClick(func() {
+				ui.PrimaryButton(c.Key("wv-retry-"+pt.ID), tr("重新加载")).OnClick(func() {
 					a.navigateWebTab(s.ID, pt, pt.WebURLInput)
 				})
 			})
@@ -266,7 +266,7 @@ func (a *app) webPanelBody(c *ui.Context, t *ui.Theme, s *client.Workspace, pt *
 		ui.Column(c).Grow(1).FillWidth().Center().Gap(8).Padding(24).Background(ui.Hex(pal.TerminalBg)).Children(func() {
 			renderUIIcon(c, iconGlobe, 24, t.TextMuted)
 			ui.Text(c, pt.WebURL).FontSize(12).Font(uiMonoFontFamily).TextColor(t.TextMuted)
-			ui.Button(c.Key("wv-open-ext-empty-"+pt.ID), "在浏览器打开").Disabled(a.skipDial).OnClick(func() {
+			ui.Button(c.Key("wv-open-ext-empty-"+pt.ID), tr("在浏览器打开")).Disabled(a.skipDial).OnClick(func() {
 				if !a.skipDial && pt.WebURL != "" {
 					_ = mygo.Shell.OpenExternal(pt.WebURL)
 				}

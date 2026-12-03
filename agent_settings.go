@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -272,12 +271,12 @@ func (a *app) installAgentAction(entry engine.AgentCatalogEntry) {
 	a.fontOpen = false
 
 	if a.skipDial || !a.connOK || a.cli == nil {
-		a.notify("安装命令（请在终端执行）：" + cmd)
+		a.notify(tr("安装命令（请在终端执行）：") + cmd)
 		return
 	}
 
-	fullCmd := fmt.Sprintf("%s && printf '\\n\\033[32m✓ %s 安装完成，打开「设置 → Agent 接入」点击重新扫描即可接入\\033[0m\\n'", cmd, label)
-	tabTitle := "安装 " + label
+	fullCmd := trf("%s && printf '\\n\\033[32m✓ %s 安装完成，打开「设置 → Agent 接入」点击重新扫描即可接入\\033[0m\\n'", cmd, label)
+	tabTitle := tr("安装 ") + label
 
 	if s := a.selWorkspace(); s != nil {
 		sid := s.ID
@@ -285,7 +284,7 @@ func (a *app) installAgentAction(entry engine.AgentCatalogEntry) {
 		go func() {
 			tm, err := a.cli.AddTerminalInDir(sid, "shell", tabTitle, cwd)
 			if err != nil {
-				a.update(func() { a.notifyErr("打开安装终端失败", err) })
+				a.update(func() { a.notifyErr(tr("打开安装终端失败"), err) })
 				return
 			}
 			updated, gErr := a.cli.GetWorkspace(sid)
@@ -304,11 +303,11 @@ func (a *app) installAgentAction(entry engine.AgentCatalogEntry) {
 					a.upsertWorkspace(updated)
 				}
 				a.saveLayoutIfChanged()
-				a.notify("已在新终端标签中开始安装 " + label)
+				a.notify(tr("已在新终端标签中开始安装 ") + label)
 			})
 			time.Sleep(400 * time.Millisecond)
 			if err := a.cli.SendInput(sid, tm.ID, client.InputRequest{Data: fullCmd, Submit: true}); err != nil {
-				a.update(func() { a.notifyErr("下发安装命令失败", err) })
+				a.update(func() { a.notifyErr(tr("下发安装命令失败"), err) })
 			}
 		}()
 		return
@@ -323,17 +322,17 @@ func (a *app) installAgentAction(entry engine.AgentCatalogEntry) {
 			Dir:   a.repoDir,
 		})
 		if err != nil {
-			a.update(func() { a.notifyErr("创建安装终端失败", err) })
+			a.update(func() { a.notifyErr(tr("创建安装终端失败"), err) })
 			return
 		}
 		a.update(func() {
 			a.upsertWorkspace(ws)
 			a.selectWorkspace(ws.ID)
-			a.notify("已在新工作区中开始安装 " + label)
+			a.notify(tr("已在新工作区中开始安装 ") + label)
 		})
 		time.Sleep(400 * time.Millisecond)
 		if err := a.cli.SendInput(ws.ID, "agent", client.InputRequest{Data: fullCmd, Submit: true}); err != nil {
-			a.update(func() { a.notifyErr("下发安装命令失败", err) })
+			a.update(func() { a.notifyErr(tr("下发安装命令失败"), err) })
 		}
 	}()
 }
@@ -363,11 +362,11 @@ func (a *app) agentSettingsTab(c *ui.Context, t *ui.Theme) {
 	}
 
 	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, "自动扫描本机已安装的 CLI Coding Agent；未安装的 CLI 支持在终端中一键安装。").
+		ui.Text(c, tr("自动扫描本机已安装的 CLI Coding Agent；未安装的 CLI 支持在终端中一键安装。")).
 			FontSize(12).TextColor(t.TextMuted).Grow(1)
-		scanLbl := "重新扫描"
+		scanLbl := tr("重新扫描")
 		if a.agentScanning {
-			scanLbl = "扫描中…"
+			scanLbl = tr("扫描中…")
 		}
 		ui.Button(c.Key("agent-rescan"), scanLbl).Height(26).Radius(radiusSm).FontSize(11).
 			Disabled(a.agentScanning).OnClick(a.scanAgentsAsync)
@@ -378,20 +377,20 @@ func (a *app) agentSettingsTab(c *ui.Context, t *ui.Theme) {
 			if a.agentScanning && len(a.agentScan) == 0 {
 				ui.Row(c).FillWidth().Padding(24).Center().Gap(8).Children(func() {
 					ui.Spinner(c)
-					ui.Text(c, "正在扫描本机 CLI Agent…").FontSize(12).TextColor(t.TextMuted)
+					ui.Text(c, tr("正在扫描本机 CLI Agent…")).FontSize(12).TextColor(t.TextMuted)
 				})
 				return
 			}
 
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-				ui.Textf(c, "已安装 · %d", len(installed)).FontSize(11).FontWeight(uiWeightSemibold).
+				ui.Textf(c, tr("已安装 · %d"), len(installed)).FontSize(11).FontWeight(uiWeightSemibold).
 					TextColor(t.TextMuted)
 			})
 
 			if len(installed) == 0 {
 				ui.Row(c).FillWidth().Padding(12).Radius(radiusMd).
 					Background(ui.Hex(pal.TerminalBg)).Border(1, t.Border).Children(func() {
-					ui.Text(c, "暂未检测到主流 CLI Agent，可从下方列表一键安装 Claude Code / Codex / Gemini CLI 等工具").
+					ui.Text(c, tr("暂未检测到主流 CLI Agent，可从下方列表一键安装 Claude Code / Codex / Gemini CLI 等工具")).
 						FontSize(12).TextColor(t.TextMuted)
 				})
 			} else {
@@ -401,12 +400,12 @@ func (a *app) agentSettingsTab(c *ui.Context, t *ui.Theme) {
 			}
 
 			ui.Row(c).FillWidth().Padding(4, 2, 0, 2).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Textf(c, "未安装 · %d", len(uninstalled)).FontSize(11).FontWeight(uiWeightSemibold).
+				ui.Textf(c, tr("未安装 · %d"), len(uninstalled)).FontSize(11).FontWeight(uiWeightSemibold).
 					TextColor(t.TextMuted)
 				ui.Spacer(c)
-				toggleTxt := "展开 ▾"
+				toggleTxt := tr("展开 ▾")
 				if a.agentsShowUninstalled {
-					toggleTxt = "收起 ▴"
+					toggleTxt = tr("收起 ▴")
 				}
 				ui.Button(c.Key("agent-toggle-uninstalled"), toggleTxt).Height(22).Radius(radiusXs).FontSize(11).
 					OnClick(func() { a.agentsShowUninstalled = !a.agentsShowUninstalled })
@@ -452,10 +451,10 @@ func (a *app) renderInstalledAgentRow(c *ui.Context, t *ui.Theme, item engine.Ag
 				}
 			})
 			statusCol := ui.Hex(pal.Success)
-			statusTxt := "● 已接入 · 新开工作区可用"
+			statusTxt := tr("● 已接入 · 新开工作区可用")
 			if !enabled {
 				statusCol = t.TextMuted
-				statusTxt = "○ 已安装 · 已从新建列表隐藏"
+				statusTxt = tr("○ 已安装 · 已从新建列表隐藏")
 			}
 			sub := ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center)
 			if item.BinPath != "" {
@@ -468,15 +467,15 @@ func (a *app) renderInstalledAgentRow(c *ui.Context, t *ui.Theme, item engine.Ag
 
 		if enabled {
 			agName := item.Name
-			ui.Button(c.Key("as-new-"+item.Name), "新建").Height(24).Radius(radiusSm).FontSize(11).
-				Tooltip("使用 " + item.DisplayName + " 新建工作区").
+			ui.Button(c.Key("as-new-"+item.Name), tr("新建")).Height(24).Radius(radiusSm).FontSize(11).
+				Tooltip(tr("使用 ") + item.DisplayName + tr(" 新建工作区")).
 				OnClick(func() {
 					a.fontOpen = false
 					a.openCreateWithAgent(agName)
 				})
 		}
 		tog := enabled
-		ui.Toggle(c.Key("as-tog-"+item.Name), &tog, "").Label("接入 " + item.DisplayName)
+		ui.Toggle(c.Key("as-tog-"+item.Name), &tog, "").Label(tr("接入 ") + item.DisplayName)
 		if tog != enabled {
 			a.setAgentEnabled(item.Name, tog)
 		}
@@ -496,27 +495,27 @@ func (a *app) renderUninstalledAgentRow(c *ui.Context, t *ui.Theme, item engine.
 		ui.Column(c).Grow(1).Gap(2).Children(func() {
 			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, item.DisplayName).FontSize(13).FontWeight(uiWeightMedium).TextColor(t.Text).SingleLine()
-				ui.Text(c, "未找到 CLI").FontSize(11).TextColor(t.TextMuted).SingleLine()
+				ui.Text(c, tr("未找到 CLI")).FontSize(11).TextColor(t.TextMuted).SingleLine()
 			})
 			ui.Text(c, item.InstallCmd).FontSize(10).Font(uiMonoFontFamily).
 				TextColor(t.TextMuted).SingleLine().Tooltip(item.InstallCmd)
 		})
 
 		cmdStr := item.InstallCmd
-		if ui.Button(c.Key("as-copy-"+item.Name), "复制").Height(24).Radius(radiusSm).FontSize(11).
-			Tooltip("复制安装命令").Clicked() {
+		if ui.Button(c.Key("as-copy-"+item.Name), tr("复制")).Height(24).Radius(radiusSm).FontSize(11).
+			Tooltip(tr("复制安装命令")).Clicked() {
 			c.WriteClipboardThen(cmdStr, func(err error) {
 				if err != nil {
-					a.notifyErr("复制命令失败", err)
+					a.notifyErr(tr("复制命令失败"), err)
 				} else {
-					a.notify("已复制安装命令: " + cmdStr)
+					a.notify(tr("已复制安装命令: ") + cmdStr)
 				}
 			})
 		}
 
 		ent := item.AgentCatalogEntry
-		ui.Button(c.Key("as-install-"+item.Name), "一键安装").Height(24).Radius(radiusSm).FontSize(11).
-			Label("一键安装 " + item.DisplayName).
+		ui.Button(c.Key("as-install-"+item.Name), tr("一键安装")).Height(24).Radius(radiusSm).FontSize(11).
+			Label(tr("一键安装 ") + item.DisplayName).
 			Tooltip(item.InstallCmd).
 			OnClick(func() { a.installAgentAction(ent) })
 	})

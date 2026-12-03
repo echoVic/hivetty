@@ -317,7 +317,7 @@ func (a *app) panelTabLabel(s *client.Workspace, pt *panelTab) string {
 		if pt.Title != "" {
 			return shortenTabTitle(pt.Title, 22)
 		}
-		return "文件"
+		return tr("文件")
 	default:
 		if pt.Title != "" {
 			return shortenTabTitle(pt.Title, 22)
@@ -335,23 +335,23 @@ func (a *app) panelTabTooltip(s *client.Workspace, pt *panelTab) string {
 		if s != nil {
 			d := a.diffMap[s.ID]
 			if d != nil && len(d.Files) > 0 {
-				return fmt.Sprintf("Diff 评审 · %s · %d 文件 (+%d −%d)", s.Branch, len(d.Files), d.Add, d.Del)
+				return trf("Diff 评审 · %s · %d 文件 (+%d −%d)", s.Branch, len(d.Files), d.Add, d.Del)
 			}
 			if s.Branch != "" {
-				return "Diff 评审 · " + s.Branch
+				return tr("Diff 评审 · ") + s.Branch
 			}
 		}
-		return "Diff 评审"
+		return tr("Diff 评审")
 	case panelTabWeb:
 		if pt.WebURL != "" {
 			return pt.WebURL
 		}
-		return "Web 预览"
+		return tr("Web 预览")
 	case panelTabFile:
 		if pt.FilePath != "" {
 			return pt.FilePath
 		}
-		return "文件预览"
+		return tr("文件预览")
 	default:
 		return pt.Title
 	}

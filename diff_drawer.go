@@ -70,7 +70,7 @@ func (a *app) loadDiff(sid string) {
 		a.update(func() {
 			delete(a.diffLoad, sid)
 			if err != nil {
-				a.notifyErr("采集 diff 失败", err)
+				a.notifyErr(tr("采集 diff 失败"), err)
 				return
 			}
 			a.diffMap[sid] = &d
@@ -258,7 +258,7 @@ func (a *app) diffPanelBody(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 		// 评审上下文信息栏
 		ui.Row(c).FillWidth().Padding(5, 10, 5, 12).Gap(6).AlignItems(ui.Center).
 			BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
-			ui.Text(c, "Diff 评审").FontSize(12).FontWeight(uiWeightSemibold).Shrink(0)
+			ui.Text(c, tr("Diff 评审")).FontSize(12).FontWeight(uiWeightSemibold).Shrink(0)
 			if curDir != "" {
 				dirLabel := a.shortHomePath(curDir)
 				if s.Branch != "" {
@@ -267,7 +267,7 @@ func (a *app) diffPanelBody(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 				ui.Text(c, dirLabel).FontSize(11).Font(uiMonoFontFamily).TextColor(t.TextMuted).SingleLine().Shrink(1).Tooltip(curDir)
 			}
 			if d != nil && len(d.Files) > 0 {
-				ui.Textf(c, "%d 文件 · +%d −%d", len(d.Files), d.Add, d.Del).
+				ui.Textf(c, tr("%d 文件 · +%d −%d"), len(d.Files), d.Add, d.Del).
 					FontSize(11).FontFeatures("tnum").TextColor(t.TextMuted).Shrink(0)
 			}
 			ui.Spacer(c)
@@ -276,7 +276,7 @@ func (a *app) diffPanelBody(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 				if previewRel == "" {
 					previewRel = d.Files[0].Path
 				}
-				iconButton(c, "diff-preview", iconPreview, 13, 24, 24, "预览完整文件", "以 Markdown / 代码高亮 Tab 打开当前完整文件",
+				iconButton(c, "diff-preview", iconPreview, 13, 24, 24, tr("预览完整文件"), tr("以 Markdown / 代码高亮 Tab 打开当前完整文件"),
 					t.TextMuted, ui.Transparent, false, func() {
 						a.openFilePreview(filepath.Join(curDir, previewRel), 0)
 					})
@@ -286,7 +286,7 @@ func (a *app) diffPanelBody(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 		if a.diffLoad[s.ID] {
 			ui.Column(c).Grow(1).FillWidth().Center().Gap(8).Children(func() {
 				ui.Progress(c, -1).Width(160)
-				ui.Text(c, "正在采集 diff…").FontSize(12).TextColor(t.TextMuted)
+				ui.Text(c, tr("正在采集 diff…")).FontSize(12).TextColor(t.TextMuted)
 			})
 			if s.Kind == "worktree" {
 				a.reviewFooter(c, t, s)
@@ -295,8 +295,8 @@ func (a *app) diffPanelBody(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 		}
 		if d == nil || len(d.Files) == 0 {
 			ui.Column(c).Grow(1).FillWidth().Center().Gap(8).Padding(16).Children(func() {
-				ui.Text(c, "暂无改动").FontSize(13).TextColor(t.TextMuted)
-				ui.Button(c.Key("diff-empty-refresh"), "↻ 刷新").Height(26).Radius(radiusSm).FontSize(11).
+				ui.Text(c, tr("暂无改动")).FontSize(13).TextColor(t.TextMuted)
+				ui.Button(c.Key("diff-empty-refresh"), tr("↻ 刷新")).Height(26).Radius(radiusSm).FontSize(11).
 					OnClick(func() {
 						a.invalidateDiff(s.ID)
 						a.loadDiff(s.ID)
@@ -360,15 +360,15 @@ func (a *app) diffPanelBody(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 		// 工具栏（窄抽屉自动换行，避免右侧按钮被裁切）
 		ui.Row(c).FillWidth().Wrap().Padding(5, 8, 5, 8).Gap(4).AlignItems(ui.Center).
 			BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
-			ui.Segmented(c.Key("diff-layout"), &a.diffLayout, "统一", "并排").Label("Diff 布局")
-			ui.Toggle(c.Key("diff-wrap"), &a.diffWrap, "换行").FontSize(11)
+			ui.Segmented(c.Key("diff-layout"), &a.diffLayout, tr("统一"), tr("并排")).Label(tr("Diff 布局"))
+			ui.Toggle(c.Key("diff-wrap"), &a.diffWrap, tr("换行")).FontSize(11)
 			treeBg := ui.Transparent
 			treeFg := t.TextMuted
 			if a.diffTreeView {
 				treeBg = ui.Hex(pal.Accent).Alpha(0.16)
 				treeFg = ui.Hex(pal.Accent)
 			}
-			iconButton(c, "diff-tree-toggle", iconTree, 13, 22, 22, "切换树形目录", "切换文件树 / 平铺列表",
+			iconButton(c, "diff-tree-toggle", iconTree, 13, 22, 22, tr("切换树形目录"), tr("切换文件树 / 平铺列表"),
 				treeFg, treeBg, false, func() {
 					a.diffTreeView = !a.diffTreeView
 					a.saveLayoutIfChanged()
@@ -382,8 +382,8 @@ func (a *app) diffPanelBody(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 						hunkIdxText = fmt.Sprintf("%d/%d", curHunk+1, len(hunks))
 					}
 					ui.Text(c, hunkIdxText).FontSize(11).Font(uiMonoFontFamily).FontFeatures("tnum").
-						TextColor(t.TextMuted).Tooltip("当前改动块 / 总改动块数（⌘F8 下一处 / ⇧⌘F8 上一处）")
-					iconButton(c, "diff-prev-hunk", iconChevronUp, 12, 20, 22, "上一处改动", "上一处改动 ⇧⌘F8",
+						TextColor(t.TextMuted).Tooltip(tr("当前改动块 / 总改动块数（⌘F8 下一处 / ⇧⌘F8 上一处）"))
+					iconButton(c, "diff-prev-hunk", iconChevronUp, 12, 20, 22, tr("上一处改动"), tr("上一处改动 ⇧⌘F8"),
 						t.TextMuted, ui.Transparent, false, func() {
 							prev := curHunk - 1
 							if prev < 0 {
@@ -392,7 +392,7 @@ func (a *app) diffPanelBody(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 							st.GoToHunk(prev)
 							st.Focus()
 						})
-					iconButton(c, "diff-next-hunk", iconChevronDown, 12, 20, 22, "下一处改动", "下一处改动 ⌘F8",
+					iconButton(c, "diff-next-hunk", iconChevronDown, 12, 20, 22, tr("下一处改动"), tr("下一处改动 ⌘F8"),
 						t.TextMuted, ui.Transparent, false, func() {
 							next := (curHunk + 1) % len(hunks)
 							st.GoToHunk(next)
@@ -400,24 +400,24 @@ func (a *app) diffPanelBody(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 						})
 				}
 			}
-			ui.Button(c.Key("diff-find"), "查找").Height(24).Radius(radiusSm).FontSize(11).Disabled(st == nil).
+			ui.Button(c.Key("diff-find"), tr("查找")).Height(24).Radius(radiusSm).FontSize(11).Disabled(st == nil).
 				OnClick(func() {
 					if st != nil {
 						st.Run(editor.Find)
 					}
 				})
-			iconButton(c, "diff-refresh", iconRefresh, 12, 22, 22, "刷新 diff", "重新采集 diff",
+			iconButton(c, "diff-refresh", iconRefresh, 12, 22, 22, tr("刷新 diff"), tr("重新采集 diff"),
 				t.TextMuted, ui.Transparent, false, func() {
 					a.invalidateDiff(s.ID)
 					a.loadDiff(s.ID)
 				})
-			if ui.Button(c.Key("diff-copy"), "复制").Height(24).Radius(radiusSm).FontSize(11).
-				Tooltip("复制完整 diff").Clicked() {
+			if ui.Button(c.Key("diff-copy"), tr("复制")).Height(24).Radius(radiusSm).FontSize(11).
+				Tooltip(tr("复制完整 diff")).Clicked() {
 				c.WriteClipboardThen(d.Text, func(err error) {
 					if err != nil {
-						a.notifyErr("复制 diff 失败", err)
+						a.notifyErr(tr("复制 diff 失败"), err)
 					} else {
-						a.notify("已复制 diff")
+						a.notify(tr("已复制 diff"))
 					}
 				})
 			}
@@ -426,7 +426,7 @@ func (a *app) diffPanelBody(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 		if len(d.Files) > 3 || a.diffFileFilter != "" {
 			ui.Row(c).FillWidth().Padding(6, 8, 2, 8).Children(func() {
 				ui.SearchField(c.Key("diff-file-filter"), &a.diffFileFilter).
-					Label("筛选改动文件").Placeholder("筛选改动文件…").FillWidth()
+					Label(tr("筛选改动文件")).Placeholder(tr("筛选改动文件…")).FillWidth()
 			})
 		}
 
@@ -470,16 +470,16 @@ func (a *app) diffGitActionBar(c *ui.Context, t *ui.Theme, s *client.Workspace, 
 		Background(ui.Hex(pal.SidebarBg)).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
 		if hasDiff {
 			in := ui.TextInput(c.Key("diff-commit-msg"), &a.diffCommitMsg).
-				Placeholder("提交说明 (Commit)…").Grow(1)
+				Placeholder(tr("提交说明 (Commit)…")).Grow(1)
 			if in.Submitted() && strings.TrimSpace(a.diffCommitMsg) != "" {
 				a.commitWorkspaceAction(s)
 			}
-			ui.Button(c.Key("diff-commit-btn"), "提交").Height(26).Radius(radiusSm).FontSize(11).
+			ui.Button(c.Key("diff-commit-btn"), tr("提交")).Height(26).Radius(radiusSm).FontSize(11).
 				Disabled(strings.TrimSpace(a.diffCommitMsg) == "").
 				Tooltip("git add -A && git commit").
 				OnClick(func() { a.commitWorkspaceAction(s) })
 		} else {
-			ui.Text(c, "工作区干净 · "+s.Branch).FontSize(11).Font(uiMonoFontFamily).TextColor(t.TextMuted).SingleLine().Grow(1)
+			ui.Text(c, tr("工作区干净 · ")+s.Branch).FontSize(11).Font(uiMonoFontFamily).TextColor(t.TextMuted).SingleLine().Grow(1)
 		}
 
 		if pr != nil && pr.URL != "" {
@@ -487,7 +487,7 @@ func (a *app) diffGitActionBar(c *ui.Context, t *ui.Theme, s *client.Workspace, 
 			if pr.State != "" && pr.State != "OPEN" {
 				prLbl += " · " + pr.State
 			}
-			prTip := pr.URL + " — 在浏览器打开（右键更多）"
+			prTip := pr.URL + tr(" — 在浏览器打开（右键更多）")
 			if strings.TrimSpace(pr.Title) != "" {
 				prTip = pr.Title + " — " + prTip
 			}
@@ -495,13 +495,13 @@ func (a *app) diffGitActionBar(c *ui.Context, t *ui.Theme, s *client.Workspace, 
 				Background(ui.Hex(pal.Accent).Alpha(0.14)).TextColor(ui.Hex(pal.Accent)).
 				Tooltip(prTip).
 				ContextMenu(func(m *ui.Menu) {
-					if m.Item("在浏览器打开 "+prLbl).Chosen() && !a.skipDial {
+					if m.Item(tr("在浏览器打开 ")+prLbl).Chosen() && !a.skipDial {
 						_ = mygo.Shell.OpenExternal(pr.URL)
 					}
-					if m.Item("复制链接").Chosen() {
+					if m.Item(tr("复制链接")).Chosen() {
 						a.copyReviewURL(c, pr.URL)
 					}
-					if m.Item("在 Web Tab 打开").Chosen() {
+					if m.Item(tr("在 Web Tab 打开")).Chosen() {
 						a.openWebPreview(pr.URL)
 					}
 				}).
@@ -511,8 +511,8 @@ func (a *app) diffGitActionBar(c *ui.Context, t *ui.Theme, s *client.Workspace, 
 					}
 				})
 		} else if s.Branch != "" && s.Branch != "main" && s.Branch != "master" && s.Branch != "HEAD" {
-			ui.Button(c.Key("diff-create-pr"), "提 PR…").Height(26).Radius(radiusSm).FontSize(11).
-				Tooltip("推送分支并调用 gh pr create 创建 Pull Request").
+			ui.Button(c.Key("diff-create-pr"), tr("提 PR…")).Height(26).Radius(radiusSm).FontSize(11).
+				Tooltip(tr("推送分支并调用 gh pr create 创建 Pull Request")).
 				OnClick(func() { a.openPRModal(s) })
 		}
 	})
@@ -528,8 +528,8 @@ func (a *app) wireDiffAnnotations(sid, file string, pd *parsedFileDiff) {
 			Background(ui.Hex(pal.Surface)).Border(1, th.Border).Children(func() {
 			commentBtn := ui.ButtonBase(hc.Key("hunk-comment")).Height(20).Padding(0, 6, 0, 6).Radius(radiusXs).
 				Background(ui.Hex(pal.SurfaceHov)).TextColor(ui.Hex(pal.Text)).
-				Label("批注此块").Tooltip("在此改动块添加行内评审意见")
-			commentBtn.Children(func() { ui.Text(hc, "批注").FontSize(10).FontWeight(uiWeightMedium) })
+				Label(tr("批注此块")).Tooltip(tr("在此改动块添加行内评审意见"))
+			commentBtn.Children(func() { ui.Text(hc, tr("批注")).FontSize(10).FontWeight(uiWeightMedium) })
 			if commentBtn.Clicked() {
 				side := editor.DiffNew
 				line := act.Hunk.NewStart
@@ -542,16 +542,16 @@ func (a *app) wireDiffAnnotations(sid, file string, pd *parsedFileDiff) {
 
 			revertBtn := ui.ButtonBase(hc.Key("hunk-revert")).Height(20).Padding(0, 6, 0, 6).Radius(radiusXs).
 				Background(ui.Hex(pal.Danger).Alpha(0.14)).TextColor(ui.Hex(pal.Danger)).
-				Label("还原此块").Tooltip("执行 git apply -R 将此改动块真实还原到工作区")
-			revertBtn.Children(func() { ui.Text(hc, "↩ 还原").FontSize(10).FontWeight(uiWeightMedium) })
+				Label(tr("还原此块")).Tooltip(tr("执行 git apply -R 将此改动块真实还原到工作区"))
+			revertBtn.Children(func() { ui.Text(hc, tr("↩ 还原")).FontSize(10).FontWeight(uiWeightMedium) })
 			if revertBtn.Clicked() {
 				a.revertDiffHunkAction(sid, file, pd, act.Index)
 			}
 
 			keepBtn := ui.ButtonBase(hc.Key("hunk-keep")).Height(20).Padding(0, 6, 0, 6).Radius(radiusXs).
 				Background(ui.Hex(pal.Accent).Alpha(0.18)).TextColor(ui.Hex(pal.Accent)).
-				Label("标记已审").Tooltip("将此改动块标记为已审（保留新代码并折叠）")
-			keepBtn.Children(func() { ui.Text(hc, "✓ 已审").FontSize(10).FontWeight(uiWeightMedium) })
+				Label(tr("标记已审")).Tooltip(tr("将此改动块标记为已审（保留新代码并折叠）"))
+			keepBtn.Children(func() { ui.Text(hc, tr("✓ 已审")).FontSize(10).FontWeight(uiWeightMedium) })
 			if keepBtn.Clicked() {
 				act.Keep()
 			}
@@ -588,7 +588,7 @@ func (a *app) wireDiffAnnotations(sid, file string, pd *parsedFileDiff) {
 			Children(func() {
 				if cm.Editing {
 					in := ui.TextInput(ac.Key("ann-in-"+cm.ID), &cm.Draft).
-						Placeholder(fmt.Sprintf("批注 L%d（Enter 保存，Esc 取消）…", cm.FileLine)).
+						Placeholder(trf("批注 L%d（Enter 保存，Esc 取消）…", cm.FileLine)).
 						AutoFocus().FillWidth()
 					if in.Submitted() && strings.TrimSpace(cm.Draft) != "" {
 						cm.Body = strings.TrimSpace(cm.Draft)
@@ -602,7 +602,7 @@ func (a *app) wireDiffAnnotations(sid, file string, pd *parsedFileDiff) {
 						}
 					}
 					ui.Row(ac).FillWidth().Gap(6).Justify(ui.End).Children(func() {
-						ui.Button(ac.Key("ann-cancel-"+cm.ID), "取消").Height(22).Radius(radiusXs).FontSize(11).
+						ui.Button(ac.Key("ann-cancel-"+cm.ID), tr("取消")).Height(22).Radius(radiusXs).FontSize(11).
 							OnClick(func() {
 								if strings.TrimSpace(cm.Body) == "" {
 									a.deleteComment(sid, cm.ID)
@@ -610,7 +610,7 @@ func (a *app) wireDiffAnnotations(sid, file string, pd *parsedFileDiff) {
 									cm.Editing = false
 								}
 							})
-						ui.PrimaryButton(ac.Key("ann-save-"+cm.ID), "保存").Height(22).Radius(radiusXs).FontSize(11).
+						ui.PrimaryButton(ac.Key("ann-save-"+cm.ID), tr("保存")).Height(22).Radius(radiusXs).FontSize(11).
 							Disabled(strings.TrimSpace(cm.Draft) == "").
 							OnClick(func() {
 								cm.Body = strings.TrimSpace(cm.Draft)
@@ -626,12 +626,12 @@ func (a *app) wireDiffAnnotations(sid, file string, pd *parsedFileDiff) {
 						TextColor(ui.Hex(pal.Accent)).Padding(1, 5, 1, 5).Radius(radiusXs).
 						Background(ui.Hex(pal.Accent).Alpha(0.15))
 					ui.Spacer(ac)
-					ui.Button(ac.Key("ann-edit-"+cm.ID), "编辑").Height(20).Radius(radiusXs).FontSize(10).
+					ui.Button(ac.Key("ann-edit-"+cm.ID), tr("编辑")).Height(20).Radius(radiusXs).FontSize(10).
 						OnClick(func() {
 							cm.Draft = cm.Body
 							cm.Editing = true
 						})
-					ui.Button(ac.Key("ann-del-"+cm.ID), "删除").Height(20).Radius(radiusXs).FontSize(10).
+					ui.Button(ac.Key("ann-del-"+cm.ID), tr("删除")).Height(20).Radius(radiusXs).FontSize(10).
 						TextColor(ui.Hex(pal.Danger)).
 						OnClick(func() {
 							a.deleteComment(sid, cm.ID)
@@ -847,7 +847,7 @@ func (a *app) diffFileStrip(c *ui.Context, t *ui.Theme, sid string, files []clie
 	if len(files) == 0 {
 		ui.Row(c).FillWidth().Height(30).Padding(4, 12, 4, 12).AlignItems(ui.Center).
 			BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
-			ui.Text(c, "无匹配文件").FontSize(11).TextColor(t.TextMuted)
+			ui.Text(c, tr("无匹配文件")).FontSize(11).TextColor(t.TextMuted)
 		})
 		return
 	}
@@ -1013,7 +1013,7 @@ func (a *app) diffFallbackView(c *ui.Context, t *ui.Theme, f client.DiffFile) {
 	ui.Scroll(c.Key("diff-fallback-"+f.Path)).Grow(1).FillWidth().
 		Background(ui.Hex(pal.TerminalBg)).Padding(10, 8, 10, 8).Children(func() {
 		if strings.TrimSpace(f.Content) == "" {
-			ui.Text(c, "该文件无文本 diff（可能是空文件或二进制文件）").FontSize(12).TextColor(t.TextMuted)
+			ui.Text(c, tr("该文件无文本 diff（可能是空文件或二进制文件）")).FontSize(12).TextColor(t.TextMuted)
 			return
 		}
 		for _, ln := range strings.Split(f.Content, "\n") {
@@ -1030,19 +1030,19 @@ func (a *app) sendBackBar(c *ui.Context, t *ui.Theme, s *client.Workspace, saved
 	ui.Column(c).FillWidth().Padding(8, 10, 8, 10).Gap(6).
 		Background(ui.Hex(pal.SurfaceHov)).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
 		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Textf(c, "%d 条批注待回传", len(saved)).FontSize(12).FontWeight(uiWeightSemibold).TextColor(ui.Hex(pal.Accent))
+			ui.Textf(c, tr("%d 条批注待回传"), len(saved)).FontSize(12).FontWeight(uiWeightSemibold).TextColor(ui.Hex(pal.Accent))
 			ui.Spacer(c)
-			ui.Button(c.Key("sb-clear"), "清空").Height(24).Radius(radiusSm).FontSize(11).
+			ui.Button(c.Key("sb-clear"), tr("清空")).Height(24).Radius(radiusSm).FontSize(11).
 				OnClick(func() {
 					a.comments[s.ID] = nil
 				})
 		})
 		ui.Row(c).FillWidth().Gap(6).Children(func() {
-			ui.Button(c.Key("sb-paste"), "⏎ 预填回终端").Height(26).Radius(radiusSm).FontSize(11).Grow(1).
-				Tooltip("以 bracketed paste 填入主终端输入框，由你按回车发出").
+			ui.Button(c.Key("sb-paste"), tr("⏎ 预填回终端")).Height(26).Radius(radiusSm).FontSize(11).Grow(1).
+				Tooltip(tr("以 bracketed paste 填入主终端输入框，由你按回车发出")).
 				OnClick(func() { a.triggerSendBack(s.ID, saved, false) })
-			ui.PrimaryButton(c.Key("sb-send"), "⏎ 回传并发送").Height(26).Radius(radiusSm).FontSize(11).Grow(1).
-				Tooltip("回传批注并自动回车发送给 agent").
+			ui.PrimaryButton(c.Key("sb-send"), tr("⏎ 回传并发送")).Height(26).Radius(radiusSm).FontSize(11).Grow(1).
+				Tooltip(tr("回传批注并自动回车发送给 agent")).
 				OnClick(func() { a.triggerSendBack(s.ID, saved, true) })
 		})
 	})
@@ -1066,13 +1066,13 @@ func (a *app) triggerSendBack(sid string, saved []*diffComment, submit bool) {
 		})
 		a.update(func() {
 			if err != nil {
-				a.notifyErr("回传批注失败", err)
+				a.notifyErr(tr("回传批注失败"), err)
 				return
 			}
 			a.upsertWorkspace(updated)
 			a.comments[sid] = nil
 			a.focusMainTerminal(sid)
-			a.notify(fmt.Sprintf("已回传 %d 条批注到终端", count))
+			a.notify(trf("已回传 %d 条批注到终端", count))
 		})
 	}()
 }
@@ -1090,19 +1090,19 @@ func (a *app) reviewFooter(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 	ui.Row(c).FillWidth().Height(44).Padding(0, 10, 0, 10).Gap(6).AlignItems(ui.Center).
 		BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
 		if s.ReviewState == "merged" {
-			ui.Textf(c, "✔ 已合并回 %s", base).FontSize(12).FontWeight(uiWeightSemibold).TextColor(ui.Hex(pal.Success))
+			ui.Textf(c, tr("✔ 已合并回 %s"), base).FontSize(12).FontWeight(uiWeightSemibold).TextColor(ui.Hex(pal.Success))
 			ui.Spacer(c)
-			ui.Button(c.Key("rv-archive"), "归档并清理 Worktree").Height(28).Radius(radiusSm).FontSize(12).
+			ui.Button(c.Key("rv-archive"), tr("归档并清理 Worktree")).Height(28).Radius(radiusSm).FontSize(12).
 				TextColor(ui.Hex(pal.Danger)).
-				Tooltip("关闭工作区终端并删除此 Worktree").
+				Tooltip(tr("关闭工作区终端并删除此 Worktree")).
 				OnClick(func() { a.archiveWorkspace(s.ID) })
 			return
 		}
 
-		ui.Button(c.Key("rv-approve"), "✔ 通过").Height(28).Radius(radiusSm).FontSize(12).
+		ui.Button(c.Key("rv-approve"), tr("✔ 通过")).Height(28).Radius(radiusSm).FontSize(12).
 			OnClick(func() {
 				sid := s.ID
-				a.act("已通过评审", "评审 ", func() error {
+				a.act(tr("已通过评审"), tr("评审 "), func() error {
 					updated, err := a.cli.ReviewWorkspace(sid, "approve", "GUI 评审通过")
 					if err == nil {
 						a.update(func() { a.upsertWorkspace(updated) })
@@ -1110,10 +1110,10 @@ func (a *app) reviewFooter(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 					return err
 				})
 			})
-		ui.Button(c.Key("rv-reject"), "✘ 打回").Height(28).Radius(radiusSm).FontSize(12).
+		ui.Button(c.Key("rv-reject"), tr("✘ 打回")).Height(28).Radius(radiusSm).FontSize(12).
 			OnClick(func() {
 				sid := s.ID
-				a.act("已打回", "评审 ", func() error {
+				a.act(tr("已打回"), tr("评审 "), func() error {
 					updated, err := a.cli.ReviewWorkspace(sid, "reject", "GUI 评审打回")
 					if err == nil {
 						a.update(func() { a.upsertWorkspace(updated) })
@@ -1124,13 +1124,13 @@ func (a *app) reviewFooter(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 		ui.Spacer(c)
 
 		canMerge := s.ReviewState == "approved"
-		label := "⇥ 合并回 " + base
+		label := tr("⇥ 合并回 ") + base
 		if a.confirmMerge && c.Now().Before(a.confirmUntil) {
-			label = "确认合并？"
+			label = tr("确认合并？")
 		}
-		tip := "把分支合并回 " + base
+		tip := tr("把分支合并回 ") + base
 		if !canMerge {
-			tip = "先点「✔ 通过」再合并"
+			tip = tr("先点「✔ 通过」再合并")
 		}
 		ui.PrimaryButton(c.Key("rv-merge"), label).Height(28).Radius(radiusSm).FontSize(12).
 			Disabled(!canMerge).Tooltip(tip).
@@ -1138,7 +1138,7 @@ func (a *app) reviewFooter(c *ui.Context, t *ui.Theme, s *client.Workspace) {
 				if a.confirmMerge && c.Now().Before(a.confirmUntil) {
 					a.clearConfirm()
 					sid, branch, target := s.ID, s.Branch, base
-					a.act(branch+" → "+target+" 已合并", "合并 ", func() error {
+					a.act(branch+" → "+target+tr(" 已合并"), tr("合并 "), func() error {
 						if _, err := a.cli.MergeWorkspace(sid); err != nil {
 							return err
 						}

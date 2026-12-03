@@ -296,3 +296,6 @@ func TestExeIdentityNoticesReplacedProgram(t *testing.T) {
 		t.Fatalf("启动时没取到文件信息就无从判断，不应报已替换")
 	}
 }
+
+// clientHealthOutdated 是一个需要重启才能升级的旧 daemon 报出来的信息。
+func clientHealthOutdated() client.HealthInfo { return client.HealthInfo{} }

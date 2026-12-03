@@ -101,7 +101,7 @@ func userSchemeNames() []string {
 // findScheme 按名字找方案：用户目录里的优先，其次是内置的。
 func findScheme(name string) (*terminal.Theme, error) {
 	if name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
-		return nil, fmt.Errorf("配色方案名 %q 不合法", name)
+		return nil, fmt.Errorf(tr("配色方案名 %q 不合法"), name)
 	}
 	if dir := userSchemesDir(); dir != "" {
 		data, err := os.ReadFile(filepath.Join(dir, name))
@@ -119,7 +119,7 @@ func findScheme(name string) (*terminal.Theme, error) {
 	if th := builtinSchemes[name]; th != nil {
 		return th, nil
 	}
-	return nil, fmt.Errorf("没有名为 %q 的配色方案", name)
+	return nil, fmt.Errorf(tr("没有名为 %q 的配色方案"), name)
 }
 
 func loadTermScheme(name string) (*loadedScheme, error) {

@@ -1,0 +1,276 @@
+package main
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"testing"
+	"unicode"
+
+	"github.com/egoist/mygo/ui"
+)
+
+// useEnglish 让这个测试在英文界面下运行，结束后恢复成中文（其它测试断言的都是中文文字）。
+func useEnglish(t *testing.T) {
+	t.Helper()
+	setUILang("en")
+	t.Cleanup(func() { setUILang("zh-Hans") })
+}
+
+// trSources 找出代码里所有以字面量调用 tr / trf 的原文。
+func trSources(t *testing.T) map[string]string {
+	t.Helper()
+	fset := token.NewFileSet()
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]string{}
+	for _, path := range files {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			c, ok := n.(*ast.CallExpr)
+			if !ok || len(c.Args) == 0 {
+				return true
+			}
+			id, ok := c.Fun.(*ast.Ident)
+			if !ok || (id.Name != "tr" && id.Name != "trf") {
+				return true
+			}
+			if lit, ok := c.Args[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+				if s, err := strconv.Unquote(lit.Value); err == nil {
+					if _, seen := out[s]; !seen {
+						out[s] = fset.Position(lit.Pos()).String()
+					}
+				}
+			}
+			return true
+		})
+	}
+	return out
+}
+
+var formatVerbRE = regexp.MustCompile(`%(?:\[(\d+)\])?[-+# 0]*\d*(?:\.\d+)?([a-zA-Z%])`)
+
+// formatVerbs 列出格式串里每个参数位置用的动词，按位置排序，用来比较原文和译文。
+func formatVerbs(s string) []string {
+	var out []string
+	next := 0
+	for _, m := range formatVerbRE.FindAllStringSubmatch(s, -1) {
+		if m[2] == "%" {
+			continue
+		}
+		if m[1] != "" {
+			next, _ = strconv.Atoi(m[1])
+		} else {
+			next++
+		}
+		out = append(out, strconv.Itoa(next)+m[2])
+	}
+	sort.Strings(out)
+	return out
+}
+
+func TestEveryUIStringHasEnglish(t *testing.T) {
+	sources := trSources(t)
+	if len(sources) < 400 {
+		t.Fatalf("只找到 %d 处 tr / trf，扫描可能出了问题", len(sources))
+	}
+	// 定义成常量、显示时用 tr(常量) 翻译的那几条。
+	viaConst := []string{fontOptionAuto, fontOptionSystemMono, termSchemeFollowLabel, remoteLANWarning}
+
+	var missing []string
+	for zh, pos := range sources {
+		if _, ok := enMessages[zh]; !ok {
+			missing = append(missing, pos+": "+strconv.Quote(zh))
+		}
+	}
+	for _, zh := range viaConst {
+		if _, ok := enMessages[zh]; !ok {
+			missing = append(missing, "常量: "+strconv.Quote(zh))
+		}
+	}
+	sort.Strings(missing)
+	if len(missing) > 0 {
+		t.Errorf("这些界面文字还没有英文译文，请补到 i18n_en.go：\n%s", strings.Join(missing, "\n"))
+	}
+
+	var stale, verbs, cjk []string
+	for zh, en := range enMessages {
+		if _, used := sources[zh]; !used && !slices.Contains(viaConst, zh) {
+			stale = append(stale, strconv.Quote(zh))
+		}
+		if !slices.Equal(formatVerbs(zh), formatVerbs(en)) {
+			verbs = append(verbs, strconv.Quote(zh)+" → "+strconv.Quote(en))
+		}
+		if strings.IndexFunc(en, func(r rune) bool { return unicode.Is(unicode.Han, r) }) >= 0 {
+			cjk = append(cjk, strconv.Quote(en))
+		}
+	}
+	sort.Strings(stale)
+	sort.Strings(verbs)
+	if len(stale) > 0 {
+		t.Errorf("i18n_en.go 里这些原文代码里已经没有了，请删掉：\n%s", strings.Join(stale, "\n"))
+	}
+	if len(verbs) > 0 {
+		t.Errorf("这些译文的格式动词和原文对不上：\n%s", strings.Join(verbs, "\n"))
+	}
+	if len(cjk) > 0 {
+		t.Errorf("这些英文译文里还有中文：\n%s", strings.Join(cjk, "\n"))
+	}
+}
+
+func TestTrFollowsUILanguage(t *testing.T) {
+	if got := tr("新建工作区"); got != "新建工作区" {
+		t.Fatalf("中文界面下 tr 应原样返回，实际 %q", got)
+	}
+	useEnglish(t)
+	if got := tr("新建工作区"); got != "New workspace" {
+		t.Fatalf("英文界面下 tr = %q", got)
+	}
+	if got := trf("已创建工作区：%s", "demo"); got != "Workspace created: demo" {
+		t.Fatalf("trf = %q", got)
+	}
+	if got := tr("JetBrains Mono"); got != "JetBrains Mono" {
+		t.Fatalf("没有译文的文字应原样返回，实际 %q", got)
+	}
+	// 下拉框里选中的是显示出来的英文，解析前要能还原成原文。
+	if got := untr(tr(fontOptionAuto)); got != fontOptionAuto {
+		t.Fatalf("untr 应把译文还原成原文，实际 %q", got)
+	}
+	if untr("JetBrains Mono") != "JetBrains Mono" {
+		t.Fatalf("不是译文的文字 untr 应原样返回")
+	}
+	for tag, want := range map[string]string{"": langZH, "zh-Hans": langZH, "zh-Hant-TW": langZH, "zh": langZH, "en": langEN, "en-US": langEN, "ja": langEN, "de-DE": langEN} {
+		if got := langForTag(tag); got != want {
+			t.Errorf("langForTag(%q) = %q, want %q", tag, got, want)
+		}
+	}
+}
+
+// hanTexts 返回界面上还带中文的文字。
+func hanTexts(tt *ui.Tester, allow ...string) []string {
+	var out []string
+	for _, s := range tt.Texts() {
+		if slices.Contains(allow, s) {
+			continue
+		}
+		if strings.IndexFunc(s, func(r rune) bool { return unicode.Is(unicode.Han, r) }) >= 0 {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// 英文界面下，主窗口和各个弹窗里不应再出现中文（语言选项本身除外）。
+func TestEnglishUIHasNoChineseLeft(t *testing.T) {
+	useEnglish(t)
+	if os.Getenv("XDG_CONFIG_HOME") == "" {
+		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	}
+	a := newTestWorkbench()
+	for i := range a.workspaces {
+		a.workspaces[i].StateReason.Detail = "等待输入"    // daemon 发来的固定说明，界面显示时翻译
+		a.workspaces[i].Name = "ws-" + strconv.Itoa(i) // 工作区名字是用户起的，同样不在范围内
+	}
+	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+	tt := ui.NewTester(a.view, 1100, 760)
+	allow := []string{"语言 / Language", "中文"}
+
+	check := func(screen string) {
+		t.Helper()
+		tt.Frame()
+		if left := hanTexts(tt, allow...); len(left) > 0 {
+			t.Errorf("%s 还有没翻译的文字：%q", screen, left)
+		}
+	}
+	check("主窗口")
+	if !tt.HasText("Diff") {
+		t.Fatalf("主窗口没渲染出来: %q", tt.Texts())
+	}
+
+	a.openFontModal()
+	check("设置 · 字体与排版")
+	if !tt.HasText("Typography settings") || !tt.HasText("Terminal color scheme") {
+		t.Fatalf("设置页应显示英文，实际: %q", tt.Texts())
+	}
+	a.settingsTab = 1
+	check("设置 · Agent 接入")
+	a.settingsTab = 2
+	check("设置 · 远程访问")
+	a.fontOpen = false
+
+	a.openCreate()
+	check("新建工作区弹窗")
+	a.createOpen = false
+
+	a.openCommandPalette()
+	check("命令面板")
+	a.paletteOpen = false
+
+	a.openRenameCurrent()
+	check("重命名弹窗")
+	a.renameOpen = false
+
+	a.setDaemonInfo(clientHealthOutdated())
+	a.daemonUpgradeOpen = true
+	check("daemon 升级弹窗")
+}
+
+func TestLanguageSettingSwitchesUI(t *testing.T) {
+	t.Cleanup(func() { setUILang("zh-Hans") })
+	a := newTestWorkbench()
+	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+	tt := ui.NewTester(a.view, 1100, 760)
+	a.openFontModal()
+	tt.Frame()
+	if !tt.HasText("语言 / Language") || !tt.HasText("字体与排版设置") {
+		t.Fatalf("设置里应有语言选项，文本: %q", tt.Texts())
+	}
+	if err := tt.Click("English"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.languageIndex() != 2 || !tt.HasText("Typography settings") || tt.HasText("字体与排版设置") {
+		t.Fatalf("选 English 后界面应变成英文，文本: %q", tt.Texts())
+	}
+	if err := tt.Click("中文"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.languageIndex() != 1 || !tt.HasText("字体与排版设置") {
+		t.Fatalf("选中文后界面应变回中文，文本: %q", tt.Texts())
+	}
+}
+
+func TestDaemonPhrasesAreTranslatedForDisplay(t *testing.T) {
+	if got := trDaemon("等待输入"); got != "等待输入" {
+		t.Fatalf("中文界面下应原样显示，实际 %q", got)
+	}
+	useEnglish(t)
+	for in, want := range map[string]string{
+		"等待输入":           "waiting for input",
+		"运行中: npm test":  "running: npm test",
+		"疑似等待权限确认":       "probably waiting for a permission decision",
+		"重命名为 fix-login": "renamed to fix-login",
+		"需要写权限":          "需要写权限", // Agent 自己报的说明，不在固定用语里，原样显示
+		"":               "",
+	} {
+		if got := trDaemon(in); got != want {
+			t.Errorf("trDaemon(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

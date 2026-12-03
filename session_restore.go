@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -114,14 +113,14 @@ func (a *app) saveSessionSnapshotAction() {
 	if !a.skipDial && a.cli != nil && a.connOK {
 		go func() {
 			if err := a.cli.SaveState(); err == nil {
-				a.update(func() { a.notify("已保存工作区会话快照（含分屏与 SessionID）") })
+				a.update(func() { a.notify(tr("已保存工作区会话快照（含分屏与 SessionID）")) })
 				return
 			}
-			a.update(func() { a.notify("已保存本地工作区会话快照") })
+			a.update(func() { a.notify(tr("已保存本地工作区会话快照")) })
 		}()
 		return
 	}
-	a.notify("已保存工作区会话快照")
+	a.notify(tr("已保存工作区会话快照"))
 }
 
 func (a *app) restoreSavedSessionAction() {
@@ -129,7 +128,7 @@ func (a *app) restoreSavedSessionAction() {
 		return
 	}
 	if a.skipDial || a.cli == nil || !a.connOK {
-		a.notify("请先连接 daemon 后再恢复会话")
+		a.notify(tr("请先连接 daemon 后再恢复会话"))
 		return
 	}
 	snap := append([]persistedSessionWorkspace(nil), a.savedSessions...)
@@ -253,9 +252,9 @@ func (a *app) restoreSavedSessionAction() {
 				a.saveLayoutIfChanged()
 			}
 			if restoredCount > 0 || len(daemonList) > 0 {
-				a.notify(fmt.Sprintf("已恢复 %d 个工作区会话", len(finalList)))
+				a.notify(trf("已恢复 %d 个工作区会话", len(finalList)))
 			} else {
-				a.notify("未找到可恢复的工作区快照")
+				a.notify(tr("未找到可恢复的工作区快照"))
 			}
 		})
 	}()

@@ -85,7 +85,7 @@ func stopDaemonService(addr string) error {
 func stopLaunchdJob(launchctl launchctlFunc, uid int, label string, timeout time.Duration) error {
 	target := fmt.Sprintf("gui/%d/%s", uid, label)
 	if launchdState(launchctl, target) == launchdJobAbsent {
-		return fmt.Errorf("daemon 不是由 launchd 管理的任务（%s），请手动结束它后重新打开 Hivetty", target)
+		return fmt.Errorf(tr("daemon 不是由 launchd 管理的任务（%s），请手动结束它后重新打开 Hivetty"), target)
 	}
 	if out, err := launchctl("bootout", target); err != nil {
 		// 任务可能恰好自己退了；只要它已经不在就算成功。
@@ -96,7 +96,7 @@ func stopLaunchdJob(launchctl launchctlFunc, uid int, label string, timeout time
 	deadline := time.Now().Add(timeout)
 	for launchdState(launchctl, target) != launchdJobAbsent {
 		if time.Now().After(deadline) {
-			return fmt.Errorf("launchd 在 %s 内没有清掉任务 %s", timeout, target)
+			return fmt.Errorf(tr("launchd 在 %s 内没有清掉任务 %s"), timeout, target)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}

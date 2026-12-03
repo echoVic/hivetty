@@ -130,21 +130,21 @@ func (a *app) loadFileTabContent(pt *panelTab, targetLine int, keepMDMode bool) 
 
 	st, err := os.Stat(p)
 	if err != nil {
-		pt.FileErr = "无法读取文件：" + err.Error()
+		pt.FileErr = tr("无法读取文件：") + err.Error()
 		return
 	}
 	if st.IsDir() {
-		pt.FileErr = "目标为目录，请点击「外部打开」在访达中查看"
+		pt.FileErr = tr("目标为目录，请点击「外部打开」在访达中查看")
 		return
 	}
 	if st.Size() > maxPreviewBytes {
-		pt.FileErr = "文件超过 2 MB，请点击「外部打开」在默认编辑器中查看"
+		pt.FileErr = tr("文件超过 2 MB，请点击「外部打开」在默认编辑器中查看")
 		return
 	}
 
 	data, err := os.ReadFile(p)
 	if err != nil {
-		pt.FileErr = "读取文件失败：" + err.Error()
+		pt.FileErr = tr("读取文件失败：") + err.Error()
 		return
 	}
 	sample := data
@@ -152,7 +152,7 @@ func (a *app) loadFileTabContent(pt *panelTab, targetLine int, keepMDMode bool) 
 		sample = sample[:8192]
 	}
 	if bytes.IndexByte(sample, 0) >= 0 {
-		pt.FileErr = "二进制文件不支持内嵌文本预览，请点击「外部打开」查看"
+		pt.FileErr = tr("二进制文件不支持内嵌文本预览，请点击「外部打开」查看")
 		return
 	}
 
@@ -224,7 +224,7 @@ func (a *app) openFileDialogForPreview() {
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent:      win,
-			Title:       "选择要预览的文件",
+			Title:       tr("选择要预览的文件"),
 			DefaultPath: startDir,
 		})
 		if err != nil || len(paths) == 0 {
@@ -260,40 +260,40 @@ func (a *app) filePanelBody(c *ui.Context, t *ui.Theme, _ *client.Workspace, pt 
 
 			if pt.FileIsMD && pt.FileErr == "" {
 				prevMode := pt.FileMDMode
-				ui.Segmented(c.Key("pv-md-mode-"+pt.ID), &pt.FileMDMode, "渲染", "源码").Label("Markdown 预览模式")
+				ui.Segmented(c.Key("pv-md-mode-"+pt.ID), &pt.FileMDMode, tr("渲染"), tr("源码")).Label(tr("Markdown 预览模式"))
 				if pt.FileMDMode != prevMode {
 					a.saveLayoutIfChanged()
 				}
 			}
 			if (!pt.FileIsMD || pt.FileMDMode == 1) && pt.FileEditor != nil && pt.FileErr == "" {
-				ui.Toggle(c.Key("pv-wrap-"+pt.ID), &pt.FileWrap, "换行").FontSize(11)
-				ui.Button(c.Key("pv-find-"+pt.ID), "查找").Height(24).Radius(radiusSm).FontSize(11).
+				ui.Toggle(c.Key("pv-wrap-"+pt.ID), &pt.FileWrap, tr("换行")).FontSize(11)
+				ui.Button(c.Key("pv-find-"+pt.ID), tr("查找")).Height(24).Radius(radiusSm).FontSize(11).
 					OnClick(func() {
 						pt.FileEditor.Run(editor.Find)
 					})
 			}
-			iconButton(c, "pv-reload-"+pt.ID, iconRefresh, 12, 24, 24, "重新加载文件", "从磁盘重新读取当前文件",
+			iconButton(c, "pv-reload-"+pt.ID, iconRefresh, 12, 24, 24, tr("重新加载文件"), tr("从磁盘重新读取当前文件"),
 				t.TextMuted, ui.Transparent, pt.FilePath == "", func() {
 					a.loadFileTabContent(pt, 0, true)
 				})
 			if pt.FilePath != "" {
-				if ui.Button(c.Key("pv-copy-path-"+pt.ID), "复制路径").Height(24).Radius(radiusSm).FontSize(11).
-					Tooltip("复制完整文件路径").Clicked() {
+				if ui.Button(c.Key("pv-copy-path-"+pt.ID), tr("复制路径")).Height(24).Radius(radiusSm).FontSize(11).
+					Tooltip(tr("复制完整文件路径")).Clicked() {
 					c.WriteClipboardThen(pt.FilePath, func(err error) {
 						if err != nil {
-							a.notifyErr("复制路径失败", err)
+							a.notifyErr(tr("复制路径失败"), err)
 						} else {
-							a.notify("已复制文件路径")
+							a.notify(tr("已复制文件路径"))
 						}
 					})
 				}
-				ui.Button(c.Key("pv-open-ext-"+pt.ID), "外部打开").Height(24).Radius(radiusSm).FontSize(11).
+				ui.Button(c.Key("pv-open-ext-"+pt.ID), tr("外部打开")).Height(24).Radius(radiusSm).FontSize(11).
 					Disabled(a.skipDial).
-					Tooltip("使用系统默认应用打开").
+					Tooltip(tr("使用系统默认应用打开")).
 					OnClick(func() {
 						if !a.skipDial {
 							if err := mygo.Shell.OpenPath(pt.FilePath); err != nil {
-								a.notifyErr("打开文件失败", err)
+								a.notifyErr(tr("打开文件失败"), err)
 							}
 						}
 					})
@@ -305,7 +305,7 @@ func (a *app) filePanelBody(c *ui.Context, t *ui.Theme, _ *client.Workspace, pt 
 			ui.Column(c).Grow(1).FillWidth().Center().Gap(10).Padding(24).Children(func() {
 				ui.Text(c, pt.FileErr).FontSize(13).TextColor(t.TextMuted)
 				if pt.FilePath != "" {
-					ui.PrimaryButton(c.Key("pv-err-ext-"+pt.ID), "用系统默认应用打开").Disabled(a.skipDial).
+					ui.PrimaryButton(c.Key("pv-err-ext-"+pt.ID), tr("用系统默认应用打开")).Disabled(a.skipDial).
 						OnClick(func() {
 							if !a.skipDial {
 								_ = mygo.Shell.OpenPath(pt.FilePath)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -47,7 +48,7 @@ func (a *app) daemonOutdated() bool {
 // daemonVersionLabel 是给人看的 daemon 版本；很早的 daemon 不报版本号。
 func (a *app) daemonVersionLabel() string {
 	if a.daemonVersion == "" {
-		return "较早的版本"
+		return tr("较早的版本")
 	}
 	return "v" + a.daemonVersion
 }
@@ -58,13 +59,13 @@ func (a *app) daemonUpgradeButton(c *ui.Context) {
 		return
 	}
 	pal := a.palette()
-	label := "升级 daemon"
+	label := tr("升级 daemon")
 	if a.daemonUpgrading {
-		label = "升级中…"
+		label = tr("升级中…")
 	}
 	btn := ui.ButtonBase(c.Key("sb-daemon-upgrade")).Height(22).Padding(0, 8, 0, 8).Radius(radiusSm).Center().
 		Background(ui.Hex(pal.HoneyBg)).TextColor(ui.Hex(pal.Honey)).
-		Label(label).Tooltip(fmt.Sprintf("后台 daemon 是%s，应用是 v%s；升级前它启动的终端可能在「文稿」等目录里出权限问题", a.daemonVersionLabel(), applicationVersion())).
+		Label(label).Tooltip(trf("后台 daemon 是%s，应用是 v%s；升级前它启动的终端可能在「文稿」等目录里出权限问题", a.daemonVersionLabel(), applicationVersion())).
 		Disabled(a.daemonUpgrading)
 	btn.Children(func() { ui.Text(c, label).FontSize(11).FontWeight(uiWeightMedium) })
 	if btn.Clicked() {
@@ -74,18 +75,18 @@ func (a *app) daemonUpgradeButton(c *ui.Context) {
 
 // daemonUpgradeDialog 是点了升级入口后的确认弹窗。
 func (a *app) daemonUpgradeDialog(c *ui.Context) {
-	title := "升级后台 daemon"
-	stale := "应用更新会替换磁盘上的程序文件，而 daemon 还在运行旧的那一份；过几分钟 macOS 就不再认它，它启动的终端在「文稿」「桌面」「下载」里会出权限问题（例如 git 报 Operation not permitted）。"
-	msg := fmt.Sprintf("后台 daemon 是%s，应用是 v%s。%s\n\n升级不会中断终端会话：正在运行的 Agent 和命令保持运行，界面会重新连上。",
+	title := tr("升级后台 daemon")
+	stale := tr("应用更新会替换磁盘上的程序文件，而 daemon 还在运行旧的那一份；过几分钟 macOS 就不再认它，它启动的终端在「文稿」「桌面」「下载」里会出权限问题（例如 git 报 Operation not permitted）。")
+	msg := fmt.Sprintf(tr("后台 daemon 是%s，应用是 v%s。%s\n\n升级不会中断终端会话：正在运行的 Agent 和命令保持运行，界面会重新连上。"),
 		a.daemonVersionLabel(), applicationVersion(), stale)
-	action := "升级"
+	action := tr("升级")
 	if a.daemonHandoff == 0 {
-		title = "重启后台 daemon 以完成升级"
-		msg = fmt.Sprintf("后台 daemon 还是%s，这个版本不支持不中断会话的升级，需要重启它。"+stale+"\n\n重启会中断所有终端会话；工作区会按保存的状态恢复，Claude Code 等 Agent 会用 --resume 接回原来的对话。建议在 Agent 都空闲时再做。之后的升级不再需要重启。",
+		title = tr("重启后台 daemon 以完成升级")
+		msg = fmt.Sprintf(tr("后台 daemon 还是%s，这个版本不支持不中断会话的升级，需要重启它。")+stale+tr("\n\n重启会中断所有终端会话；工作区会按保存的状态恢复，Claude Code 等 Agent 会用 --resume 接回原来的对话。建议在 Agent 都空闲时再做。之后的升级不再需要重启。"),
 			a.daemonVersionLabel())
-		action = "重启 daemon"
+		action = tr("重启 daemon")
 	}
-	if ui.AlertDialog(c, &a.daemonUpgradeOpen, title, msg, "稍后", action) == 1 {
+	if ui.AlertDialog(c, &a.daemonUpgradeOpen, title, msg, tr("稍后"), action) == 1 {
 		a.upgradeDaemon()
 	}
 }
@@ -113,15 +114,15 @@ func (a *app) upgradeDaemon() {
 		a.update(func() {
 			a.daemonUpgrading = false
 			if err != nil {
-				a.notifyErr("daemon 升级没有成功", err)
+				a.notifyErr(tr("daemon 升级没有成功"), err)
 				return
 			}
 			a.setDaemonInfo(h)
 			a.reconnectTerminals()
 			if handoff {
-				a.notify("daemon 已升级到 v" + h.Version + "，终端会话没有中断")
+				a.notify(tr("daemon 已升级到 v") + h.Version + tr("，终端会话没有中断"))
 			} else {
-				a.notify("daemon 已重启并升级到 v" + h.Version)
+				a.notify(tr("daemon 已重启并升级到 v") + h.Version)
 			}
 		})
 	}()
@@ -145,12 +146,12 @@ func waitDaemonCurrent(cli *client.Client, want string, timeout time.Duration) (
 		time.Sleep(100 * time.Millisecond)
 	}
 	if lastErr != nil {
-		return last, fmt.Errorf("daemon 没有回应: %w", lastErr)
+		return last, fmt.Errorf(tr("daemon 没有回应: %w"), lastErr)
 	}
 	if last.Version == want {
-		return last, fmt.Errorf("daemon 没有换到磁盘上的新程序")
+		return last, errors.New(tr("daemon 没有换到磁盘上的新程序"))
 	}
-	return last, fmt.Errorf("daemon 仍是 v%s：它运行的程序路径上不是 v%s", last.Version, want)
+	return last, fmt.Errorf(tr("daemon 仍是 v%s：它运行的程序路径上不是 v%s"), last.Version, want)
 }
 
 // restartLocalDaemon 停掉本机 daemon 再拉起来，用于不支持交接的旧版本。
@@ -160,7 +161,7 @@ func waitDaemonCurrent(cli *client.Client, want string, timeout time.Duration) (
 func restartLocalDaemon(cli *client.Client, addr, repoDir string) error {
 	listenAddr := normalizeListenAddr(addr)
 	if err := stopDaemonService(listenAddr); err != nil {
-		return fmt.Errorf("停不掉旧 daemon: %w", err)
+		return fmt.Errorf(tr("停不掉旧 daemon: %w"), err)
 	}
 	deadline := time.Now().Add(25 * time.Second)
 	for {
@@ -168,12 +169,12 @@ func restartLocalDaemon(cli *client.Client, addr, repoDir string) error {
 			break
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("旧 daemon 在 25 秒内没有退出")
+			return errors.New(tr("旧 daemon 在 25 秒内没有退出"))
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
 	if err := spawnDetachedDaemon(listenAddr, repoDir); err != nil {
-		return fmt.Errorf("拉不起新 daemon: %w", err)
+		return fmt.Errorf(tr("拉不起新 daemon: %w"), err)
 	}
 	deadline = time.Now().Add(90 * time.Second)
 	for {
@@ -181,7 +182,7 @@ func restartLocalDaemon(cli *client.Client, addr, repoDir string) error {
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("新 daemon 在 90 秒内没有就绪")
+			return errors.New(tr("新 daemon 在 90 秒内没有就绪"))
 		}
 		time.Sleep(100 * time.Millisecond)
 	}

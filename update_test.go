@@ -113,7 +113,7 @@ func TestFontModalUpdaterActionsAndSafeDetach(t *testing.T) {
 	a.attachUpdater(b)
 	t.Cleanup(a.detachUpdater)
 
-	tt := ui.NewTester(a.view, 1240, 760)
+	tt := ui.NewTester(a.view, 1240, 960) // 够高，设置页底部的更新选项不用滚动就能点到
 	if !a.updatePrefs.automaticChecks || a.updatePrefs.automaticDownloads {
 		t.Fatalf("默认应开启自动检查且关闭自动下载: %+v", a.updatePrefs)
 	}

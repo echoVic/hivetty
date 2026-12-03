@@ -608,7 +608,7 @@ func (a *app) dialTermEntry(e *termEntry, wsDir string) {
 				a.handleTerminalAlert(sid, tid, title, body, true)
 			},
 			OnBell: func() {
-				a.handleTerminalAlert(sid, tid, "", "终端提醒", false)
+				a.handleTerminalAlert(sid, tid, "", tr("终端提醒"), false)
 			},
 			OnZoom: a.onTerminalZoom,
 			OnExit: func(code int) {
@@ -673,7 +673,7 @@ func (a *app) handleTerminalLink(link, wsDir string) bool {
 		}
 		if !a.skipDial || a.openExternal != nil {
 			if err := a.openExternalURL(clean); err != nil {
-				a.update(func() { a.notifyErr("打开链接失败", err) })
+				a.update(func() { a.notifyErr(tr("打开链接失败"), err) })
 			}
 		}
 		return true
@@ -934,7 +934,7 @@ func (a *app) addShellTabInPane(sid, paneID string) {
 	go func() {
 		tm, err := a.cli.AddTerminalInDir(sid, "shell", "shell", cwd)
 		if err != nil {
-			a.update(func() { a.notifyErr("新建终端失败", err) })
+			a.update(func() { a.notifyErr(tr("新建终端失败"), err) })
 			return
 		}
 		s, gErr := a.cli.GetWorkspace(sid)
@@ -982,7 +982,7 @@ func (a *app) closeTerminalTab(sid, tid string) {
 	}
 	go func() {
 		if err := a.cli.CloseTerminal(sid, tid); err != nil {
-			a.update(func() { a.notifyErr("关闭终端失败", err) })
+			a.update(func() { a.notifyErr(tr("关闭终端失败"), err) })
 			return
 		}
 		s, gErr := a.cli.GetWorkspace(sid)
@@ -1075,7 +1075,7 @@ func (a *app) splitPane(sid, paneID string, dir splitDir) {
 	go func() {
 		tm, err := a.cli.AddTerminalInDir(sid, "shell", "shell", cwd)
 		if err != nil {
-			a.update(func() { a.notifyErr("分屏创建终端失败", err) })
+			a.update(func() { a.notifyErr(tr("分屏创建终端失败"), err) })
 			return
 		}
 		updated, gErr := a.cli.GetWorkspace(sid)
@@ -1169,9 +1169,9 @@ func (a *app) resumeWorkspaceMain(sid string) {
 }
 
 func (a *app) restartOrResumeWorkspaceMain(sid string, resume bool) {
-	okMsg, failLabel := "已重启主终端", "重启 "
+	okMsg, failLabel := tr("已重启主终端"), tr("重启 ")
 	if resume {
-		okMsg, failLabel = "已续接主终端对话", "续接 "
+		okMsg, failLabel = tr("已续接主终端对话"), tr("续接 ")
 	}
 	a.act(okMsg, failLabel, func() error {
 		updated, err := a.cli.RestartWorkspaceOptions(sid, resume, "")
@@ -1199,7 +1199,7 @@ func (a *app) reopenShellTab(sid, oldTID string) {
 	go func() {
 		tm, err := a.cli.AddTerminalInDir(sid, "shell", "shell", cwd)
 		if err != nil {
-			a.update(func() { a.notifyErr("重新打开终端失败", err) })
+			a.update(func() { a.notifyErr(tr("重新打开终端失败"), err) })
 			return
 		}
 		if oldTID != "" && oldTID != "agent" {
@@ -1508,7 +1508,7 @@ func (a *app) terminalWorkspace(c *ui.Context, t *ui.Theme, s *client.Workspace)
 	ui.Column(c).Fill().Background(ui.Hex(pal.TerminalBg)).Children(func() {
 		if len(s.Terminals) == 0 && len(a.panelTabs[s.ID]) == 0 {
 			ui.Column(c).Grow(1).FillWidth().Center().Children(func() {
-				ui.Text(c, "工作区暂无终端").TextColor(t.TextMuted)
+				ui.Text(c, tr("工作区暂无终端")).TextColor(t.TextMuted)
 			})
 			return
 		}
@@ -1624,7 +1624,7 @@ func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Workspace, 
 						ui.Text(c, label).FontSize(12).FontWeight(tabW).TextColor(fg).SingleLine()
 						ui.Button(c.Key("close-tab-"+leaf.id+"-"+pt.ID), "×").Size(16, 16).Radius(radiusXs).FontSize(11).
 							Background(ui.Transparent).TextColor(t.TextMuted).
-							Label("关闭标签页 " + label).
+							Label(tr("关闭标签页 ") + label).
 							OnClick(func() { a.closePanelTab(s.ID, pt.ID) })
 					})
 					if p, ok := ui.Drop[draggedTermTab](tab); ok && p.wid == s.ID {
@@ -1658,9 +1658,9 @@ func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Workspace, 
 				}
 				if item.StateReason.Detail != "" {
 					if tip != "" {
-						tip = item.StateReason.Detail + " · " + tip
+						tip = trDaemon(item.StateReason.Detail) + " · " + tip
 					} else {
-						tip = item.StateReason.Detail
+						tip = trDaemon(item.StateReason.Detail)
 					}
 				}
 				if item.StatusProgress != nil {
@@ -1709,7 +1709,7 @@ func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Workspace, 
 					if item.ID != "agent" {
 						ui.Button(c.Key("close-tab-"+leaf.id+"-"+item.ID), "×").Size(16, 16).Radius(radiusXs).FontSize(11).
 							Background(ui.Transparent).TextColor(t.TextMuted).
-							Label("关闭终端 " + label).
+							Label(tr("关闭终端 ") + label).
 							OnClick(func() { a.closeTerminalTab(s.ID, item.ID) })
 					}
 				})
@@ -1730,23 +1730,23 @@ func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Workspace, 
 			a.saveLayoutIfChanged()
 		}
 
-		addBtn := iconButton(c, "pane-add-"+leaf.id, iconPlus, 13, 22, 22, "新建终端标签页", "在此窗格新建终端 ⌘T（右键可新建 Web / Diff / 文件 Tab）",
+		addBtn := iconButton(c, "pane-add-"+leaf.id, iconPlus, 13, 22, 22, tr("新建终端标签页"), tr("在此窗格新建终端 ⌘T（右键可新建 Web / Diff / 文件 Tab）"),
 			t.TextMuted, ui.Transparent, false, func() {
 				su.focusedPaneID = leaf.id
 				a.addShellTabInPane(s.ID, leaf.id)
 			})
 		addBtn.ContextMenu(func(m *ui.Menu) {
-			if m.Item("新建终端标签页 (⌘T)").Chosen() {
+			if m.Item(tr("新建终端标签页 (⌘T)")).Chosen() {
 				su.focusedPaneID = leaf.id
 				a.addShellTabInPane(s.ID, leaf.id)
 			}
-			if m.Item("打开 Diff 评审 (⇧⌘G)").Chosen() {
+			if m.Item(tr("打开 Diff 评审 (⇧⌘G)")).Chosen() {
 				a.openDiffTabInPane(s.ID, leaf.id)
 			}
-			if m.Item("新建 Web 预览 Tab").Chosen() {
+			if m.Item(tr("新建 Web 预览 Tab")).Chosen() {
 				a.openNewWebTabInPane(s.ID, leaf.id, a.defaultWebPreviewURL())
 			}
-			if m.Item("打开文件 / Markdown…").Chosen() {
+			if m.Item(tr("打开文件 / Markdown…")).Chosen() {
 				su.focusedPaneID = leaf.id
 				a.openFileDialogForPreview()
 			}
@@ -1755,29 +1755,29 @@ func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Workspace, 
 		ui.Spacer(c)
 
 		if su.zoomedPaneID == leaf.id && su.isSplit() {
-			ui.Button(c.Key("pane-unzoom-"+leaf.id), "缩放中 ⇧⌘↩").Height(22).Radius(radiusSm).FontSize(11).FontWeight(uiWeightMedium).
+			ui.Button(c.Key("pane-unzoom-"+leaf.id), tr("缩放中 ⇧⌘↩")).Height(22).Radius(radiusSm).FontSize(11).FontWeight(uiWeightMedium).
 				Background(ui.Hex(pal.Accent).Alpha(0.18)).TextColor(ui.Hex(pal.Accent)).
-				Tooltip("还原分屏布局 ⇧⌘Enter").
+				Tooltip(tr("还原分屏布局 ⇧⌘Enter")).
 				OnClick(func() { a.togglePaneZoom() })
 		}
 
 		if !s.Alive && slices.Contains(leaf.tabs, "agent") {
-			ui.Button(c.Key("pane-restart-main-"+leaf.id), "↻ 重启").Height(22).Radius(radiusSm).FontSize(11).FontWeight(uiWeightMedium).
-				Tooltip("主终端已退出，重新拉起（epoch +1）").
+			ui.Button(c.Key("pane-restart-main-"+leaf.id), tr("↻ 重启")).Height(22).Radius(radiusSm).FontSize(11).FontWeight(uiWeightMedium).
+				Tooltip(tr("主终端已退出，重新拉起（epoch +1）")).
 				OnClick(func() { a.restartWorkspaceMain(s.ID) })
 		}
 
-		iconButton(c, "pane-split-h-"+leaf.id, iconSplitRight, 14, 24, 22, "左右分屏", "左右分屏 ⌘D",
+		iconButton(c, "pane-split-h-"+leaf.id, iconSplitRight, 14, 24, 22, tr("左右分屏"), tr("左右分屏 ⌘D"),
 			t.TextMuted, ui.Transparent, !a.connOK, func() {
 				a.splitPane(s.ID, leaf.id, splitHorizontal)
 			})
-		iconButton(c, "pane-split-v-"+leaf.id, iconSplitDown, 14, 24, 22, "上下分屏", "上下分屏 ⇧⌘D",
+		iconButton(c, "pane-split-v-"+leaf.id, iconSplitDown, 14, 24, 22, tr("上下分屏"), tr("上下分屏 ⇧⌘D"),
 			t.TextMuted, ui.Transparent, !a.connOK, func() {
 				a.splitPane(s.ID, leaf.id, splitVertical)
 			})
 
 		if multiPane {
-			iconButton(c, "pane-close-"+leaf.id, iconClose, 12, 22, 22, "关闭窗格", "关闭当前窗格 ⌘W",
+			iconButton(c, "pane-close-"+leaf.id, iconClose, 12, 22, 22, tr("关闭窗格"), tr("关闭当前窗格 ⌘W"),
 				t.TextMuted, ui.Transparent, false, func() {
 					a.closeSpecificPane(s.ID, leaf.id)
 				})
@@ -1801,9 +1801,9 @@ func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Workspace, 
 			ui.Button(c.Key("pane-web"), webLbl).Height(24).Radius(radiusSm).FontSize(11).FontWeight(uiWeightMedium).
 				Background(webBg).TextColor(webFg).
 				Disabled(!a.connOK).
-				Label("Web 预览").Tooltip("分屏打开 WebView 预览 Tab（右键再开一个）").
+				Label(tr("Web 预览")).Tooltip(tr("分屏打开 WebView 预览 Tab（右键再开一个）")).
 				ContextMenu(func(m *ui.Menu) {
-					if m.Item("新建独立 Web 预览 Tab").Chosen() {
+					if m.Item(tr("新建独立 Web 预览 Tab")).Chosen() {
 						a.openNewWebTab(a.defaultWebPreviewURL())
 					}
 				}).
@@ -1820,7 +1820,7 @@ func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Workspace, 
 			ui.Button(c.Key("pane-diff"), "Diff").Height(24).Radius(radiusSm).FontSize(11).FontWeight(uiWeightMedium).
 				Background(diffBg).TextColor(diffFg).
 				Disabled(!a.connOK).
-				Tooltip("分屏打开/切换 Diff 评审 Tab ⇧⌘G").
+				Tooltip(tr("分屏打开/切换 Diff 评审 Tab ⇧⌘G")).
 				OnClick(func() {
 					a.toggleDiffTab()
 				})
@@ -1900,21 +1900,21 @@ func (a *app) renderTermPane(c *ui.Context, t *ui.Theme, s *client.Workspace, su
 
 		if entry == nil {
 			ui.Column(c).Grow(1).FillWidth().Center().Children(func() {
-				ui.Text(c, "终端未初始化").TextColor(t.TextMuted)
+				ui.Text(c, tr("终端未初始化")).TextColor(t.TextMuted)
 			})
 			return
 		}
 		if entry.connecting {
 			ui.Column(c).Grow(1).FillWidth().Center().Gap(8).Children(func() {
 				ui.Spinner(c)
-				ui.Text(c, "正在连接终端…").FontSize(12).TextColor(t.TextMuted)
+				ui.Text(c, tr("正在连接终端…")).FontSize(12).TextColor(t.TextMuted)
 			})
 			return
 		}
 		if entry.err != "" {
 			ui.Column(c).Grow(1).FillWidth().Center().Gap(8).Children(func() {
-				ui.Text(c, "终端连接失败: "+entry.err).FontSize(12).TextColor(ui.Hex(pal.Danger))
-				ui.PrimaryButton(c.Key("pane-retry-"+entry.key), "重试连接").Height(28).
+				ui.Text(c, tr("终端连接失败: ")+entry.err).FontSize(12).TextColor(ui.Hex(pal.Danger))
+				ui.PrimaryButton(c.Key("pane-retry-"+entry.key), tr("重试连接")).Height(28).
 					OnClick(func() {
 						entry.err = ""
 						a.dialTermEntry(entry, s.Dir)
@@ -1924,7 +1924,7 @@ func (a *app) renderTermPane(c *ui.Context, t *ui.Theme, s *client.Workspace, su
 		}
 		if entry.term == nil {
 			ui.Column(c).Grow(1).FillWidth().Center().Children(func() {
-				ui.Text(c, "终端未就绪").FontSize(12).TextColor(t.TextMuted)
+				ui.Text(c, tr("终端未就绪")).FontSize(12).TextColor(t.TextMuted)
 			})
 			return
 		}
@@ -1969,7 +1969,7 @@ func (a *app) termExitedBar(c *ui.Context, t *ui.Theme, s *client.Workspace, tm 
 		AlignItems(ui.Center).Background(ui.Hex(pal.Surface)).
 		BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
 		ui.Text(c, "○").FontSize(11).TextColor(statusCol)
-		ui.Textf(c, "进程已退出 (code=%d)", exitCode).FontSize(12).TextColor(statusCol)
+		ui.Textf(c, tr("进程已退出 (code=%d)"), exitCode).FontSize(12).TextColor(statusCol)
 		ui.Spacer(c)
 
 		if tm.ID == "agent" {
@@ -1977,38 +1977,38 @@ func (a *app) termExitedBar(c *ui.Context, t *ui.Theme, s *client.Workspace, tm 
 			if entry.term != nil {
 				resumeCmd = extractClaudeResumeCmd(entry.term.Text())
 				if resumeCmd != "" {
-					if ui.Button(c.Key("term-copy-resume-"+entry.key), "复制 resume 命令").Height(24).Radius(radiusSm).FontSize(11).
+					if ui.Button(c.Key("term-copy-resume-"+entry.key), tr("复制 resume 命令")).Height(24).Radius(radiusSm).FontSize(11).
 						Tooltip(resumeCmd).Clicked() {
 						c.WriteClipboardThen(resumeCmd, func(err error) {
 							if err != nil {
-								a.notifyErr("复制失败", err)
+								a.notifyErr(tr("复制失败"), err)
 							} else {
-								a.notify("已复制: " + resumeCmd)
+								a.notify(tr("已复制: ") + resumeCmd)
 							}
 						})
 					}
 				}
 			}
 			if s.AgentSessionID != "" || resumeCmd != "" {
-				tip := "使用原生 session ID 续接上次对话"
+				tip := tr("使用原生 session ID 续接上次对话")
 				if s.AgentSessionID != "" {
-					tip = "续接会话 " + s.AgentSessionID
+					tip = tr("续接会话 ") + s.AgentSessionID
 				}
-				ui.PrimaryButton(c.Key("term-exit-resume-"+entry.key), "↻ 续接对话").Height(24).Radius(radiusSm).FontSize(11).
+				ui.PrimaryButton(c.Key("term-exit-resume-"+entry.key), tr("↻ 续接对话")).Height(24).Radius(radiusSm).FontSize(11).
 					Tooltip(tip).OnClick(func() { a.resumeWorkspaceMain(s.ID) })
-				ui.Button(c.Key("term-exit-restart-"+entry.key), "↻ 重启").Height(24).Radius(radiusSm).FontSize(11).
+				ui.Button(c.Key("term-exit-restart-"+entry.key), tr("↻ 重启")).Height(24).Radius(radiusSm).FontSize(11).
 					OnClick(func() { a.restartWorkspaceMain(s.ID) })
 			} else {
-				ui.PrimaryButton(c.Key("term-exit-restart-"+entry.key), "↻ 重启").Height(24).Radius(radiusSm).FontSize(11).
+				ui.PrimaryButton(c.Key("term-exit-restart-"+entry.key), tr("↻ 重启")).Height(24).Radius(radiusSm).FontSize(11).
 					OnClick(func() { a.restartWorkspaceMain(s.ID) })
 			}
 			if s.Agent != "shell" {
-				ui.Button(c.Key("term-exit-shell-"+entry.key), "❯ 新开 Shell").Height(24).Radius(radiusSm).FontSize(11).
+				ui.Button(c.Key("term-exit-shell-"+entry.key), tr("❯ 新开 Shell")).Height(24).Radius(radiusSm).FontSize(11).
 					OnClick(func() { a.addShellTab(s.ID) })
 			}
-			archLabel := "关闭工作区"
+			archLabel := tr("关闭工作区")
 			if s.Kind == "worktree" {
-				archLabel = "归档 Worktree"
+				archLabel = tr("归档 Worktree")
 			}
 			ui.Button(c.Key("term-exit-arch-"+entry.key), archLabel).Height(24).Radius(radiusSm).FontSize(11).
 				TextColor(ui.Hex(a.palette().Danger)).
@@ -2016,9 +2016,9 @@ func (a *app) termExitedBar(c *ui.Context, t *ui.Theme, s *client.Workspace, tm 
 			return
 		}
 
-		ui.PrimaryButton(c.Key("term-exit-reopen-"+entry.key), "↻ 重新打开").Height(24).Radius(radiusSm).FontSize(11).
+		ui.PrimaryButton(c.Key("term-exit-reopen-"+entry.key), tr("↻ 重新打开")).Height(24).Radius(radiusSm).FontSize(11).
 			OnClick(func() { a.reopenShellTab(s.ID, tm.ID) })
-		ui.Button(c.Key("term-exit-close-"+entry.key), "✕ 关闭标签页").Height(24).Radius(radiusSm).FontSize(11).
+		ui.Button(c.Key("term-exit-close-"+entry.key), tr("✕ 关闭标签页")).Height(24).Radius(radiusSm).FontSize(11).
 			OnClick(func() { a.closeTerminalTab(s.ID, tm.ID) })
 	})
 }

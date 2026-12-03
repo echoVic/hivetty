@@ -75,17 +75,17 @@ func (a *app) cycleThemeMode() {
 		next = themeModeDark
 	}
 	a.setThemeMode(next)
-	a.notify("外观主题已切换为：" + themeModeLabel(next))
+	a.notify(tr("外观主题已切换为：") + themeModeLabel(next))
 }
 
 func themeModeLabel(mode string) string {
 	switch normalizeThemeMode(mode) {
 	case themeModeLight:
-		return "浅色"
+		return tr("浅色")
 	case themeModeSystem:
-		return "跟随系统"
+		return tr("跟随系统")
 	default:
-		return "深色"
+		return tr("深色")
 	}
 }
 
@@ -153,7 +153,7 @@ func (a *app) toggleRepoCollapsed(repoKey string) {
 
 func workspaceRepoGroup(ws *client.Workspace) (key, label string) {
 	if ws == nil {
-		return "_misc", "未分组"
+		return "_misc", tr("未分组")
 	}
 	raw := strings.TrimSpace(ws.RepoRoot)
 	if raw == "" {
@@ -163,7 +163,7 @@ func workspaceRepoGroup(ws *client.Workspace) (key, label string) {
 		raw = strings.TrimSpace(ws.Dir)
 	}
 	if raw == "" {
-		return "_misc", "未分组"
+		return "_misc", tr("未分组")
 	}
 	clean := filepath.Clean(raw)
 	base := filepath.Base(clean)
