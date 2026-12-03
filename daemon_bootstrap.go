@@ -292,7 +292,8 @@ func isLoopbackAddr(addr string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-func buildDaemonComponents(repoDir, listenAddr string) (*engine.Orchestrator, *engine.WorkspaceManager, error) {
+// handoff 非空表示这是升级交接后的新 daemon：工作区按交接内容重建，终端接回仍在运行的进程。
+func buildDaemonComponents(repoDir, listenAddr string, handoff *engine.DaemonHandoff) (*engine.Orchestrator, *engine.WorkspaceManager, error) {
 	if err := vtscreen.Register(); err != nil {
 		log.Printf("hivettyd: libghostty-vt 屏幕快照不可用，回退为 raw scrollback: %v", err)
 	}
@@ -306,7 +307,10 @@ func buildDaemonComponents(repoDir, listenAddr string) (*engine.Orchestrator, *e
 	if !isGoTestDaemon() && os.Getenv("HIVETTY_NO_STATE") != "1" {
 		if stPath := engine.DefaultDaemonStatePath(listenAddr); stPath != "" {
 			wm.SetStatePath(stPath)
-			if n, rerr := wm.Restore(); rerr != nil {
+			if handoff != nil {
+				n, adopted, rerr := wm.RestoreHandoff(handoff)
+				log.Printf("hivettyd: 升级交接完成：恢复 %d 个工作区，接回 %d/%d 个终端（err=%v）", n, adopted, len(handoff.Terminals), rerr)
+			} else if n, rerr := wm.Restore(); rerr != nil {
 				log.Printf("hivettyd: 恢复持久化工作区失败: %v", rerr)
 			} else if n > 0 {
 				log.Printf("hivettyd: 已恢复 %d 个持久化工作区", n)
@@ -342,37 +346,63 @@ func remoteRoutes(ctx context.Context, wm *engine.WorkspaceManager, listenAddr s
 func runDaemonMode(addr, repoFlag string) error {
 	listenAddr := normalizeListenAddr(addr)
 	repoDir := resolveRepoDir(repoFlag, defaultLayoutPath(listenAddr))
-	orch, wm, err := buildDaemonComponents(repoDir, listenAddr)
+	// 升级交接：上一个版本的 daemon exec 成了本进程，把终端和监听端口留了下来。
+	taken := takeDaemonHandoff(listenAddr)
+	var engineHandoff *engine.DaemonHandoff
+	if taken != nil {
+		engineHandoff = taken.Engine
+	}
+	orch, wm, err := buildDaemonComponents(repoDir, listenAddr, engineHandoff)
 	if err != nil {
 		return err
 	}
 	defer wm.CloseAll()
 
+	ln, err := daemonListener(listenAddr, taken)
+	if err != nil {
+		return err
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	upgrades := make(chan chan error)
+	exeAtStart := statOwnExecutable()
+	server.SetHealthInfo(func() map[string]any {
+		return map[string]any{
+			"version": applicationVersion(), "handoff": engine.HandoffVersion, "pid": os.Getpid(),
+			"exe_changed": exeAtStart.changed(),
+		}
+	})
+	routes := append(remoteRoutes(ctx, wm, listenAddr), daemonUpgradeRoute(upgrades))
 	srv := &http.Server{
-		Addr:              listenAddr,
-		Handler:           server.NewStandaloneMux(orch, wm, remoteRoutes(ctx, wm, listenAddr)...),
+		Handler:           server.NewStandaloneMux(orch, wm, routes...),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
 	errCh := make(chan error, 1)
 	go func() {
-		log.Printf("hivettyd: 监听 %s（dir=%s, git=%v）", listenAddr, repoDir, orch.IsGitRepo())
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Printf("hivettyd: 监听 %s（dir=%s, git=%v, version=%s）", listenAddr, repoDir, orch.IsGitRepo(), applicationVersion())
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
 		close(errCh)
 	}()
 
-	select {
-	case <-ctx.Done():
-		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		return srv.Shutdown(shutCtx)
-	case err := <-errCh:
-		return err
+	for {
+		select {
+		case <-ctx.Done():
+			shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			return srv.Shutdown(shutCtx)
+		case err := <-errCh:
+			return err
+		case reply := <-upgrades:
+			// 成功时本进程已被新程序替换，不会走到下一行。
+			err := execNewDaemon(wm, ln, listenAddr)
+			log.Printf("hivettyd: 升级交接没有成功，继续运行: %v", err)
+			reply <- err
+		}
 	}
 }
 
@@ -443,7 +473,7 @@ func spawnDetachedDaemon(addr, repoDir string) error {
 }
 
 func startEmbeddedDaemon(addr, repoDir string) (func(), error) {
-	orch, wm, err := buildDaemonComponents(repoDir, addr)
+	orch, wm, err := buildDaemonComponents(repoDir, addr, nil)
 	if err != nil {
 		return nil, err
 	}

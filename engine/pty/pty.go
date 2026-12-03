@@ -78,7 +78,12 @@ type StreamEvent struct {
 type Session struct {
 	mu           sync.Mutex
 	ptmx         *os.File
-	cmd          *exec.Cmd
+	proc         *os.Process
+	pid          int
+	waitExit     func() int // 等子进程退出并返回退出码
+	pollable     bool       // ptmx 已是非阻塞并进了 runtime poller，读循环可以被 Freeze 干净地停下
+	frozen       bool       // Freeze 之后为 true：读循环不再从 ptmx 读
+	loopDone     chan struct{}
 	cols         int
 	rows         int
 	cwd          string
@@ -141,9 +146,22 @@ func Spawn(dir string, env []string, cols, rows int, argv []string) (*Session, e
 		}
 		return nil, fmt.Errorf("pty.Start: %w", err)
 	}
+	ptmx, pollable := makePollable(ptmx)
 	s := &Session{
-		ptmx:       ptmx,
-		cmd:        cmd,
+		ptmx: ptmx,
+		proc: cmd.Process,
+		pid:  cmd.Process.Pid,
+		waitExit: func() int {
+			if err := cmd.Wait(); err != nil {
+				if ee, ok := err.(*exec.ExitError); ok {
+					return ee.ExitCode()
+				}
+				return -1
+			}
+			return 0
+		},
+		pollable:   pollable,
+		loopDone:   make(chan struct{}),
 		cols:       cols,
 		rows:       rows,
 		cwd:        dir,
@@ -400,104 +418,146 @@ func prepareZshIntegration(env []string, argv []string, wantFallbackZsh bool) ([
 // copyLoop 把 PTY master 的输出写入 scrollback 并广播给订阅者。
 // 订阅 channel 满了就断开这个订阅者（不丢中间字节）。
 func (s *Session) copyLoop() {
+	defer close(s.loopDone)
 	buf := make([]byte, 4096)
-	for {
-		n, err := s.ptmx.Read(buf)
-		if n > 0 {
-			data := append([]byte(nil), buf[:n]...)
-			// scrollback 写入、活跃度记录与广播在同一把锁内完成，
-			// 使 Subscribe 的「快照 + 实时流」原子且不重不漏。
-			now := time.Now()
-			reply7501 := false
-			s.mu.Lock()
-			s.scroll.Write(data)
-			if s.screen != nil && !s.screenClosed {
-				s.screen.Write(data)
-				s.notifyMirrorsLocked()
-			}
-			s.totalWritten += int64(n)
-			s.lastOutputAt = now
-			if cwd, title, osc133s, osc7501s := s.osc.feed(data); cwd != "" || title != "" || len(osc133s) > 0 || len(osc7501s) > 0 {
-				if cwd != "" {
-					s.cwd = cwd
-				}
-				if title != "" {
-					s.title = title
-				}
-				for _, ev := range osc133s {
-					switch {
-					case ev == "C" || strings.HasPrefix(ev, "C;"):
-						s.cmdRunning = true
-						s.cmdStartedAt = now
-					case ev == "D" || strings.HasPrefix(ev, "D;"):
-						code := 0
-						if rest, ok := strings.CutPrefix(ev, "D;"); ok {
-							codeStr, _, _ := strings.Cut(rest, ";")
-							code, _ = strconv.Atoi(strings.TrimSpace(codeStr))
-						}
-						s.cmdRunning = false
-						s.hasCmdDone = true
-						s.lastCmdDoneAt = now
-						s.lastCmdExit = code
-						if !s.cmdStartedAt.IsZero() {
-							s.lastCmdDur = now.Sub(s.cmdStartedAt)
-						} else {
-							s.lastCmdDur = 0
-						}
-					}
-				}
-				for _, raw7501 := range osc7501s {
-					st, isClear, isQuery, ok := parseOSC7501(raw7501, now)
-					if isQuery {
-						reply7501 = true
-						continue
-					}
-					if !ok {
-						continue
-					}
-					s.applyOSC7501Locked(st, isClear)
+	reply := func() {
+		// 能力探测回包直接写底层 ptmx，避免伪造 lastInputAt 干扰状态检测。
+		_, _ = s.ptmx.Write([]byte(OSC7501CapabilityReply))
+	}
+	rc, err := s.ptmx.SyscallConn()
+	if !s.pollable || err != nil {
+		// 阻塞式读：读和记账不在同一把锁里，这样的会话不能交接（Freeze 会拒绝）。
+		for {
+			n, err := s.ptmx.Read(buf)
+			if n > 0 {
+				s.mu.Lock()
+				reply7501 := s.recordLocked(append([]byte(nil), buf[:n]...), time.Now())
+				s.mu.Unlock()
+				if reply7501 {
+					reply()
 				}
 			}
-			for ch := range s.subs {
-				select {
-				case ch <- data:
-				default:
-					close(ch)
-					delete(s.subs, ch)
-				}
-			}
-			ev := StreamEvent{Data: data}
-			for ch := range s.streamSubs {
-				select {
-				case ch <- ev:
-				default:
-					close(ch)
-					delete(s.streamSubs, ch)
-				}
-			}
-			s.mu.Unlock()
-			if reply7501 {
-				// 能力探测回包直接写底层 ptmx，避免伪造 lastInputAt 干扰状态检测。
-				_, _ = s.ptmx.Write([]byte(OSC7501CapabilityReply))
+			if err != nil {
+				return
 			}
 		}
-		if err != nil {
+	}
+	for {
+		var (
+			n         int
+			rerr      error
+			stop      bool
+			reply7501 bool
+		)
+		// 等到可读再进回调；「检查是否冻结 → 读 → 记账」在同一把锁里完成，
+		// 所以 Freeze 拿到锁之后，不会再有读到手却没记进 scrollback 的字节。
+		werr := rc.Read(func(fd uintptr) bool {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if s.frozen {
+				stop = true
+				return true
+			}
+			for {
+				n, rerr = syscall.Read(int(fd), buf)
+				if rerr != syscall.EINTR {
+					break
+				}
+			}
+			if rerr == syscall.EAGAIN {
+				n, rerr = 0, nil
+				return false
+			}
+			if n > 0 {
+				reply7501 = s.recordLocked(append([]byte(nil), buf[:n]...), time.Now())
+			}
+			return true
+		})
+		if reply7501 {
+			reply()
+		}
+		if stop || werr != nil || rerr != nil || n <= 0 {
 			return
 		}
 	}
 }
 
-// waitLoop 等进程退出，记录退出码并关闭所有订阅者。
-func (s *Session) waitLoop() {
-	err := s.cmd.Wait()
-	code := 0
-	if err != nil {
-		if ee, ok := err.(*exec.ExitError); ok {
-			code = ee.ExitCode()
-		} else {
-			code = -1
+// recordLocked 把一段 PTY 输出记进 scrollback 和屏幕仿真器、更新活跃度与 OSC 状态并广播给订阅者；
+// 调用方持有 s.mu。scrollback 写入、活跃度记录与广播在同一把锁内完成，
+// 使 Subscribe 的「快照 + 实时流」原子且不重不漏。返回是否需要回 OSC 7501 能力探测。
+func (s *Session) recordLocked(data []byte, now time.Time) (reply7501 bool) {
+	n := len(data)
+	s.scroll.Write(data)
+	if s.screen != nil && !s.screenClosed {
+		s.screen.Write(data)
+		s.notifyMirrorsLocked()
+	}
+	s.totalWritten += int64(n)
+	s.lastOutputAt = now
+	if cwd, title, osc133s, osc7501s := s.osc.feed(data); cwd != "" || title != "" || len(osc133s) > 0 || len(osc7501s) > 0 {
+		if cwd != "" {
+			s.cwd = cwd
+		}
+		if title != "" {
+			s.title = title
+		}
+		for _, ev := range osc133s {
+			switch {
+			case ev == "C" || strings.HasPrefix(ev, "C;"):
+				s.cmdRunning = true
+				s.cmdStartedAt = now
+			case ev == "D" || strings.HasPrefix(ev, "D;"):
+				code := 0
+				if rest, ok := strings.CutPrefix(ev, "D;"); ok {
+					codeStr, _, _ := strings.Cut(rest, ";")
+					code, _ = strconv.Atoi(strings.TrimSpace(codeStr))
+				}
+				s.cmdRunning = false
+				s.hasCmdDone = true
+				s.lastCmdDoneAt = now
+				s.lastCmdExit = code
+				if !s.cmdStartedAt.IsZero() {
+					s.lastCmdDur = now.Sub(s.cmdStartedAt)
+				} else {
+					s.lastCmdDur = 0
+				}
+			}
+		}
+		for _, raw7501 := range osc7501s {
+			st, isClear, isQuery, ok := parseOSC7501(raw7501, now)
+			if isQuery {
+				reply7501 = true
+				continue
+			}
+			if !ok {
+				continue
+			}
+			s.applyOSC7501Locked(st, isClear)
 		}
 	}
+	for ch := range s.subs {
+		select {
+		case ch <- data:
+		default:
+			close(ch)
+			delete(s.subs, ch)
+		}
+	}
+	ev := StreamEvent{Data: data}
+	for ch := range s.streamSubs {
+		select {
+		case ch <- ev:
+		default:
+			close(ch)
+			delete(s.streamSubs, ch)
+		}
+	}
+	return reply7501
+}
+
+// waitLoop 等进程退出，记录退出码并关闭所有订阅者。
+func (s *Session) waitLoop() {
+	code := s.waitExit()
 	s.mu.Lock()
 	s.exited = true
 	s.exitCode = code
@@ -816,8 +876,8 @@ func (s *Session) closeScreen() {
 
 // Close 终止进程。
 func (s *Session) Close() error {
-	if s.cmd != nil && s.cmd.Process != nil {
-		_ = s.cmd.Process.Kill()
+	if s.proc != nil {
+		_ = s.proc.Kill()
 	}
 	err := s.ptmx.Close()
 	s.closeScreen()
@@ -978,10 +1038,7 @@ func (s *Session) Title() string {
 
 // Pid 返回底层主进程 PID（已无效时返回 0）。
 func (s *Session) Pid() int {
-	if s.cmd != nil && s.cmd.Process != nil {
-		return s.cmd.Process.Pid
-	}
-	return 0
+	return s.pid
 }
 
 // oscParser 增量识别跨 Read 边界的 OSC 0/2（标题）、OSC 7（CWD）、OSC 133 与 OSC 7501（Program Status）序列。
@@ -1169,11 +1226,11 @@ func (s *Session) StopGraceful(timeout time.Duration) error {
 }
 
 func (s *Session) signalGroup(sig syscall.Signal) {
-	if s.cmd.Process == nil {
+	if s.proc == nil {
 		return
 	}
-	if err := syscall.Kill(-s.cmd.Process.Pid, sig); err != nil {
-		_ = s.cmd.Process.Signal(sig)
+	if err := syscall.Kill(-s.pid, sig); err != nil {
+		_ = s.proc.Signal(sig)
 	}
 }
 

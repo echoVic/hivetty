@@ -224,7 +224,12 @@ func (m *WorkspaceManager) Restore() (int, error) {
 	if err := json.Unmarshal(raw, &st); err != nil {
 		return 0, err
 	}
+	return m.restoreState(st, nil)
+}
 
+// restoreState 按持久化状态重建工作区。adopt 非空时（daemon 升级交接），
+// 交接里有的终端直接接回仍在运行的进程，其余的照常重新启动。
+func (m *WorkspaceManager) restoreState(st PersistedDaemonState, adopt *adoption) (int, error) {
 	restored := 0
 	for _, pw := range st.Workspaces {
 		if strings.TrimSpace(pw.ID) == "" || !isDirUsable(pw.Dir) {
@@ -325,7 +330,9 @@ func (m *WorkspaceManager) Restore() (int, error) {
 		}
 
 		mainEnv := m.workspaceEnv(spawnEnv, pw.ID, MainTerminalID, epoch)
-		ps, err := pty.Spawn(mainDir, mainEnv, defaultCols, defaultRows, spawnArgv)
+		ps, mainHT, err := adopt.sessionFor(pw.ID, MainTerminalID, func() (*pty.Session, error) {
+			return pty.Spawn(mainDir, mainEnv, defaultCols, defaultRows, spawnArgv)
+		})
 		if err != nil {
 			log.Printf("hivettyd: 恢复工作区 %s 主终端失败: %v", pw.ID, err)
 			continue
@@ -352,6 +359,7 @@ func (m *WorkspaceManager) Restore() (int, error) {
 			lastState:      AgentStateIdle,
 			CreatedAt:      mainCreated,
 		}
+		mainHT.applyTo(mainTerm)
 
 		w := &Workspace{
 			ID:          pw.ID,
@@ -408,7 +416,9 @@ func (m *WorkspaceManager) Restore() (int, error) {
 				}
 			}
 			auxSpawnEnv := m.workspaceEnv(auxEnv, pw.ID, pt.ID, epoch)
-			auxPS, aerr := pty.Spawn(auxDir, auxSpawnEnv, defaultCols, defaultRows, auxCmd)
+			auxPS, auxHT, aerr := adopt.sessionFor(pw.ID, pt.ID, func() (*pty.Session, error) {
+				return pty.Spawn(auxDir, auxSpawnEnv, defaultCols, defaultRows, auxCmd)
+			})
 			if aerr != nil {
 				log.Printf("hivettyd: 恢复终端 %s/%s 失败: %v", pw.ID, pt.ID, aerr)
 				continue
@@ -421,7 +431,7 @@ func (m *WorkspaceManager) Restore() (int, error) {
 			if auxTitle == "" {
 				auxTitle = role
 			}
-			w.terminals = append(w.terminals, &WorkspaceTerminal{
+			auxTerm := &WorkspaceTerminal{
 				ID:             pt.ID,
 				Role:           role,
 				Title:          auxTitle,
@@ -432,8 +442,11 @@ func (m *WorkspaceManager) Restore() (int, error) {
 				Resumed:        auxResumed,
 				lastState:      AgentStateIdle,
 				CreatedAt:      auxCreated,
-			})
+			}
+			auxHT.applyTo(auxTerm)
+			w.terminals = append(w.terminals, auxTerm)
 		}
+		adopt.applyWorkspace(w)
 
 		m.mu.Lock()
 		m.workspaces[w.ID] = w

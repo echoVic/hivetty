@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 )
 
 // GUI 直接拉起的 daemon 即便 setsid 了，也还和 GUI 同属一个进程组合（coalition）。
@@ -73,6 +74,35 @@ func spawnDaemonService(exe, addr, repoDir, logPath string) error {
 }
 
 // launchdDaemonLabel 每个监听地址一个任务，同一地址只会有一个 daemon。
+// stopDaemonService 让 launchd 停掉 addr 上的 daemon 任务（先 SIGTERM，daemon 会保存状态再退），
+// 并等到 launchd 把这个任务彻底清掉才返回：bootout 是异步的，任务还在清理时用同一个标签
+// 重新加载会失败，调用方就会退回到「直接拉起」，daemon 又成了界面的子进程。
+// daemon 不是 launchd 任务时返回错误。
+func stopDaemonService(addr string) error {
+	return stopLaunchdJob(runLaunchctl, os.Getuid(), launchdDaemonLabel(addr), 30*time.Second)
+}
+
+func stopLaunchdJob(launchctl launchctlFunc, uid int, label string, timeout time.Duration) error {
+	target := fmt.Sprintf("gui/%d/%s", uid, label)
+	if launchdState(launchctl, target) == launchdJobAbsent {
+		return fmt.Errorf("daemon 不是由 launchd 管理的任务（%s），请手动结束它后重新打开 Hivetty", target)
+	}
+	if out, err := launchctl("bootout", target); err != nil {
+		// 任务可能恰好自己退了；只要它已经不在就算成功。
+		if launchdState(launchctl, target) != launchdJobAbsent {
+			return fmt.Errorf("launchctl bootout %s: %v: %s", target, err, strings.TrimSpace(out))
+		}
+	}
+	deadline := time.Now().Add(timeout)
+	for launchdState(launchctl, target) != launchdJobAbsent {
+		if time.Now().After(deadline) {
+			return fmt.Errorf("launchd 在 %s 内没有清掉任务 %s", timeout, target)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return nil
+}
+
 func launchdDaemonLabel(addr string) string {
 	return launchdDaemonLabelPrefix + strings.Map(func(r rune) rune {
 		switch {

@@ -266,3 +266,28 @@ func launchdJobPID(t *testing.T, target string) int {
 	}
 	return 0
 }
+
+// bootout 之后 launchd 还要一会儿才清掉任务；要等它清完才算停好。
+func TestStopLaunchdJobWaitsUntilJobIsGone(t *testing.T) {
+	f := &fakeLaunchctl{states: []launchdJobState{launchdJobRunning, launchdJobStopped, launchdJobStopped, launchdJobAbsent}}
+	if err := stopLaunchdJob(f.run, 501, "dev.hivetty.daemon.test", 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"print", "bootout", "print", "print", "print"}
+	if !reflect.DeepEqual(f.verbs(), want) {
+		t.Fatalf("调用顺序 %v, want %v", f.verbs(), want)
+	}
+
+	absent := &fakeLaunchctl{states: []launchdJobState{launchdJobAbsent}}
+	if err := stopLaunchdJob(absent.run, 501, "dev.hivetty.daemon.test", time.Second); err == nil {
+		t.Fatalf("不是 launchd 任务时应报错")
+	}
+	if !reflect.DeepEqual(absent.verbs(), []string{"print"}) {
+		t.Fatalf("不是 launchd 任务时不应 bootout: %v", absent.verbs())
+	}
+
+	stuck := &fakeLaunchctl{states: []launchdJobState{launchdJobRunning}}
+	if err := stopLaunchdJob(stuck.run, 501, "dev.hivetty.daemon.test", 300*time.Millisecond); err == nil {
+		t.Fatalf("任务一直清不掉时应超时报错")
+	}
+}

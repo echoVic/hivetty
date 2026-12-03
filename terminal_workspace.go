@@ -612,25 +612,7 @@ func (a *app) dialTermEntry(e *termEntry, wsDir string) {
 			},
 			OnZoom: a.onTerminalZoom,
 			OnExit: func(code int) {
-				a.update(func() {
-					cur, ok := a.termViews[key]
-					if !ok || cur.gen != gen {
-						return
-					}
-					cur.exited = true
-					if cur.conn != nil {
-						if ec, has := cur.conn.ExitCode(); has {
-							code = ec
-						}
-					}
-					cur.exitCode = code
-					a.handleTerminalCleanExit(sid, tid, code)
-				})
-				go func() {
-					if s, gErr := a.cli.GetWorkspace(sid); gErr == nil {
-						a.update(func() { a.upsertWorkspace(s) })
-					}
-				}()
+				a.update(func() { a.terminalConnEnded(key, gen, sid, tid, code) })
 			},
 			OnSearch: func(st terminal.SearchStatus) {
 				if cur := a.activeTerminal(); cur != nil && a.termViews[key] != nil && a.termViews[key].term == cur {
@@ -803,6 +785,42 @@ func isDigitsAndCommas(s string) bool {
 		}
 	}
 	return true
+}
+
+// terminalConnEnded 处理一个终端视图的连接结束。
+//
+// 连接结束有两种：终端里的进程退出了（daemon 会先发一条 exit 消息），
+// 或者只是连接断了（daemon 重启、升级）。后一种进程还在，不能当成退出处理——
+// 退出码为 0 的「干净退出」会顺手关掉标签页甚至归档工作区。断线时丢掉这个视图，
+// 下次渲染会重新连上。
+func (a *app) terminalConnEnded(key string, gen int, sid, tid string, code int) {
+	cur, ok := a.termViews[key]
+	if !ok || cur.gen != gen {
+		return
+	}
+	if cur.conn != nil {
+		ec, exited := cur.conn.ExitCode()
+		if !exited {
+			a.closeTermEntry(key)
+			return
+		}
+		code = ec
+	}
+	cur.exited = true
+	cur.exitCode = code
+	a.handleTerminalCleanExit(sid, tid, code)
+	go func() {
+		if s, gErr := a.cli.GetWorkspace(sid); gErr == nil {
+			a.update(func() { a.upsertWorkspace(s) })
+		}
+	}()
+}
+
+// reconnectTerminals 丢掉所有终端视图，让它们重新连到 daemon（daemon 升级或重启之后）。
+func (a *app) reconnectTerminals() {
+	for key := range a.termViews {
+		a.closeTermEntry(key)
+	}
 }
 
 func (a *app) closeTermEntry(key string) {

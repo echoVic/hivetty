@@ -18,6 +18,15 @@ type HealthInfo struct {
 	OK   bool   `json:"ok"`
 	Repo string `json:"repo"`
 	Git  bool   `json:"git"`
+	// Version 是 daemon 的版本号；旧版 daemon 不返回，为空。
+	Version string `json:"version,omitempty"`
+	// Handoff 是 daemon 支持的升级交接格式版本，0 表示不支持不中断会话的升级。
+	Handoff int `json:"handoff,omitempty"`
+	// PID 是 daemon 的进程号，升级交接前后不变。
+	PID int `json:"pid,omitempty"`
+	// ExeChanged 表示 daemon 启动之后磁盘上的程序文件被换掉了（应用更新或重新构建），
+	// 即使版本号相同也需要升级：这样的 daemon 启动的终端在受保护目录里会出权限问题。
+	ExeChanged bool `json:"exe_changed,omitempty"`
 }
 
 // StateReason 解释一次 agent_state 判定的依据。
@@ -196,6 +205,22 @@ func (c *Client) HealthInfo() (HealthInfo, error) {
 	var h HealthInfo
 	err := c.getJSON("/healthz", &h)
 	return h, err
+}
+
+// UpgradeDaemon 让 daemon 原地换成磁盘上当前的程序，终端里的进程不重启。
+// 成功时 daemon 进程被替换，这次请求的连接会断开，所以连接中断不算失败；
+// 调用方之后用 HealthInfo 确认版本。daemon 明确拒绝时返回它给的原因。
+func (c *Client) UpgradeDaemon() error {
+	resp, err := c.HTTP.Post(c.Base+"/api/v1/daemon/upgrade", "application/json", strings.NewReader("{}"))
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("%s", strings.TrimSpace(string(b)))
+	}
+	return nil
 }
 
 // Agents 获取已注册 agent 列表。

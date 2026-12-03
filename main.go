@@ -208,6 +208,14 @@ type app struct {
 	confirmMerge bool
 	confirmUntil time.Time
 
+	// daemon 版本：和应用版本不一致时提示升级（见 daemon_upgrade_ui.go）
+	daemonChecked     bool
+	daemonVersion     string
+	daemonHandoff     int
+	daemonExeChanged  bool
+	daemonUpgrading   bool
+	daemonUpgradeOpen bool
+
 	// 脏 Worktree 归档警告弹窗
 	dirtyArchiveOpen bool
 	dirtyArchiveWID  string
@@ -515,6 +523,9 @@ func (a *app) connect() {
 			a.connecting = false
 			a.connOK = true
 			a.errMsg = ""
+			if herr == nil {
+				a.daemonConnected(h)
+			}
 			if h.Repo != "" {
 				a.repoDir = h.Repo
 				a.repoIsGit = h.Git
@@ -1406,6 +1417,8 @@ func (a *app) view(c *ui.Context) {
 		a.prCreateModal(c, t)
 	}
 
+	a.daemonUpgradeDialog(c)
+
 	switch ui.AlertDialog(c, &a.dirtyArchiveOpen,
 		"Worktree 有未提交改动，无法归档",
 		a.dirtyArchiveMsg,
@@ -1775,6 +1788,7 @@ func (a *app) sidebar(c *ui.Context, t *ui.Theme) {
 				dotCol = ui.Hex(pal.Success)
 				dotTip = a.cli.Base + " · " + a.repoDir
 			}
+			a.daemonUpgradeButton(c)
 			ui.Text(c, "●").FontSize(9).TextColor(dotCol).Tooltip(dotTip)
 
 			iconButton(c, "sb-settings", iconGear, 12, 22, 22, "设置与 Agent 接入", "打开设置与 Agent 接入面板",
@@ -2307,8 +2321,14 @@ func main() {
 		repoFlag    = flag.String("repo", "", "工作目录或 git 仓库路径（默认当前目录）")
 		daemonMode  = flag.Bool("daemon", false, "以无头后台 daemon 模式运行")
 		noAutostart = flag.Bool("no-autostart", false, "禁止 GUI 自动拉起本地 daemon")
+		handoffChk  = flag.Bool("daemon-handoff-check", false, "报告本程序支持的 daemon 升级交接格式后退出")
 	)
 	flag.Parse()
+
+	if *handoffChk {
+		fmt.Println(daemonHandoffCheckLine())
+		return
+	}
 
 	addr := *addrFlag
 	repoArg := *repoFlag

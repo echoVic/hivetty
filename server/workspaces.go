@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -799,12 +800,33 @@ func AddWorkspaceRoutes(mux *http.ServeMux, wm *engine.WorkspaceManager) {
 	})
 }
 
+var (
+	healthExtraMu sync.RWMutex
+	healthExtra   func() map[string]any
+)
+
+// SetHealthInfo 设置 /healthz 额外返回的字段（daemon 的版本号、是否支持升级交接等）；每次请求时现算。
+func SetHealthInfo(extra func() map[string]any) {
+	healthExtraMu.Lock()
+	healthExtra = extra
+	healthExtraMu.Unlock()
+}
+
 // NewStandaloneMux 返回只含工作区能力的 daemon 路由（healthz + /api/v1），
 // 供 hivettyd、hivetty -daemon 与 GUI 内嵌兜底使用。extra 用于挂载可选模块的路由（如远程访问管理接口）。
 func NewStandaloneMux(orch *engine.Orchestrator, wm *engine.WorkspaceManager, extra ...func(*http.ServeMux)) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, map[string]any{"ok": true, "repo": orch.RepoDir(), "git": orch.IsGitRepo()})
+		info := map[string]any{"ok": true, "repo": orch.RepoDir(), "git": orch.IsGitRepo()}
+		healthExtraMu.RLock()
+		extra := healthExtra
+		healthExtraMu.RUnlock()
+		if extra != nil {
+			for k, v := range extra() {
+				info[k] = v
+			}
+		}
+		writeJSON(w, info)
 	})
 	AddWorkspaceRoutes(mux, wm)
 	for _, add := range extra {

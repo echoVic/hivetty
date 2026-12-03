@@ -1,0 +1,298 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/echoVic/hivetty/client"
+)
+
+// fakeDaemon 是一个只会报版本、接受升级请求的 daemon。
+type fakeDaemon struct {
+	mu          sync.Mutex
+	version     string
+	handoff     int
+	exeChanged  bool
+	upgrades    int
+	upgradeErr  string // 非空时升级请求返回这个错误
+	upgradeTo   string // 升级请求成功后报的版本
+	closedTerms int
+}
+
+func (f *fakeDaemon) serve(t *testing.T) *httptest.Server {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "repo": "/tmp/demo-repo", "version": f.version, "handoff": f.handoff, "exe_changed": f.exeChanged})
+	})
+	mux.HandleFunc("POST /api/v1/daemon/upgrade", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.upgrades++
+		if f.upgradeErr != "" {
+			http.Error(w, f.upgradeErr, http.StatusInternalServerError)
+			return
+		}
+		f.version = f.upgradeTo
+		f.exeChanged = false
+	})
+	mux.HandleFunc("DELETE /api/v1/workspaces/{wid}/terminals/{tid}", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.closedTerms++
+		f.mu.Unlock()
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func waitUpgradeDone(t *testing.T, a *app, tt *ui.Tester) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		tt.Frame()
+		if !a.daemonUpgrading {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("升级 10 秒没有结束")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestOutdatedDaemonOffersUpgradeWithoutInterruptingSessions(t *testing.T) {
+	fd := &fakeDaemon{version: "0.0.1", handoff: 1, upgradeTo: applicationVersion()}
+	srv := fd.serve(t)
+
+	a := newTestWorkbench()
+	a.cli = client.New(srv.URL)
+	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+	tt := ui.NewTester(a.view, 1100, 700)
+
+	// 版本一致时不出现升级入口。
+	a.setDaemonInfo(client.HealthInfo{Version: applicationVersion(), Handoff: 1})
+	tt.Frame()
+	if tt.HasText("升级 daemon") {
+		t.Fatalf("daemon 和应用同版本时不应提示升级")
+	}
+
+	a.setDaemonInfo(client.HealthInfo{Version: "0.0.1", Handoff: 1})
+	tt.Frame()
+	oldView := a.termViews[termKey("s-1", "agent")]
+	if err := tt.Click("升级 daemon"); err != nil {
+		t.Fatalf("daemon 版本落后时侧栏应有升级入口: %v（文本 %q）", err, tt.Texts())
+	}
+	if !tt.HasText("升级后台 daemon") || !strings.Contains(strings.Join(tt.Texts(), "\n"), "不会中断终端会话") {
+		t.Fatalf("确认弹窗应说明不会中断会话，文本: %q", tt.Texts())
+	}
+	if err := tt.Click("升级"); err != nil {
+		t.Fatal(err)
+	}
+	waitUpgradeDone(t, a, tt)
+
+	if fd.upgrades != 1 {
+		t.Fatalf("应向 daemon 发一次升级请求，实际 %d 次", fd.upgrades)
+	}
+	if a.daemonVersion != applicationVersion() || a.daemonOutdated() {
+		t.Fatalf("升级后 daemon 版本 = %q，仍被认为落后", a.daemonVersion)
+	}
+	if cur := a.termViews[termKey("s-1", "agent")]; cur == oldView {
+		t.Fatalf("升级后应丢掉旧的终端连接，换成重新连接的视图")
+	}
+	tt.Frame()
+	if tt.HasText("升级 daemon") {
+		t.Fatalf("升级完成后入口应消失")
+	}
+}
+
+func TestDaemonUpgradeFailureKeepsOfferAndReportsReason(t *testing.T) {
+	fd := &fakeDaemon{version: "0.0.1", handoff: 1, upgradeErr: "终端 ws-1/agent 无法交接"}
+	srv := fd.serve(t)
+
+	a := newTestWorkbench()
+	a.cli = client.New(srv.URL)
+	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+	tt := ui.NewTester(a.view, 1100, 700)
+	a.setDaemonInfo(client.HealthInfo{Version: "0.0.1", Handoff: 1})
+	tt.Frame()
+
+	a.upgradeDaemon()
+	waitUpgradeDone(t, a, tt)
+	if !a.daemonOutdated() {
+		t.Fatalf("升级失败后仍应提示升级")
+	}
+	if len(a.termViews) != 1 {
+		t.Fatalf("升级失败不应动现有的终端连接")
+	}
+	found := false
+	for _, toast := range a.pendingToasts {
+		if strings.Contains(toast.Description, "无法交接") {
+			found = true
+		}
+	}
+	tt.Frame()
+	if !found && !strings.Contains(strings.Join(tt.Texts(), "\n"), "无法交接") {
+		t.Fatalf("应把 daemon 给的失败原因告诉用户，文本: %q", tt.Texts())
+	}
+}
+
+func TestOldDaemonWithoutHandoffExplainsRestart(t *testing.T) {
+	a := newTestWorkbench()
+	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+	tt := ui.NewTester(a.view, 1100, 700)
+	// 0.4.2 及更早的 daemon：不报版本，也不支持交接。
+	a.setDaemonInfo(client.HealthInfo{})
+	tt.Frame()
+	if err := tt.Click("升级 daemon"); err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Join(tt.Texts(), "\n")
+	if !strings.Contains(text, "重启后台 daemon") || !strings.Contains(text, "会中断所有终端会话") || !tt.HasText("重启 daemon") {
+		t.Fatalf("不支持交接的旧 daemon 应明确告知需要重启且会中断会话，文本: %q", tt.Texts())
+	}
+}
+
+// 连接断开（daemon 重启、升级）不是终端退出：不能触发「干净退出就关标签页」。
+func TestDroppedConnectionIsNotTreatedAsExit(t *testing.T) {
+	fd := &fakeDaemon{version: applicationVersion(), handoff: 1}
+	srv := fd.serve(t)
+
+	a := newTestWorkbench()
+	a.cli = client.New(srv.URL)
+	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+	attachFakeTerm(t, a, "s-1", "t-2", "aux\n")
+	key := termKey("s-1", "t-2")
+	e := a.termViews[key]
+
+	// 断线：没有收到 exit 消息。
+	e.conn = &wsConn{cancel: func() {}}
+	a.terminalConnEnded(key, e.gen, "s-1", "t-2", 0)
+	time.Sleep(100 * time.Millisecond)
+	if n := fd.closedTermsCount(); n != 0 {
+		t.Fatalf("连接断开时向 daemon 发了 %d 次关闭终端的请求", n)
+	}
+	if e.exited || e.autoClosed {
+		t.Fatalf("断线不应被标成退出")
+	}
+	if _, still := a.termViews[key]; still {
+		t.Fatalf("断线的终端视图应被丢掉以便重连")
+	}
+
+	// 真的退出：daemon 发了 exit 0，辅助终端的标签页按原来的行为关掉。
+	attachFakeTerm(t, a, "s-1", "t-2", "aux\n")
+	e = a.termViews[key]
+	e.conn = &wsConn{cancel: func() {}, hasExit: true, exitCode: 0}
+	a.terminalConnEnded(key, e.gen, "s-1", "t-2", 0)
+	if cur := a.termViews[key]; cur != nil && !cur.exited {
+		t.Fatalf("收到 exit 消息的终端应按退出处理")
+	}
+}
+
+func (f *fakeDaemon) closedTermsCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.closedTerms
+}
+
+// 连上需要升级的 daemon：能不中断会话就直接升，不用用户点；只能重启的才弹窗让用户决定。
+func TestConnectingToOutdatedDaemonUpgradesOrAsks(t *testing.T) {
+	t.Run("支持交接的旧版本自动升级", func(t *testing.T) {
+		fd := &fakeDaemon{version: "0.0.1", handoff: 1, upgradeTo: applicationVersion()}
+		srv := fd.serve(t)
+		a := newTestWorkbench()
+		a.cli = client.New(srv.URL)
+		attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+		tt := ui.NewTester(a.view, 1100, 700)
+
+		a.daemonConnected(client.HealthInfo{Version: "0.0.1", Handoff: 1})
+		waitUpgradeDone(t, a, tt)
+		if fd.upgrades != 1 || a.daemonOutdated() || a.daemonUpgradeOpen {
+			t.Fatalf("应不经确认直接升级：请求 %d 次，仍落后=%v，弹窗=%v", fd.upgrades, a.daemonOutdated(), a.daemonUpgradeOpen)
+		}
+	})
+	t.Run("版本相同但程序文件被换掉也要升级", func(t *testing.T) {
+		fd := &fakeDaemon{version: applicationVersion(), handoff: 1, exeChanged: true, upgradeTo: applicationVersion()}
+		srv := fd.serve(t)
+		a := newTestWorkbench()
+		a.cli = client.New(srv.URL)
+		attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+		tt := ui.NewTester(a.view, 1100, 700)
+
+		a.daemonConnected(client.HealthInfo{Version: applicationVersion(), Handoff: 1, ExeChanged: true})
+		waitUpgradeDone(t, a, tt)
+		if fd.upgrades != 1 || a.daemonOutdated() {
+			t.Fatalf("程序文件被换掉的 daemon 应升级：请求 %d 次，仍落后=%v", fd.upgrades, a.daemonOutdated())
+		}
+	})
+	t.Run("不支持交接的只弹窗不动手", func(t *testing.T) {
+		fd := &fakeDaemon{version: "", handoff: 0}
+		srv := fd.serve(t)
+		a := newTestWorkbench()
+		a.cli = client.New(srv.URL)
+		attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+		tt := ui.NewTester(a.view, 1100, 700)
+
+		a.daemonConnected(client.HealthInfo{})
+		tt.Frame()
+		if a.daemonUpgrading || fd.upgrades != 0 || !a.daemonUpgradeOpen {
+			t.Fatalf("需要重启的升级不能自动做：升级中=%v 请求=%d 弹窗=%v", a.daemonUpgrading, fd.upgrades, a.daemonUpgradeOpen)
+		}
+		if !tt.HasText("重启 daemon") {
+			t.Fatalf("应弹窗说明需要重启，文本: %q", tt.Texts())
+		}
+	})
+	t.Run("版本一致且程序文件没变时什么都不做", func(t *testing.T) {
+		a := newTestWorkbench()
+		a.daemonConnected(client.HealthInfo{Version: applicationVersion(), Handoff: 1})
+		if a.daemonOutdated() || a.daemonUpgrading || a.daemonUpgradeOpen {
+			t.Fatalf("不需要升级时不应有任何动作")
+		}
+	})
+}
+
+func TestExeIdentityNoticesReplacedProgram(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "prog")
+	if err := os.WriteFile(path, []byte("v1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := exeIdentity{path: path, info: info}
+	if id.changed() {
+		t.Fatalf("文件没动时不应报已替换")
+	}
+	// 应用更新的做法：写一个新文件再改名盖上去。
+	tmp := filepath.Join(dir, "prog.new")
+	if err := os.WriteFile(tmp, []byte("v2"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		t.Fatal(err)
+	}
+	if !id.changed() {
+		t.Fatalf("文件被替换后应报已替换")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if !id.changed() {
+		t.Fatalf("文件被删除后应报已替换")
+	}
+	if (exeIdentity{}).changed() {
+		t.Fatalf("启动时没取到文件信息就无从判断，不应报已替换")
+	}
+}
