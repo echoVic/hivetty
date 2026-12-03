@@ -580,8 +580,8 @@ func (a *app) dialTermEntry(e *termEntry, wsDir string) {
 			Font:             a.terminalFont(),
 			Padding:          terminal.Padding{X: 10, Y: 8},
 			PaddingColor:     terminal.PaddingExtend,
-			Theme:            parallelTerminalThemeFor(a.activeDark),
-			DarkTheme:        parallelTerminalThemeFor(true),
+			Theme:            a.terminalTheme(),
+			DarkTheme:        a.terminalTheme(),
 			OnClear: func(c terminal.Clear) bool {
 				if c == terminal.ClearScreen {
 					go func() { _ = conn.ClearScreen() }()

@@ -348,7 +348,7 @@ func slicesContains(list []string, target string) bool {
 }
 
 func (a *app) agentSettingsTab(c *ui.Context, t *ui.Theme) {
-	pal := a.palette()
+	pal := a.dialogPalette()
 	if !a.agentScanned && !a.agentScanning {
 		a.scanAgentsAsync()
 	}
@@ -422,7 +422,7 @@ func (a *app) agentSettingsTab(c *ui.Context, t *ui.Theme) {
 }
 
 func (a *app) renderInstalledAgentRow(c *ui.Context, t *ui.Theme, item engine.AgentScanResult) {
-	pal := a.palette()
+	pal := a.dialogPalette()
 	enabled := a.isAgentEnabled(item.Name)
 	accent := agentSettingsAccentFor(pal, item.Name)
 	rowBg := ui.Hex(pal.TerminalBg)
@@ -484,7 +484,7 @@ func (a *app) renderInstalledAgentRow(c *ui.Context, t *ui.Theme, item engine.Ag
 }
 
 func (a *app) renderUninstalledAgentRow(c *ui.Context, t *ui.Theme, item engine.AgentScanResult) {
-	pal := a.palette()
+	pal := a.dialogPalette()
 	ui.Row(c.Key("as-miss-"+item.Name)).FillWidth().Padding(9, 12, 9, 12).Gap(10).AlignItems(ui.Center).
 		Background(ui.Hex(pal.Bg).Alpha(0.7)).Border(1, t.Border).Radius(radiusMd).Children(func() {
 		ui.Box(c).Size(28, 28).Radius(radiusSm).Center().

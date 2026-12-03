@@ -266,18 +266,22 @@ type app struct {
 	collapsedRepos   map[string]bool
 	themeMode        string
 	activeDark       bool
-	diffCommitMsg    string
-	prModalOpen      bool
-	prModalWID       string
-	prTitle          string
-	prBase           string
-	prBody           string
-	prErr            string
-	prSubmitting     bool
-	prMap            map[string]*client.PRStatus
-	prCheckedAt      map[string]time.Time
-	prChecking       map[string]bool
-	detectedMRs      map[string][]reviewLink
+	// 终端配色方案：termScheme 为空表示跟随外观，此时 scheme 为 nil。
+	termScheme        string
+	scheme            *loadedScheme
+	termSchemeOptions []string
+	diffCommitMsg     string
+	prModalOpen       bool
+	prModalWID        string
+	prTitle           string
+	prBase            string
+	prBody            string
+	prErr             string
+	prSubmitting      bool
+	prMap             map[string]*client.PRStatus
+	prCheckedAt       map[string]time.Time
+	prChecking        map[string]bool
+	detectedMRs       map[string][]reviewLink
 
 	win    *mygo.Window
 	ctx    context.Context
@@ -957,7 +961,7 @@ func (a *app) openRenameCurrent() {
 }
 
 func (a *app) renameModal(c *ui.Context, t *ui.Theme) {
-	pal := a.palette()
+	pal := a.dialogPalette()
 	winW, winH := c.Size()
 	maxW := max(float32(320), winW-40)
 	maxH := max(float32(280), winH-40)
@@ -1369,18 +1373,22 @@ func (a *app) view(c *ui.Context) {
 
 	a.registerShortcuts(c)
 
-	if a.sidebarOpen {
-		sp := ui.Split(c.Key("main-split"), &a.leftSize,
-			func() { a.sidebar(c, t) },
-			func() { a.rightColumn(c, t) },
-		).SplitReset(sidebarDefaultWidth).Fill()
-		if sp.Changed() {
-			a.leftSize = clampSidebarWidth(a.leftSize)
-			a.saveLayoutIfChanged()
+	// 主窗口跟随终端配色方案，下面的弹窗跟随外观主题（t）。
+	mt := a.mainTheme(t)
+	ui.Themed(c, mt).Fill().Children(func() {
+		if a.sidebarOpen {
+			sp := ui.Split(c.Key("main-split"), &a.leftSize,
+				func() { a.sidebar(c, mt) },
+				func() { a.rightColumn(c, mt) },
+			).SplitReset(sidebarDefaultWidth).Fill()
+			if sp.Changed() {
+				a.leftSize = clampSidebarWidth(a.leftSize)
+				a.saveLayoutIfChanged()
+			}
+		} else {
+			a.rightColumn(c, mt)
 		}
-	} else {
-		a.rightColumn(c, t)
-	}
+	})
 
 	if a.createOpen {
 		a.newWorkspaceModal(c, t)
@@ -2523,7 +2531,7 @@ func main() {
 			Height:               defaultWindowHeight,
 			MinWidth:             880,
 			MinHeight:            560,
-			BackgroundColor:      paletteFor(a.activeDark).Bg,
+			BackgroundColor:      a.palette().Bg,
 			TitleBarStyle:        mygo.TitleBarHiddenInset,
 			TitleBarHeight:       titleBarHeight,
 			TrafficLightPosition: &mygo.Point{X: 12, Y: 12},

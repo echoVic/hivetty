@@ -223,7 +223,7 @@ func (a *app) commandPaletteModal(c *ui.Context, t *ui.Theme) {
 	if !a.paletteOpen {
 		return
 	}
-	pal := a.palette()
+	pal := a.dialogPalette()
 	items := a.paletteItems(a.paletteQuery)
 	if a.paletteIdx < 0 {
 		a.paletteIdx = 0

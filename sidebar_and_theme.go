@@ -32,7 +32,8 @@ func (a *app) resolveDarkMode(c *ui.Context) bool {
 	return isDark
 }
 
-func (a *app) palette() themePalette {
+// dialogPalette 是弹窗（设置、新建工作区、命令面板等）的配色，只看外观主题。
+func (a *app) dialogPalette() themePalette {
 	if normalizeThemeMode(a.themeMode) == themeModeLight {
 		return lightPalette
 	}

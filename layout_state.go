@@ -161,6 +161,7 @@ type persistedLayout struct {
 	CollapsedRepos  []string                        `json:"collapsed_repos,omitempty"`
 	DiffTreeView    *bool                           `json:"diff_tree_view,omitempty"`
 	ThemeMode       string                          `json:"theme_mode,omitempty"`
+	TerminalScheme  string                          `json:"terminal_scheme,omitempty"`
 	LeftSize        float32                         `json:"left_size,omitempty"`
 	TermFontFamily  string                          `json:"term_font_family,omitempty"`
 	TermFontSize    float32                         `json:"term_font_size,omitempty"`
@@ -284,6 +285,7 @@ func (a *app) snapshotLayout() persistedLayout {
 		CollapsedRepos:  a.sortedCollapsedRepos(),
 		DiffTreeView:    &dt,
 		ThemeMode:       normalizeThemeMode(a.themeMode),
+		TerminalScheme:  a.termScheme,
 		LeftSize:        a.leftSize,
 		TermFontFamily:  strings.TrimSpace(a.termFontFamily),
 		TermFontSize:    a.currentTermFontSize(),
@@ -380,6 +382,12 @@ func (a *app) loadLayoutState() {
 			a.activeDark = false
 		} else if a.themeMode == themeModeDark {
 			a.activeDark = true
+		}
+	}
+	if name := strings.TrimSpace(st.TerminalScheme); name != "" {
+		// 方案读不出来（比如自定义主题文件被删了）就退回跟随外观。
+		if sch, err := loadTermScheme(name); err == nil {
+			a.termScheme, a.scheme = name, sch
 		}
 	}
 	if st.LeftSize > 0 {

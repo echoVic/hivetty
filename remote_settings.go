@@ -212,7 +212,7 @@ func remoteAddressChoices(st client.RemoteStatus) []client.RemoteAddress {
 }
 
 func (a *app) remoteSettingsTab(c *ui.Context, t *ui.Theme) {
-	pal := a.palette()
+	pal := a.dialogPalette()
 	if !a.remoteLoaded && !a.remoteBusy {
 		a.loadRemoteStatus()
 	}
@@ -375,7 +375,7 @@ func (a *app) remoteSettingsTab(c *ui.Context, t *ui.Theme) {
 
 // remoteRelayFields 是中继设置：地址、访问密钥和连接状态。
 func (a *app) remoteRelayFields(c *ui.Context, t *ui.Theme) {
-	pal := a.palette()
+	pal := a.dialogPalette()
 	st := a.remoteStatus
 	// 输入框里是草稿；已保存的地址变了（首次加载或保存成功）就把草稿换成新值。
 	if !a.remoteRelaySet || a.remoteRelayFor != st.RelayURL {

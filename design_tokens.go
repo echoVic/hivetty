@@ -343,14 +343,18 @@ func themeSourceFor(mode string) mygo.ThemeSource {
 }
 
 func parallelThemeFor(dark bool) *ui.Theme {
-	pal := paletteFor(dark)
+	return uiThemeForPalette(paletteFor(dark))
+}
+
+// uiThemeForPalette 把一套配色变成控件用的主题。
+func uiThemeForPalette(pal themePalette) *ui.Theme {
 	var t *ui.Theme
-	if dark {
+	if pal.Dark {
 		t = ui.DarkTheme()
 	} else {
 		t = ui.LightTheme()
 	}
-	t.Dark = dark
+	t.Dark = pal.Dark
 	t.Background = ui.Hex(pal.Bg)
 	t.Surface = ui.Hex(pal.Surface)
 	t.SurfaceHover = ui.Hex(pal.SurfaceHov)
@@ -373,9 +377,13 @@ func parallelThemeFor(dark bool) *ui.Theme {
 }
 
 func parallelTerminalThemeFor(dark bool) *terminal.Theme {
-	pal := paletteFor(dark)
+	return terminalThemeForPalette(paletteFor(dark))
+}
+
+// terminalThemeForPalette 是 Hivetty 自带配色下终端用的颜色。
+func terminalThemeForPalette(pal themePalette) *terminal.Theme {
 	tt := terminal.DarkTheme()
-	if !dark {
+	if !pal.Dark {
 		tt = terminal.LightTheme()
 	}
 	tt.Background = ui.Hex(pal.TerminalBg)

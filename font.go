@@ -133,7 +133,7 @@ func (a *app) applyTerminalFontAll() {
 }
 
 func (a *app) applyTerminalThemeAll() {
-	th := parallelTerminalThemeFor(a.activeDark)
+	th := a.terminalTheme()
 	for _, entry := range a.termViews {
 		if entry != nil && entry.term != nil {
 			entry.term.SetTheme(th, th)
@@ -169,6 +169,7 @@ func (a *app) openFontModal() {
 	a.paletteOpen = false
 	a.settingsTab = 0
 	a.fontOpen = true
+	a.termSchemeOptions = nil
 	a.ensureFontCatalogLoaded()
 }
 
@@ -277,6 +278,7 @@ func closestLineHeightIdx(lh float32) int {
 
 func (a *app) fontSettingsModal(c *ui.Context, t *ui.Theme) {
 	a.ensureFontCatalogLoaded()
+	a.ensureTermSchemeOptions()
 
 	selected := fontOptionLabel(a.termFontFamily)
 	opts := append([]string(nil), a.fontCatalog...)
@@ -300,7 +302,7 @@ func (a *app) fontSettingsModal(c *ui.Context, t *ui.Theme) {
 		modalW = 540
 	}
 
-	pal := a.palette()
+	pal := a.dialogPalette()
 	winW, winH := c.Size()
 	maxW := max(float32(320), winW-40)
 	maxH := max(float32(280), winH-40)
@@ -351,116 +353,135 @@ func (a *app) fontSettingsModal(c *ui.Context, t *ui.Theme) {
 				return
 			}
 
-			ui.Column(c).FillWidth().Gap(3).Children(func() {
-				ui.Text(c, "字体与排版设置").FontSize(16).FontWeight(uiWeightSemibold)
-				ui.Text(c, "实时应用到全部终端与 Diff 评审视图（⌘+ / ⌘- / ⌘0 快捷缩放）").
-					FontSize(12).TextColor(t.TextMuted)
-			})
-
-			themeIdx := themeModeToIndex(a.themeMode)
-			ui.Field(c, "外观主题", func() {
-				tSeg := ui.Segmented(c.Key("settings-theme-mode"), &themeIdx, "深色", "浅色", "跟随系统").
-					FillEqually().Label("外观主题")
-				if tSeg.Changed() {
-					a.setThemeMode(indexToThemeMode(themeIdx))
-				}
-			})
-
-			ui.Field(c, "等宽字体族", func() {
-				cb := ui.Combobox(c.Key("font-family"), &selected, opts).Label("等宽字体")
-				if cb.Changed() {
-					next := parseFontOption(selected)
-					if next != a.termFontFamily {
-						a.termFontFamily = next
-						a.applyTerminalFontAll()
-					}
-				}
-			})
-
-			ui.Field(c, "终端字号", func() {
-				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-					curSize := a.currentTermFontSize()
-					ui.Button(c.Key("font-dec"), "−").Size(28, 26).Radius(radiusSm).
-						Disabled(curSize <= minTermFontSize).
-						OnClick(func() { a.applyTermZoom(terminal.Zoom{Steps: -1}) })
-					ui.Text(c, formatFontSizePt(curSize)).FontSize(13).Font(uiMonoFontFamily).
-						FontFeatures("tnum").FontWeight(uiWeightMedium).Width(62).Center()
-					ui.Button(c.Key("font-inc"), "+").Size(28, 26).Radius(radiusSm).
-						Disabled(curSize >= maxTermFontSize).
-						OnClick(func() { a.applyTermZoom(terminal.Zoom{Steps: 1}) })
-					ui.Spacer(c)
-					ui.Button(c.Key("font-size-reset"), "重置 "+formatFontSizePt(defaultTermFontSize)).Height(26).Radius(radiusSm).FontSize(11).
-						Disabled(curSize == defaultTermFontSize).
-						OnClick(func() { a.applyTermZoom(terminal.Zoom{Reset: true}) })
-				})
-			})
-
-			ui.Field(c, "行高", func() {
-				seg := ui.Segmented(c.Key("font-lh"), &lhIdx, "紧凑 1.00", "舒适 1.06", "宽松 1.16").
-					FillEqually().Label("终端行高")
-				if seg.Changed() && lhIdx >= 0 && lhIdx < len(termLineHeightPresets) {
-					a.termLineHeight = termLineHeightPresets[lhIdx]
-					a.applyTerminalFontAll()
-				}
-			})
-
-			ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Toggle(c.Key("font-lig"), &ligOn, "启用编码连字 (=> != ->)").FontSize(12)
-				if ligOn != a.currentTermLigatures() {
-					a.termLigaturesOff = !ligOn
-					a.applyTerminalFontAll()
-				}
-				ui.Toggle(c.Key("font-thicken"), &thicken, "字体加粗平滑 (macOS)").FontSize(12)
-				if thicken != a.currentTermThicken() {
-					a.termFontThickenOff = !thicken
-					a.applyTerminalFontAll()
-				}
-			})
-
-			pal := a.palette()
-			ui.Column(c).FillWidth().Background(ui.Hex(pal.TerminalBg)).Border(1, t.Border).Radius(radiusMd).
-				Padding(10, 12, 10, 12).Gap(2).Children(func() {
-				line1 := ui.Text(c, "func hivetty() => state != nil && 0O1lI").
-					Font(a.codeFontFamily()).FontSize(a.currentTermFontSize()).
-					LineHeight(curLH).TextColor(ui.Hex(pal.Text))
-				line2 := ui.Text(c, "终端与 Diff 实时预览 · 清晰区分 0/O 与 1/l/I").
-					Font(a.codeFontFamily()).FontSize(a.currentTermFontSize()).
-					LineHeight(curLH).TextColor(t.TextMuted)
-				if !a.currentTermLigatures() {
-					line1.FontFeatures("calt=0", "liga=0", "dlig=0")
-					line2.FontFeatures("calt=0", "liga=0", "dlig=0")
-				}
-			})
-
-			ui.Column(c).FillWidth().BorderWidth(1, 0, 0, 0).BorderColor(t.Border).
-				Padding(12, 0, 0, 0).Gap(8).Children(func() {
-				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Column(c).Grow(1).Gap(2).Children(func() {
-						ui.Text(c, "软件更新").FontSize(13).FontWeight(uiWeightSemibold)
-						ui.Textf(c, "当前版本 Hivetty v%s", applicationVersion()).FontSize(11).
-							Font(uiMonoFontFamily).FontFeatures("tnum").TextColor(t.TextMuted)
+			// 内容超出窗口高度时在这块区域内滚动，底部的「完成」始终看得到。
+			ui.Scroll(c.Key("font-settings-scroll")).MaxHeight(max(float32(160), maxH-130)).FillWidth().Children(func() {
+				ui.Column(c).FillWidth().Padding(0, 12, 0, 0).Gap(14).Children(func() {
+					ui.Column(c).FillWidth().Gap(3).Children(func() {
+						ui.Text(c, "字体与排版设置").FontSize(16).FontWeight(uiWeightSemibold)
+						ui.Text(c, "实时应用到全部终端与 Diff 评审视图（⌘+ / ⌘- / ⌘0 快捷缩放）").
+							FontSize(12).TextColor(t.TextMuted)
 					})
-					ui.Button(c.Key("update-check"), "检查更新…").Height(26).Radius(radiusSm).FontSize(11).
-						OnClick(a.checkForUpdates)
-				})
-				if a.updatePrefs.enabled {
-					autoChecks := a.updatePrefs.automaticChecks
-					autoDownloads := a.updatePrefs.automaticDownloads
-					ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
-						ui.Toggle(c.Key("update-auto-check"), &autoChecks, "自动检查更新").FontSize(12)
-						if autoChecks != a.updatePrefs.automaticChecks {
-							a.setAutomaticChecks(autoChecks)
-						}
-						ui.Toggle(c.Key("update-auto-download"), &autoDownloads, "自动下载并安装").FontSize(12).
-							Disabled(!a.updatePrefs.automaticChecks)
-						if autoDownloads != a.updatePrefs.automaticDownloads {
-							a.setAutomaticDownloads(autoDownloads)
+
+					themeIdx := themeModeToIndex(a.themeMode)
+					ui.Field(c, "外观主题", func() {
+						tSeg := ui.Segmented(c.Key("settings-theme-mode"), &themeIdx, "深色", "浅色", "跟随系统").
+							FillEqually().Label("外观主题")
+						if tSeg.Changed() {
+							a.setThemeMode(indexToThemeMode(themeIdx))
 						}
 					})
-				} else {
-					ui.Text(c, "开发构建或只读目录无法自动更新，请从 GitHub Release 安装正式版").
-						FontSize(11).TextColor(t.TextMuted)
-				}
+
+					scheme := termSchemeLabel(a.termScheme)
+					ui.Field(c, "终端配色方案", func() {
+						cb := ui.Combobox(c.Key("term-scheme"), &scheme, a.termSchemeOptions).Label("终端配色方案")
+						if cb.Changed() {
+							if err := a.setTermScheme(parseTermSchemeLabel(scheme)); err != nil {
+								a.notify("配色方案读取失败：" + err.Error())
+							}
+						}
+						ui.Text(c, "侧栏、标签栏和各面板跟随终端配色方案；外观主题只影响设置这类弹窗。").
+							FontSize(11).TextColor(t.TextMuted)
+					})
+
+					ui.Field(c, "等宽字体族", func() {
+						cb := ui.Combobox(c.Key("font-family"), &selected, opts).Label("等宽字体")
+						if cb.Changed() {
+							next := parseFontOption(selected)
+							if next != a.termFontFamily {
+								a.termFontFamily = next
+								a.applyTerminalFontAll()
+							}
+						}
+					})
+
+					ui.Field(c, "终端字号", func() {
+						ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+							curSize := a.currentTermFontSize()
+							ui.Button(c.Key("font-dec"), "−").Size(28, 26).Radius(radiusSm).
+								Disabled(curSize <= minTermFontSize).
+								OnClick(func() { a.applyTermZoom(terminal.Zoom{Steps: -1}) })
+							ui.Text(c, formatFontSizePt(curSize)).FontSize(13).Font(uiMonoFontFamily).
+								FontFeatures("tnum").FontWeight(uiWeightMedium).Width(62).Center()
+							ui.Button(c.Key("font-inc"), "+").Size(28, 26).Radius(radiusSm).
+								Disabled(curSize >= maxTermFontSize).
+								OnClick(func() { a.applyTermZoom(terminal.Zoom{Steps: 1}) })
+							ui.Spacer(c)
+							ui.Button(c.Key("font-size-reset"), "重置 "+formatFontSizePt(defaultTermFontSize)).Height(26).Radius(radiusSm).FontSize(11).
+								Disabled(curSize == defaultTermFontSize).
+								OnClick(func() { a.applyTermZoom(terminal.Zoom{Reset: true}) })
+						})
+					})
+
+					ui.Field(c, "行高", func() {
+						seg := ui.Segmented(c.Key("font-lh"), &lhIdx, "紧凑 1.00", "舒适 1.06", "宽松 1.16").
+							FillEqually().Label("终端行高")
+						if seg.Changed() && lhIdx >= 0 && lhIdx < len(termLineHeightPresets) {
+							a.termLineHeight = termLineHeightPresets[lhIdx]
+							a.applyTerminalFontAll()
+						}
+					})
+
+					ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+						ui.Toggle(c.Key("font-lig"), &ligOn, "启用编码连字 (=> != ->)").FontSize(12)
+						if ligOn != a.currentTermLigatures() {
+							a.termLigaturesOff = !ligOn
+							a.applyTerminalFontAll()
+						}
+						ui.Toggle(c.Key("font-thicken"), &thicken, "字体加粗平滑 (macOS)").FontSize(12)
+						if thicken != a.currentTermThicken() {
+							a.termFontThickenOff = !thicken
+							a.applyTerminalFontAll()
+						}
+					})
+
+					// 预览用终端实际的配色，换方案时这里跟着变。
+					termPal := a.palette()
+					ui.Column(c).FillWidth().Background(ui.Hex(termPal.TerminalBg)).Border(1, t.Border).Radius(radiusMd).
+						Padding(10, 12, 10, 12).Gap(2).Children(func() {
+						line1 := ui.Text(c, "func hivetty() => state != nil && 0O1lI").
+							Font(a.codeFontFamily()).FontSize(a.currentTermFontSize()).
+							LineHeight(curLH).TextColor(ui.Hex(termPal.Text))
+						line2 := ui.Text(c, "终端与 Diff 实时预览 · 清晰区分 0/O 与 1/l/I").
+							Font(a.codeFontFamily()).FontSize(a.currentTermFontSize()).
+							LineHeight(curLH).TextColor(ui.Hex(termPal.Muted))
+						if !a.currentTermLigatures() {
+							line1.FontFeatures("calt=0", "liga=0", "dlig=0")
+							line2.FontFeatures("calt=0", "liga=0", "dlig=0")
+						}
+					})
+
+					ui.Column(c).FillWidth().BorderWidth(1, 0, 0, 0).BorderColor(t.Border).
+						Padding(12, 0, 0, 0).Gap(8).Children(func() {
+						ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+							ui.Column(c).Grow(1).Gap(2).Children(func() {
+								ui.Text(c, "软件更新").FontSize(13).FontWeight(uiWeightSemibold)
+								ui.Textf(c, "当前版本 Hivetty v%s", applicationVersion()).FontSize(11).
+									Font(uiMonoFontFamily).FontFeatures("tnum").TextColor(t.TextMuted)
+							})
+							ui.Button(c.Key("update-check"), "检查更新…").Height(26).Radius(radiusSm).FontSize(11).
+								OnClick(a.checkForUpdates)
+						})
+						if a.updatePrefs.enabled {
+							autoChecks := a.updatePrefs.automaticChecks
+							autoDownloads := a.updatePrefs.automaticDownloads
+							ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
+								ui.Toggle(c.Key("update-auto-check"), &autoChecks, "自动检查更新").FontSize(12)
+								if autoChecks != a.updatePrefs.automaticChecks {
+									a.setAutomaticChecks(autoChecks)
+								}
+								ui.Toggle(c.Key("update-auto-download"), &autoDownloads, "自动下载并安装").FontSize(12).
+									Disabled(!a.updatePrefs.automaticChecks)
+								if autoDownloads != a.updatePrefs.automaticDownloads {
+									a.setAutomaticDownloads(autoDownloads)
+								}
+							})
+						} else {
+							ui.Text(c, "开发构建或只读目录无法自动更新，请从 GitHub Release 安装正式版").
+								FontSize(11).TextColor(t.TextMuted)
+						}
+					})
+
+				})
 			})
 
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {

@@ -24,7 +24,7 @@
 - **终端 MR / PR 智能链接清洗与便捷直达**：在流式终端输出进入终端网格前实时清洗误吞中文标点或反引号的 OSC 8 超链接，按住 `⌘` 悬停时在底部自动浮出真实目标预览胶囊；同时自动识别 GitLab / GitHub / Gitee / Bitbucket 的 MR 与 PR 链接，在终端顶栏、侧栏卡片与 Diff 底栏常驻可点击与右键打开 / 复制 / 内置 WebView 预览入口。
 - **持久化 Daemon、无损重连与 Session Restore**：终端 PTY 由 `hivettyd` 托管，服务端通过无头 `libghostty-vt`（[engine/vtscreen](engine/vtscreen)）维护完整虚拟屏状态；GUI 重启后无损重连不花屏、不丢会话。同时持久化工作区目录、分屏拓扑与 Agent Session ID，整机或 daemon 重启后可通过 `--resume` 一键续接对话。
 - **主流 CLI Coding Agent 自动扫描与零配置 Hooks**：自动扫描本机已安装的 17+ 主流 CLI Coding Agent（Claude Code / Codex / Gemini CLI / OpenCode 等），支持按需开关接入与在终端中一键安装；`hivettyd` 启动时在用户缓存目录生成无侵入 PATH Shims 与 Hooks，原生支持 **OSC 7501 状态协议**（进度条、`blocked` 分类、子任务状态），配合桌面通知与 `⇧⌘U` 一键跳往待处理工作区。
-- **`.hivetty.json` 生命周期、三态外观与贴图直传**：按仓库 `.hivetty.json` / `.hivetty.local.json` 自动执行 `symlink`、`copy` 与异步 `setup` 初始化脚本；支持深色 / 浅色 / 跟随系统三种外观实时切换（含终端配色与轻量单层 Sheet 弹窗）；终端 `⌘V` 粘贴截图自动落盘并插入路径，也支持拖入或粘贴 Finder 文件路径。
+- **`.hivetty.json` 生命周期、三态外观与贴图直传**：按仓库 `.hivetty.json` / `.hivetty.local.json` 自动执行 `symlink`、`copy` 与异步 `setup` 初始化脚本；支持深色 / 浅色 / 跟随系统三种外观实时切换；终端配色方案可单独选择（内置 600 多套方案，不需要安装 Ghostty；自定义方案放在 `~/.config/hivetty/themes/`，一个文件一套，格式同 Ghostty 主题文件），侧栏、标签栏和各面板跟随方案，外观主题只影响设置这类弹窗；终端 `⌘V` 粘贴截图自动落盘并插入路径，也支持拖入或粘贴 Finder 文件路径。
 - **控制面 CLI 与 Stdio MCP Server**：内置 `hivetty ls / split / run / capture / send / wait`（支持 `HIVETTY_WORKSPACE_ID` 上下文自感知与 `--json`）、`hivettyctl` 与标准 JSON-RPC 2.0 `hivetty mcp` 服务端，便于脚本与 Agent 之间直接派活、读屏与协作。
 - **远程访问（手机控制台）**：在「设置 → 远程访问」开启后用手机扫码配对，即可在手机浏览器里查看各工作区状态与 Agent 的最新回复、新建任务、给 Agent 发消息、查看 Diff 并通过或打回。`hivettyd` 内置独立网关，默认关闭，只监听选定的单个地址，每台设备单独配对、可随时移除。可以直连（推荐配合 Tailscale），也可以经自己部署的中继在任何网络下使用，中继上端到端加密。
 
@@ -82,7 +82,7 @@ go run ./cmd/hivettyctl workspaces list             # CLI 查看所有工作区
 | `⇧⌘U` | 跳转到最新未读待处理工作区 |
 | `⇧⌘R` | 重命名当前工作区 |
 | `⌘F` | 在终端、Diff 或文件预览中查找 |
-| `⌘,` | 打开外观主题、字体与排版设置 |
+| `⌘,` | 打开外观主题、终端配色方案、字体与排版设置 |
 | `⌘1` – `⌘9` | 快速切换前 9 个工作区 |
 
 ## 控制面 CLI & `hivettyctl` 常用命令
@@ -205,6 +205,7 @@ hivetty/
 ├── new_workspace_modal.go     新建 Worktree / Agent 工作区弹窗（⇧⌘N）
 ├── session_restore.go         会话快照采集与 --resume 一键恢复
 ├── sidebar_and_theme.go       多仓库分组折叠与浅色 / 深色 / 跟随系统外观切换
+├── terminal_scheme.go         终端配色方案：内置与自定义方案的读取，并由方案推算主窗口界面配色
 ├── agent_settings.go          本机 CLI Coding Agent 扫描列表、接入开关与一键安装弹窗
 ├── palette_and_notify.go      命令面板（⌘P）、通知中心、macOS 原生桌面通知与 Hook 检查
 ├── paste_image.go             剪贴板截图落盘与 Finder 文件路径粘贴

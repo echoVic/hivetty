@@ -228,7 +228,7 @@ func (a *app) newWorkspaceModal(c *ui.Context, t *ui.Theme) {
 	if !a.createOpen {
 		return
 	}
-	pal := a.palette()
+	pal := a.dialogPalette()
 	winW, winH := c.Size()
 	maxW := max(float32(320), winW-40)
 	maxH := max(float32(280), winH-40)
