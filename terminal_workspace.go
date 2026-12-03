@@ -568,7 +568,7 @@ func (a *app) dialTermEntry(e *termEntry, wsDir string) {
 					return
 				}
 				cur.connecting = false
-				cur.err = err.Error()
+				cur.err = trErr(err)
 			})
 			return
 		}
@@ -637,7 +637,7 @@ func (a *app) dialTermEntry(e *termEntry, wsDir string) {
 					return
 				}
 				cur.connecting = false
-				cur.err = err.Error()
+				cur.err = trErr(err)
 			})
 			return
 		}

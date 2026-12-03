@@ -78,7 +78,7 @@ func buildResumeInteractiveCommand(ag Agent, wsName, sessionID, shellBin string)
 		env = append(env, "HIVETTY_PREPARE_ZSH=1")
 	}
 	argv := make([]string, 0, 5+len(baseArgv))
-	argv = append(argv, "/bin/sh", "-c", agentKeepShellScript, "_", shellBin, ag.Name)
+	argv = append(argv, "/bin/sh", "-c", agentKeepShellScript(), "_", shellBin, ag.Name)
 	argv = append(argv, baseArgv...)
 	return argv, env
 }

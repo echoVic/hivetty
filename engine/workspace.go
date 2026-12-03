@@ -446,11 +446,20 @@ func bracketedPaste(text string) []byte {
 	return []byte("\x1b[200~" + text + "\x1b[201~")
 }
 
-const agentKeepShellScript = `trap ':' INT
+// agentKeepShellScript 先跑 Agent，退出后提示一句再回到交互式 Shell。提示按界面语言写。
+func agentKeepShellScript() string {
+	note := `[%s 已退出 (code=%d) · 已回到交互式 Shell，输入 exit 可结束终端]`
+	if englishUI() {
+		note = `[%s exited (code=%d) · back in the interactive shell; type exit to close the terminal]`
+	}
+	return strings.Replace(agentKeepShellTemplate, "{{note}}", note, 1)
+}
+
+const agentKeepShellTemplate = `trap ':' INT
 sh_bin="$1"; ag_name="$2"; shift 2
 "$@"
 ec=$?
-printf '\033[?9;1000;1002;1003;1004;1005;1006;1015;1016l\033[=0;1u\033[>4;0m\033[?25h\r\n\033[2m[%s 已退出 (code=%d) · 已回到交互式 Shell，输入 exit 可结束终端]\033[0m\r\n' "$ag_name" "$ec"
+printf '\033[?9;1000;1002;1003;1004;1005;1006;1015;1016l\033[=0;1u\033[>4;0m\033[?25h\r\n\033[2m{{note}}\033[0m\r\n' "$ag_name" "$ec"
 if [ -n "${HIVETTY_FALLBACK_ZDOTDIR:-}" ]; then
   if [ "${ZDOTDIR+x}" = "x" ]; then
     export HIVETTY_ORIG_ZDOTDIR="$ZDOTDIR"
@@ -482,7 +491,7 @@ func buildInteractiveCommand(ag Agent, wsName, shellBin string) ([]string, []str
 		env = append(env, "HIVETTY_PREPARE_ZSH=1")
 	}
 	argv := make([]string, 0, 5+len(baseArgv))
-	argv = append(argv, "/bin/sh", "-c", agentKeepShellScript, "_", shellBin, ag.Name)
+	argv = append(argv, "/bin/sh", "-c", agentKeepShellScript(), "_", shellBin, ag.Name)
 	argv = append(argv, baseArgv...)
 	return argv, env
 }
@@ -1971,14 +1980,18 @@ func (m *WorkspaceManager) SetReview(wid, verdict, note string) (*Workspace, err
 // FormatSendBack 把批注与打回备注格式化成给 agent 看的 Markdown 文本。
 func FormatSendBack(comments []SendBackComment, note string) string {
 	var b strings.Builder
-	b.WriteString("[hivetty 评审回传] 请根据以下评审意见继续修改：\n")
+	header, oldSide := "[hivetty 评审回传] 请根据以下评审意见继续修改：\n", "（旧版本）"
+	if englishUI() {
+		header, oldSide = "[hivetty review feedback] Please keep working based on the review comments below:\n", " (old version)"
+	}
+	b.WriteString(header)
 	if strings.TrimSpace(note) != "" {
 		b.WriteString("\n" + strings.TrimSpace(note) + "\n")
 	}
 	for _, c := range comments {
 		side := ""
 		if c.Side == "old" {
-			side = "（旧版本）"
+			side = oldSide
 		}
 		fmt.Fprintf(&b, "\n- %s:%d%s\n", c.File, c.Line, side)
 		if sn := strings.TrimSpace(c.Snippet); sn != "" {

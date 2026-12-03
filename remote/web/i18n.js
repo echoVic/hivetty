@@ -95,33 +95,74 @@
     "配对失败，请检查网络后在 Mac 上重新生成二维码。": "Pairing failed. Check the network, then create a new QR code on the Mac.",
   };
 
-  // daemon 发来的固定说法（工作区在做什么、Agent 的名字）。daemon 不知道手机用什么语言，由页面翻译；
-  // 和桌面界面用的是同一批说法（见仓库根目录 i18n.go 的 daemonPhrases）。
-  const DAEMON = {
-    "终端": "Terminal",
-    "等待输入": "waiting for input",
-    "命令执行中": "command running",
-    "终端持续输出中": "terminal is producing output",
-    "终端未初始化": "terminal not initialized",
-    "无活跃终端": "no active terminal",
-    "进程已退出": "process exited",
-    "等待按回车继续": "waiting for Enter to continue",
-    "等待权限确认": "waiting for a permission decision",
-    "等待是否确认": "waiting for a yes / no answer",
-    "等待授权确认": "waiting for authorization",
-    "等待信任目录确认": "waiting to trust the folder",
-    "等待在选项中确认": "waiting for a choice",
-  };
-  const DAEMON_PREFIXES = [["运行中: ", "running: "], ["疑似", "probably "], ["重命名为 ", "renamed to "]];
+  // daemon 发来的话（工作区状态说明、错误、Agent 名）。daemon 不知道手机用什么语言，由页面翻译。
+  // 译文表 HV_DAEMON_TEXTS 在 daemon_texts.js 里，由 daemontext/english.go 生成，和桌面界面共用；
+  // 键是 daemon 代码里的格式串，%s %d %q %v %w 处可以是任意内容，%s %v %w 处的内容再翻译一次。
+  const VERB = /%(?:%|[-+# 0]*\d*(?:\.\d+)?[a-zA-Z])/g;
+  const HAN = /[\u3400-\u9fff]/;
+  let patterns = null;
 
-  // td 翻译 daemon 发来的一句话；不是固定说法的原样返回。
-  function daemonText(s, en) {
-    if (!en || !s) return s;
-    if (Object.prototype.hasOwnProperty.call(DAEMON, s)) return DAEMON[s];
-    for (const [zh, e] of DAEMON_PREFIXES) {
-      if (s.startsWith(zh)) return e + daemonText(s.slice(zh.length), en);
+  function compile() {
+    const table = root.HV_DAEMON_TEXTS || {};
+    const out = [];
+    for (const zh of Object.keys(table)) {
+      let src = '', last = 0, weight = 0;
+      const nested = [];
+      for (const m of zh.matchAll(VERB)) {
+        const lit = zh.slice(last, m.index);
+        src += lit.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        weight += lit.length;
+        if (m[0] === '%%') { src += '%'; weight++; } else { src += '([\\s\\S]*?)'; nested.push(/[svw]$/.test(m[0])); }
+        last = m.index + m[0].length;
+      }
+      if (!nested.length) continue;
+      const tail = zh.slice(last);
+      src += tail.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      weight += tail.length;
+      // 译文按动词切成几段，中间依次填入参数。
+      const pieces = table[zh].split(VERB);
+      const verbs = table[zh].match(VERB) || [];
+      out.push({ re: new RegExp('^' + src + '$'), pieces, verbs, nested, weight, zh });
+    }
+    out.sort((a, b) => b.weight - a.weight || (a.zh < b.zh ? -1 : a.zh > b.zh ? 1 : 0));
+    return out;
+  }
+
+  function translate(s, depth) {
+    if (depth > 8 || !HAN.test(s)) return s;
+    const table = root.HV_DAEMON_TEXTS || {};
+    if (Object.prototype.hasOwnProperty.call(table, s)) return table[s];
+    patterns = patterns || compile();
+    for (const p of patterns) {
+      const m = p.re.exec(s);
+      if (!m) continue;
+      let out = p.pieces[0], arg = 0;
+      p.verbs.forEach((v, i) => {
+        if (v === '%%') { out += '%'; } else {
+          const g = m[arg + 1];
+          out += p.nested[arg] ? translate(g, depth + 1) : g;
+          arg++;
+        }
+        out += p.pieces[i + 1];
+      });
+      return out;
+    }
+    // 外面又包了一层（如 "HTTP 500: …"）：翻译冒号后面的部分。
+    for (const sep of [': ', '：']) {
+      const i = s.indexOf(sep);
+      if (i >= 0) {
+        const rest = s.slice(i + sep.length);
+        const tail = translate(rest, depth + 1);
+        if (tail !== rest) return s.slice(0, i) + ': ' + tail;
+      }
     }
     return s;
+  }
+
+  // td 翻译 daemon 发来的一句话；不认识的原样返回。
+  function daemonText(s, en) {
+    if (!en || !s || typeof s !== 'string') return s;
+    return translate(s, 0);
   }
 
   function pickLang(tags) {

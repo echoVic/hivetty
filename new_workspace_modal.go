@@ -456,7 +456,7 @@ func (a *app) submitNewWorkspace() {
 		}
 		if err != nil {
 			a.update(func() {
-				a.fErr = err.Error()
+				a.fErr = trErr(err)
 				a.notifyErr(tr("创建工作区失败"), err)
 			})
 			return

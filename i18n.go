@@ -2,10 +2,14 @@ package main
 
 import (
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
 
+	"github.com/echoVic/hivetty/client"
+	"github.com/echoVic/hivetty/daemontext"
+	"github.com/echoVic/hivetty/engine"
 	"github.com/egoist/mygo"
 )
 
@@ -122,42 +126,36 @@ func languageChoiceForTag(tag string) string {
 	return langForTag(tag)
 }
 
-// daemonPhrases 是 daemon 发来的固定状态说明（工作区卡片上「空闲 · 等待输入」的后半句）。
-// daemon 不知道界面用什么语言，这些话由界面在显示时翻译；不在表里的原样显示。
-var daemonPhrases = map[string]string{
-	"等待输入":     "waiting for input",
-	"命令执行中":    "command running",
-	"终端持续输出中":  "terminal is producing output",
-	"终端未初始化":   "terminal not initialized",
-	"无活跃终端":    "no active terminal",
-	"进程已退出":    "process exited",
-	"等待按回车继续":  "waiting for Enter to continue",
-	"等待权限确认":   "waiting for a permission decision",
-	"等待是否确认":   "waiting for a yes / no answer",
-	"等待授权确认":   "waiting for authorization",
-	"等待信任目录确认": "waiting to trust the folder",
-	"等待在选项中确认": "waiting for a choice",
-}
-
-// daemonPrefixes 是带可变内容的那几种：前缀翻译，后面的内容再按 daemonPhrases 查一次。
-var daemonPrefixes = []struct{ zh, en string }{
-	{"运行中: ", "running: "},
-	{"疑似", "probably "},
-	{"重命名为 ", "renamed to "},
-}
-
-// trDaemon 翻译 daemon 发来的一句状态说明。
+// trDaemon 翻译 daemon 发来的一句话（工作区状态说明、通知、错误）。daemon 不知道界面用什么语言，
+// 由界面在显示时翻译；译文表在 daemontext 包里，和手机控制台共用。不在表里的原样显示。
 func trDaemon(s string) string {
-	if currentLang() != langEN || s == "" {
+	if currentLang() != langEN {
 		return s
 	}
-	if en, ok := daemonPhrases[s]; ok {
-		return en
+	return daemontext.ToEnglish(s)
+}
+
+// trErr 是显示给人看的错误文字：daemon 返回的错误按当前语言翻译。
+// 判断错误种类时仍用 err 本身，不要拿这里的文字比较。
+func trErr(err error) string {
+	if err == nil {
+		return ""
 	}
-	for _, p := range daemonPrefixes {
-		if rest, ok := strings.CutPrefix(s, p.zh); ok {
-			return p.en + trDaemon(rest)
-		}
-	}
-	return s
+	return trDaemon(err.Error())
+}
+
+// newGUIClient 是界面连接 daemon 用的客户端：每个请求都带上当前界面语言，
+// daemon 自己写进终端的提示（Agent 退出、评审回传）据此选语言。
+func newGUIClient(addr string) *client.Client {
+	c := client.New(addr)
+	c.HTTP.Transport = uiLangTransport{base: http.DefaultTransport}
+	return c
+}
+
+type uiLangTransport struct{ base http.RoundTripper }
+
+func (t uiLangTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set(engine.UILanguageHeader, currentLang())
+	return t.base.RoundTrip(r)
 }

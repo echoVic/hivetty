@@ -351,8 +351,8 @@ func (a *app) recordNotification(wid, tid, title, body string, at time.Time) {
 }
 
 func (a *app) recordNotificationWithRead(wid, tid, title, body string, at time.Time, read bool) {
-	title = strings.TrimSpace(title)
-	body = strings.TrimSpace(body)
+	title = trDaemon(strings.TrimSpace(title))
+	body = trDaemon(strings.TrimSpace(body))
 	if title == "" && body == "" {
 		return
 	}
@@ -473,11 +473,11 @@ func (a *app) notifyPopoverContent(c *ui.Context, t *ui.Theme) {
 								ui.Text(c, rec.Workspace).FontSize(12).FontWeight(uiWeightSemibold).TextColor(ui.Hex(pal.Text)).SingleLine().Grow(1)
 								ui.Text(c, rec.At.Format("15:04")).FontSize(10).Font(uiMonoFontFamily).FontFeatures("tnum").TextColor(t.TextMuted)
 							})
-							msg := rec.Body
-							if rec.Title != "" && rec.Body != "" && rec.Title != rec.Workspace {
-								msg = rec.Title + ": " + rec.Body
+							title, msg := trDaemon(rec.Title), trDaemon(rec.Body)
+							if title != "" && msg != "" && rec.Title != rec.Workspace {
+								msg = title + ": " + msg
 							} else if msg == "" {
-								msg = rec.Title
+								msg = title
 							}
 							ui.Text(c, msg).FontSize(11).TextColor(t.TextMuted).SingleLine()
 						})
@@ -515,8 +515,8 @@ func (a *app) sendDesktopNotification(wid, title, body string) {
 	if a.skipDial || a.win == nil || !mygo.NotificationsSupported() || a.win.IsFocused() {
 		return
 	}
-	title = strings.TrimSpace(title)
-	body = strings.TrimSpace(body)
+	title = trDaemon(strings.TrimSpace(title))
+	body = trDaemon(strings.TrimSpace(body))
 	if title == "" {
 		title = "Hivetty"
 		if s := a.findWorkspace(wid); s != nil && strings.TrimSpace(s.Name) != "" {

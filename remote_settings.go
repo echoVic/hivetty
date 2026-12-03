@@ -56,7 +56,7 @@ func remoteErrText(action string, err error) string {
 	if strings.Contains(err.Error(), "HTTP 404") {
 		return tr("当前运行的 daemon 还不支持远程访问，请重启 daemon 后再试。")
 	}
-	return action + tr("失败：") + err.Error()
+	return action + tr("失败：") + trErr(err)
 }
 
 func (a *app) loadRemoteStatus() {
@@ -229,7 +229,7 @@ func (a *app) remoteSettingsTab(c *ui.Context, t *ui.Theme) {
 		ui.Text(c, a.remoteErr).FontSize(12).TextColor(ui.Hex(pal.Danger))
 	}
 	if st.ConfigError != "" {
-		ui.Text(c, st.ConfigError).FontSize(12).TextColor(ui.Hex(pal.Warn))
+		ui.Text(c, trDaemon(st.ConfigError)).FontSize(12).TextColor(ui.Hex(pal.Warn))
 	}
 	if !a.remoteLoaded {
 		ui.Text(c, tr("正在读取…")).FontSize(12).TextColor(t.TextMuted)
@@ -305,7 +305,7 @@ func (a *app) remoteSettingsTab(c *ui.Context, t *ui.Theme) {
 	case st.Listening:
 		ui.Textf(c, tr("正在监听 %s"), st.ListenAddr).FontSize(12).TextColor(t.TextMuted)
 	case st.Error != "":
-		ui.Textf(c, tr("暂时无法监听，每 10 秒自动重试：%s"), st.Error).FontSize(12).TextColor(ui.Hex(pal.Warn))
+		ui.Textf(c, tr("暂时无法监听，每 10 秒自动重试：%s"), trDaemon(st.Error)).FontSize(12).TextColor(ui.Hex(pal.Warn))
 	default:
 		ui.Text(c, tr("正在启动监听…")).FontSize(12).TextColor(t.TextMuted)
 	}
@@ -359,7 +359,7 @@ func (a *app) remoteSettingsTab(c *ui.Context, t *ui.Theme) {
 	for _, dev := range st.Devices {
 		ui.Row(c.Key("remote-dev-" + dev.ID)).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Column(c).Grow(1).Gap(1).Children(func() {
-				ui.Text(c, dev.Name).FontSize(12)
+				ui.Text(c, trDaemon(dev.Name)).FontSize(12)
 				used := tr("尚未使用")
 				if !dev.LastUsedAt.IsZero() {
 					used = tr("最近使用 ") + dev.LastUsedAt.Local().Format("01-02 15:04")
@@ -408,7 +408,7 @@ func (a *app) remoteRelayFields(c *ui.Context, t *ui.Theme) {
 	case st.RelayConnected:
 		ui.Text(c, tr("已连接中继")).FontSize(12).TextColor(t.TextMuted)
 	case st.RelayError != "":
-		ui.Textf(c, tr("中继未连接，正在自动重试：%s"), st.RelayError).FontSize(12).TextColor(ui.Hex(pal.Warn))
+		ui.Textf(c, tr("中继未连接，正在自动重试：%s"), trDaemon(st.RelayError)).FontSize(12).TextColor(ui.Hex(pal.Warn))
 	default:
 		ui.Text(c, tr("正在连接中继…")).FontSize(12).TextColor(t.TextMuted)
 	}

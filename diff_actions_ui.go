@@ -211,7 +211,7 @@ func (a *app) createPullRequestAction() {
 		a.update(func() {
 			a.prSubmitting = false
 			if err != nil {
-				a.prErr = err.Error()
+				a.prErr = trErr(err)
 				return
 			}
 			a.prModalOpen = false

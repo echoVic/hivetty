@@ -1,9 +1,12 @@
 package main
 
 import (
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -14,6 +17,7 @@ import (
 	"testing"
 	"unicode"
 
+	"github.com/echoVic/hivetty/engine"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -272,5 +276,43 @@ func TestDaemonPhrasesAreTranslatedForDisplay(t *testing.T) {
 		if got := trDaemon(in); got != want {
 			t.Errorf("trDaemon(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// daemon 返回的错误按界面语言显示；界面每个请求都告诉 daemon 当前语言（daemon 写进终端的提示据此选语言）。
+func TestDaemonErrorsShowInUILanguage(t *testing.T) {
+	var langs []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		langs = append(langs, r.Header.Get(engine.UILanguageHeader))
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"bad_request","message":"重启主终端: 启动终端: pty: argv 为空"}`))
+	}))
+	defer srv.Close()
+	c := newGUIClient(srv.URL)
+
+	_, err := c.RenameWorkspace("w1", "x")
+	if got := trErr(err); got != "重启主终端: 启动终端: pty: argv 为空" {
+		t.Fatalf("中文界面下应原样显示，实际 %q", got)
+	}
+	useEnglish(t)
+	_, err = c.RenameWorkspace("w1", "x")
+	if got, want := trErr(err), "Restarting the main terminal: Starting the terminal: pty: argv is empty"; got != want {
+		t.Fatalf("trErr = %q, want %q", got, want)
+	}
+	if !slices.Equal(langs, []string{"zh", "en"}) {
+		t.Fatalf("请求头里的界面语言 = %q", langs)
+	}
+
+	a := newTestWorkbench()
+	a.notifyErr(tr("重命名失败"), err)
+	a.notifyErr(tr("重命名失败"), errors.New("工作区 w9 已合并"))
+	if n := len(a.pendingToasts); n != 2 {
+		t.Fatalf("应有 2 条提示，实际 %d", n)
+	}
+	if got := a.pendingToasts[1].Title + " / " + a.pendingToasts[1].Description; got != "Rename failed / Workspace w9 is already merged" {
+		t.Fatalf("提示 = %q", got)
+	}
+	if trErr(nil) != "" {
+		t.Fatalf("trErr(nil) 应为空")
 	}
 }

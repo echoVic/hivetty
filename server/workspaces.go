@@ -841,7 +841,17 @@ func NewStandaloneMux(orch *engine.Orchestrator, wm *engine.WorkspaceManager, ex
 	for _, add := range extra {
 		add(mux)
 	}
-	return mux
+	return withUILanguage(mux)
+}
+
+// withUILanguage 记下界面通过请求头告诉 daemon 的界面语言（见 engine.SetUILanguage）。
+func withUILanguage(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if lang := r.Header.Get(engine.UILanguageHeader); lang != "" {
+			engine.SetUILanguage(lang)
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // serveTerminalWS 把一个终端 PTY 通过 WebSocket 双向转发：

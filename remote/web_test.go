@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -240,9 +241,6 @@ func TestWebConsoleStringsAllHaveEnglish(t *testing.T) {
 	if len(missing) > 0 {
 		t.Errorf("这些文字在 i18n.js 里没有英文：%q", missing)
 	}
-	for _, m := range regexp.MustCompile(`(?m)^    ("(?:[^"\\]|\\.)*"): "`).FindAllStringSubmatch(table[strings.Index(table, "const DAEMON = {"):strings.Index(table, "const DAEMON_PREFIXES")], -1) {
-		used[m[1][1:len(m[1])-1]] = true // daemon 发来的说法，经 td() 翻译
-	}
 	for zh, e := range en {
 		if !used[zh] {
 			t.Errorf("i18n.js 里的 %q 页面已经不用了，请删掉", zh)
@@ -263,8 +261,9 @@ func TestWebConsoleStringsAllHaveEnglish(t *testing.T) {
 		}
 	}
 	html := readAsset(t, "index.html")
-	if strings.Index(html, `src="i18n.js"`) < 0 || strings.Index(html, `src="i18n.js"`) > strings.Index(html, `src="app.js"`) {
-		t.Fatal("index.html 应在 app.js 之前加载 i18n.js")
+	order := []int{strings.Index(html, `src="daemon_texts.js"`), strings.Index(html, `src="i18n.js"`), strings.Index(html, `src="app.js"`)}
+	if order[0] < 0 || !slices.IsSorted(order) {
+		t.Fatal("index.html 应依次加载 daemon_texts.js、i18n.js、app.js")
 	}
 }
 
@@ -279,11 +278,11 @@ func TestWebConsoleLanguageFollowsThePhone(t *testing.T) {
 		t.Fatal(err)
 	}
 	for langs, want := range map[string]string{
-		"zh-CN,en": "zh|新建任务|feat/login 分支|等待输入|运行中: npm test|终端|需要写权限",
-		"zh-Hant":  "zh|新建任务|feat/login 分支|等待输入|运行中: npm test|终端|需要写权限",
-		"en-US,zh": "en|New task|feat/login 分支|waiting for input|running: npm test|Terminal|需要写权限",
-		"ja-JP":    "en|New task|feat/login 分支|waiting for input|running: npm test|Terminal|需要写权限",
-		"":         "zh|新建任务|feat/login 分支|等待输入|运行中: npm test|终端|需要写权限",
+		"zh-CN,en": "zh|新建任务|feat/login 分支|等待输入|运行中: npm test|终端|需要写权限|执行中 (42%)|重启主终端: 启动终端: pty: argv 为空|工作区不存在: 未知仓库|HTTP 500: 内容过长",
+		"zh-Hant":  "zh|新建任务|feat/login 分支|等待输入|运行中: npm test|终端|需要写权限|执行中 (42%)|重启主终端: 启动终端: pty: argv 为空|工作区不存在: 未知仓库|HTTP 500: 内容过长",
+		"en-US,zh": "en|New task|feat/login 分支|waiting for input|running: npm test|Terminal|需要写权限|working (42%)|Restarting the main terminal: Starting the terminal: pty: argv is empty|Workspace not found: unknown repository|HTTP 500: The content is too long",
+		"ja-JP":    "en|New task|feat/login 分支|waiting for input|running: npm test|Terminal|需要写权限|working (42%)|Restarting the main terminal: Starting the terminal: pty: argv is empty|Workspace not found: unknown repository|HTTP 500: The content is too long",
+		"":         "zh|新建任务|feat/login 分支|等待输入|运行中: npm test|终端|需要写权限|执行中 (42%)|重启主终端: 启动终端: pty: argv 为空|工作区不存在: 未知仓库|HTTP 500: 内容过长",
 	} {
 		out, err := exec.Command(node, filepath.Join("testdata", "i18n_check.js"), js, langs).CombinedOutput()
 		if got := strings.TrimSpace(string(out)); err != nil || got != want {

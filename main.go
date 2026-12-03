@@ -328,7 +328,7 @@ func (a *app) notify(message string) {
 func (a *app) notifyErr(title string, err error) {
 	a.pendingToasts = append(a.pendingToasts, ui.Toast{
 		Title:       title,
-		Description: err.Error(),
+		Description: trErr(err),
 		Type:        "error",
 	})
 }
@@ -480,7 +480,7 @@ func (a *app) connect() {
 			a.update(func() {
 				a.connecting = false
 				a.connOK = false
-				a.errMsg = err.Error()
+				a.errMsg = trErr(err)
 			})
 			return
 		}
@@ -491,7 +491,7 @@ func (a *app) connect() {
 			a.update(func() {
 				a.connecting = false
 				a.connOK = false
-				a.errMsg = lerr.Error()
+				a.errMsg = trErr(lerr)
 			})
 			return
 		}
@@ -610,7 +610,7 @@ func (a *app) startPolling(ctx context.Context) {
 			if err != nil {
 				if a.connOK {
 					a.connOK = false
-					a.errMsg = err.Error()
+					a.errMsg = trErr(err)
 					a.win.Invalidate()
 				}
 				return
@@ -1032,7 +1032,7 @@ func (a *app) submitRename() {
 		updated, err := a.cli.RenameWorkspace(sid, name)
 		a.update(func() {
 			if err != nil {
-				a.renameErr = err.Error()
+				a.renameErr = trErr(err)
 				return
 			}
 			a.renameOpen = false
@@ -2390,7 +2390,7 @@ func main() {
 	repoDir := resolveRepoDir(repoArg, layoutPath)
 	homeDir, _ := os.UserHomeDir()
 	a := &app{
-		cli:                   client.New(addr),
+		cli:                   newGUIClient(addr),
 		listenAddr:            addr,
 		repoDir:               repoDir,
 		homeDir:               homeDir,
