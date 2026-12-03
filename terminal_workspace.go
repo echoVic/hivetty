@@ -610,10 +610,7 @@ func (a *app) dialTermEntry(e *termEntry, wsDir string) {
 			OnBell: func() {
 				a.handleTerminalAlert(sid, tid, "", "终端提醒", false)
 			},
-			OnZoom: func(z terminal.Zoom) bool {
-				a.applyTermZoom(z)
-				return true
-			},
+			OnZoom: a.onTerminalZoom,
 			OnExit: func(code int) {
 				a.update(func() {
 					cur, ok := a.termViews[key]

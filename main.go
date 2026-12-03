@@ -1434,6 +1434,12 @@ func (a *app) registerShortcuts(c *ui.Context) {
 	c.OnWindowShortcut(ui.Cmd, ui.KeyComma, func() {
 		a.openFontModal()
 	})
+	// ⌘= / ⌘- / ⌘0 是菜单项的快捷键，macOS 会先交给菜单，这里不重复绑。
+	// 带 Shift 的 ⌘+ 菜单项表达不了（一个菜单项只有一个快捷键），以前靠终端组件自己的
+	// 按键绑定；现在组件的缩放不接了（见 onTerminalZoom），所以单独绑这一个。
+	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyEqual, func() {
+		a.applyTermZoom(terminal.Zoom{Steps: 1})
+	})
 	c.OnWindowShortcut(ui.Cmd, ui.KeyP, func() {
 		a.openCommandPalette()
 	})

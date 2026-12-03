@@ -155,6 +155,16 @@ func (a *app) applyTermZoom(z terminal.Zoom) {
 	a.applyTerminalFontAll()
 }
 
+// onTerminalZoom 接住终端组件报上来的缩放，但不改字号。
+//
+// 组件把「按住 ⌘ 滚动」也算缩放，触控板每滚 40 像素一级：放大字体后只要按着 ⌘ 时
+// 手指滑一下，字号就在一瞬间被连续缩到最小，看起来像自己变了回去。
+// 组件报上来的缩放分不出是滚动还是按键，所以这里一律不接，返回 true 让它也别自己改；
+// 字号只由 ⌘= / ⌘- / ⌘0（菜单项的快捷键）、⌘+（registerShortcuts）与设置里的按钮来调。
+func (a *app) onTerminalZoom(terminal.Zoom) bool {
+	return true
+}
+
 func (a *app) resetFontSettings() {
 	a.termFontFamily = ""
 	a.termFontSize = defaultTermFontSize
