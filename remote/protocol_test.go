@@ -110,12 +110,17 @@ func TestServeHandshakeThenRequestsAndEvents(t *testing.T) {
 	c := newMemConn(64)
 	startServe(t, c, ServeOptions{
 		ServerVersion: "0.4.0",
+		ServerName:    "家里的 Mac mini",
 		Subscribe:     func() (<-chan Event, func()) { return events, func() {} },
 	})
 	ready := hello(c, t)
 	server, _ := ready["server"].(map[string]any)
 	if ready["type"] != "ready" || ready["v"] != float64(1) || server["version"] != "0.4.0" {
 		t.Fatalf("握手成功应返回 ready: %v", ready)
+	}
+	// 手机靠这个名字区分配对过的多台 Mac。
+	if server["name"] != "家里的 Mac mini" {
+		t.Fatalf("ready 应带上这台 Mac 的名字: %v", server)
 	}
 	if _, ok := ready["features"].([]any); !ok {
 		t.Fatalf("ready 应带 features 数组: %v", ready)

@@ -142,6 +142,7 @@ type Gateway struct {
 	store      *Store
 	backend    Backend
 	version    string
+	name       string // 这台 Mac 给人看的名字，握手时告诉手机
 	reg        *connRegistry
 	pairLimit  *hitLimiter
 	authLimit  *hitLimiter
@@ -162,7 +163,7 @@ type Gateway struct {
 
 func newGateway(store *Store, backend Backend, version string) *Gateway {
 	g := &Gateway{
-		store: store, backend: backend, version: version,
+		store: store, backend: backend, version: version, name: computerName(),
 		reg:        &connRegistry{},
 		pairLimit:  newHitLimiter(5, time.Minute),
 		authLimit:  newHitLimiter(10, time.Minute),
@@ -397,6 +398,7 @@ func (g *Gateway) handleWS(connCtx context.Context, w http.ResponseWriter, r *ht
 		Dispatcher:    &Handlers{Backend: g.backend},
 		Subscribe:     g.backend.Subscribe,
 		ServerVersion: g.version,
+		ServerName:    g.name,
 		OnAuthResult: func(ok bool) {
 			if ok {
 				g.authLimit.reset(ip)

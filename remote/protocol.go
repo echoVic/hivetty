@@ -65,7 +65,9 @@ type ServeOptions struct {
 	Dispatcher    Dispatcher
 	Subscribe     func() (<-chan Event, func()) // 可为 nil
 	ServerVersion string
-	HelloTimeout  time.Duration // 0 表示 5 秒
+	// ServerName 是这台 Mac 给人看的名字，握手通过后告诉手机：同一部手机配对了多台 Mac 时靠它区分。
+	ServerName   string
+	HelloTimeout time.Duration // 0 表示 5 秒
 	// OnAuthResult 在 token 校验后调用，供网关做失败限速；可为 nil。
 	OnAuthResult func(ok bool)
 	// Pair 处理握手之前的配对请求：手机经中继连进来时没有单独的 HTTP 接口可用，
@@ -90,6 +92,7 @@ type inbound struct {
 
 type serverInfo struct {
 	Version string `json:"version"`
+	Name    string `json:"name,omitempty"`
 }
 
 type readyMsg struct {
@@ -208,7 +211,7 @@ func Serve(ctx context.Context, c Conn, o ServeOptions) error {
 	}
 
 	queue := make(chan any, sendQueueSize)
-	queue <- readyMsg{Type: "ready", V: ProtocolVersion, Features: []string{}, Server: serverInfo{Version: o.ServerVersion}}
+	queue <- readyMsg{Type: "ready", V: ProtocolVersion, Features: []string{}, Server: serverInfo{Version: o.ServerVersion, Name: o.ServerName}}
 	go func() {
 		for {
 			select {

@@ -1,7 +1,8 @@
 'use strict';
 (function () {
   const $app = document.getElementById('app');
-  const store = window.localStorage;
+  // macs 是这部手机配对过的 Mac 列表（见 macs.js），当前连的是 macs.current()。
+  const macs = window.HVMacs.open(window.localStorage);
   const STATE_LABEL = { working: '进行中', blocked: '等你确认', done: '已完成', idle: '空闲', error: '出错', exited: '已退出' };
   const REVIEW_LABEL = { approved: '已通过', rejected: '已打回', merged: '已合并' };
   const CONN_LABEL = { online: '已连接', connecting: '连接中…', offline: '已断开，重连中…', away: 'Mac 不在线，重试中…' };
@@ -15,7 +16,8 @@
   const pending = new Map();
   // link 是当前的连接：直连时是一条普通 WebSocket，经中继时是 relay.js 的加密通道，对外接口相同。
   // pendingPair 是经中继配对时还没换成 token 的配对码（直连配对走 POST /pair，不用它）。
-  let link = null, pendingPair = null, nextId = 1, retry = 0, retryTimer = null, detailTimer = null, toastTimer = null;
+  // connGen 每次（重新）连接加一：切换 Mac 后，旧连接迟到的回调凭它认出自己已经过期。
+  let link = null, pendingPair = null, nextId = 1, retry = 0, retryTimer = null, detailTimer = null, toastTimer = null, connGen = 0;
   let detailJSON = '', renderedRoute = '', pollTick = 0, waitSeq = 0;
 
   // h 创建元素。子节点里的字符串一律成为文本节点，daemon 发来的内容不会被当成 HTML 解析。
@@ -55,13 +57,11 @@
     const ua = navigator.userAgent;
     const name = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Android 手机' : '浏览器';
     if (room) {
-      // 经中继配对：这个页面来自中继，配对码不能交给它。先记下房间和 daemon 公钥，
+      // 经中继配对：这个页面来自中继，配对码不能交给它。先登记这台 Mac（房间和 daemon 公钥），
       // 等加密通道建好后在通道里把配对码换成 token（见 connect）。
-      // 已有的 token 只属于原来那台 Mac：链接指向别的房间或公钥时先把它删掉，
-      // 免得配对失败后把它发给链接里的那一方。同一台 Mac 重新配对则留着，失败了还能照旧用。
-      if (store.getItem('hv.room') !== room || store.getItem('hv.pk') !== pk) store.removeItem('hv.token');
-      store.setItem('hv.room', room);
-      store.setItem('hv.pk', pk);
+      // 别的 Mac 的记录原样留着；同一个房间的公钥变了，登记时会把旧 token 作废，
+      // 免得配对失败后把它发给链接里的那一方。
+      macs.enroll(room, pk);
       pendingPair = { code: code, name: name };
       return;
     }
@@ -75,10 +75,40 @@
       return;
     }
     const body = await res.json();
-    store.removeItem('hv.room');
-    store.setItem('hv.token', body.token);
-    store.setItem('hv.device', body.device_id);
-    store.setItem('hv.pk', pk);
+    macs.enroll('', pk);
+    macs.update({ token: body.token, device: body.device_id });
+  }
+
+  // switchMac 切到另一台已配对的 Mac：断开当前连接，清掉上一台的数据，回到列表页重新连。
+  function switchMac(id) {
+    const cur = macs.current();
+    if ((cur && cur.id === id) || !macs.select(id)) return;
+    reconnectFresh();
+  }
+
+  // forgetMac 把当前这台 Mac 从列表里删掉（比如它已经把这部手机移除了），换到剩下的第一台。
+  function forgetMac() {
+    const cur = macs.current();
+    if (!cur) return;
+    macs.remove(cur.id);
+    reconnectFresh();
+  }
+
+  function reconnectFresh() {
+    connGen++;
+    pendingPair = null;
+    clearTimeout(retryTimer);
+    retry = 0;
+    for (const p of pending.values()) { clearTimeout(p.timer); p.reject({ code: 'offline', message: '已切换到另一台 Mac' }); }
+    pending.clear();
+    const old = link;
+    link = null;
+    if (old) old.close();
+    Object.assign(state, { notice: '', list: [], detail: null, diff: null, options: null, drafts: {}, screenOpen: {} });
+    detailJSON = '';
+    if (location.hash && location.hash !== '#/') history.replaceState(null, '', location.pathname);
+    state.route = parseRoute();
+    connect();
   }
 
   function directLink(url, on) {
@@ -93,21 +123,24 @@
     };
   }
 
-  const sendHello = () => link.send({ type: 'hello', v: 1, token: store.getItem('hv.token'), features: [] });
+  const sendHello = () => link.send({ type: 'hello', v: 1, token: (macs.current() || {}).token || '', features: [] });
 
   function connect() {
-    const room = store.getItem('hv.room');
-    if (!store.getItem('hv.token') && !(room && pendingPair)) { state.conn = 'unpaired'; render(); return; }
+    const mac = macs.current(), room = mac ? mac.room : '';
+    const gen = ++connGen;
+    if (!(mac && mac.token) && !(room && pendingPair)) { state.conn = 'unpaired'; render(); return; }
     state.conn = 'connecting';
     render();
     const scheme = location.protocol === 'https:' ? 'wss://' : 'ws://';
     const on = {
       onopen: () => {
+        if (gen !== connGen) return;
         if (pendingPair) link.send({ type: 'pair', code: pendingPair.code, device_name: pendingPair.name });
         else sendHello();
       },
-      onmessage: onMessage,
+      onmessage: (m) => { if (gen === connGen) onMessage(m); },
       onclose: (code) => {
+        if (gen !== connGen) return;
         for (const p of pending.values()) { clearTimeout(p.timer); p.reject({ code: 'offline', message: '连接已断开' }); }
         pending.clear();
         if (state.conn === 'unpaired' || state.conn === 'outdated' || state.conn === 'unsupported') return;
@@ -123,7 +156,7 @@
     if (!room) { link = directLink(scheme + location.host + '/ws', on); return; }
     link = window.HVRelay.connect(Object.assign(on, {
       url: scheme + location.host + '/v1/client/' + encodeURIComponent(room),
-      pk: store.getItem('hv.pk') || '',
+      pk: mac.pk,
       room: room,
       onunsupported: () => {
         state.conn = 'unsupported';
@@ -134,11 +167,17 @@
   }
 
   function onMessage(m) {
-    if (m.type === 'ready') { retry = 0; state.conn = 'online'; refreshAll(); return; }
+    if (m.type === 'ready') {
+      retry = 0;
+      state.conn = 'online';
+      // Mac 在握手里报上自己的名字，记下来用于标题和切换列表。
+      if (m.server && typeof m.server.name === 'string' && m.server.name) macs.update({ name: m.server.name });
+      refreshAll();
+      return;
+    }
     if (m.type === 'paired') {
       pendingPair = null;
-      store.setItem('hv.token', m.token);
-      store.setItem('hv.device', m.device_id);
+      macs.update({ token: m.token, device: m.device_id });
       sendHello();
       return;
     }
@@ -148,7 +187,7 @@
         state.conn = 'unpaired';
         state.notice = m.code === 'rate_limited' ? '尝试次数过多，请一分钟后再试。' : '配对码无效或已过期，请在 Mac 上重新生成。';
       } else if (m.code === 'unauthorized') {
-        store.removeItem('hv.token');
+        macs.update({ token: '', device: '' });
         state.conn = 'unpaired';
         state.notice = '此设备已被移除，请重新配对。';
       } else if (m.code === 'version_unsupported') {
@@ -343,10 +382,25 @@
       main, footer);
   }
 
+  // macTitle 是列表页的标题：当前这台 Mac 的名字；配对过不止一台时是一个下拉框，用来切换。
+  function macTitle() {
+    const cur = macs.current(), all = macs.all();
+    if (!cur) return 'Hivetty';
+    if (all.length < 2) return macs.label(cur);
+    const sel = h('select', { class: 'macs', 'aria-label': '切换 Mac', onchange: (e) => switchMac(e.target.value) },
+      all.map((m) => h('option', { value: m.id, selected: m.id === cur.id }, macs.label(m))));
+    sel.value = cur.id;
+    return sel;
+  }
+
   function viewNotice() {
-    return page('Hivetty', null, h('main', null,
+    const cur = macs.current(), others = macs.all().length > 1;
+    return page(macTitle(), null, h('main', null,
       state.notice ? h('p', { class: 'warn' }, state.notice) : null,
-      state.conn === 'unpaired' ? h('p', { class: 'empty' }, '请在 Mac 上打开 Hivetty → 设置 → 远程访问 → 添加设备，然后用这部手机扫码。') : null));
+      state.conn === 'unpaired' ? h('p', { class: 'empty' }, '请在 Mac 上打开 Hivetty → 设置 → 远程访问 → 添加设备，然后用这部手机扫码。') : null,
+      // 这台配不上了、但还配对着别的 Mac：可以把它从列表里拿掉，上面的下拉框可以切到别的。
+      state.conn === 'unpaired' && cur && others
+        ? h('p', null, h('button', { onclick: forgetMac }, '从列表里移除「' + macs.label(cur) + '」')) : null));
   }
 
   function viewList() {
@@ -368,7 +422,7 @@
       }
     }
     if (!state.list.length) body.push(h('p', { class: 'empty' }, state.conn === 'online' ? '还没有工作区，点右上角新建任务。' : '正在连接…'));
-    return page('Hivetty', null, h('main', null, body), null,
+    return page(macTitle(), null, h('main', null, body), null,
       h('button', { class: 'primary', onclick: () => { location.hash = '#/new'; } }, '新建任务'));
   }
 

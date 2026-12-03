@@ -3,6 +3,8 @@ package remote
 import (
 	"io"
 	"net/http"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -22,6 +24,7 @@ func TestWebAssetsAreServedWithCorrectTypes(t *testing.T) {
 	for path, wantType := range map[string]string{
 		"/app.js":               "javascript",
 		"/relay.js":             "javascript",
+		"/macs.js":              "javascript",
 		"/app.css":              "text/css",
 		"/manifest.webmanifest": "application/manifest+json",
 	} {
@@ -50,7 +53,7 @@ func TestWebAssetsAreServedWithCorrectTypes(t *testing.T) {
 
 // 页面只能用文本节点展示 daemon 发来的内容，并且必须满足 CSP（不能有内联脚本或内联事件）。
 func TestWebAppNeverInjectsHTML(t *testing.T) {
-	for _, name := range []string{"app.js", "relay.js"} {
+	for _, name := range []string{"app.js", "relay.js", "macs.js"} {
 		js := readAsset(t, name)
 		for _, banned := range []string{"innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval("} {
 			if strings.Contains(js, banned) {
@@ -138,11 +141,15 @@ func TestWebPagePairsThroughTheEncryptedChannelOnRelay(t *testing.T) {
 	}
 	js := readAsset(t, "app.js")
 	for _, want := range []string{"q.get('room')", "type: 'pair'", "m.type === 'paired'", "'/v1/client/'", "HVRelay.connect", "code === 4001",
-		// 换了房间或公钥就不能再用旧 token。
-		"store.getItem('hv.room') !== room || store.getItem('hv.pk') !== pk"} {
+		// 配对信息按 Mac 分开登记（见 macs.js）：别的房间是另一条记录，拿不到这台的 token。
+		"macs.enroll(room, pk)"} {
 		if !strings.Contains(js, want) {
 			t.Fatalf("app.js 缺少中继相关的逻辑 %q", want)
 		}
+	}
+	// 同一个房间的公钥变了就不能再用旧 token（行为由 TestWebMacListKeepsEachMacSeparate 检查）。
+	if macs := readAsset(t, "macs.js"); !strings.Contains(macs, "m.pk !== (pk || '')") || !strings.Contains(macs, "m.token = ''") {
+		t.Fatal("macs.js 应在公钥变化时作废旧 token")
 	}
 	// 走中继的分支必须在发起 POST /pair 之前返回。
 	relayBranch, post := strings.Index(js, "if (room) {"), strings.Index(js, "fetch('pair'")
@@ -154,5 +161,57 @@ func TestWebPagePairsThroughTheEncryptedChannelOnRelay(t *testing.T) {
 		if !strings.Contains(relay, want) {
 			t.Fatalf("relay.js 应包含 %q，与 daemon 端保持一致", want)
 		}
+	}
+}
+
+// 同一部手机配对多台 Mac（公司的、家里的）：各自的配对信息分开保存，互不覆盖。
+// 逻辑在 web/macs.js 里，用 node 跑 testdata/macs_check.js 检查。
+func TestWebMacListKeepsEachMacSeparate(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("没有 node，跳过网页端逻辑检查")
+	}
+	js, err := filepath.Abs(filepath.Join("web", "macs.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(node, filepath.Join("testdata", "macs_check.js"), js).CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "OK" {
+		t.Fatalf("macs.js 检查没通过: %v\n%s", err, out)
+	}
+}
+
+// 页面必须用 macs.js 保存配对信息，并在握手后记下 Mac 的名字、提供切换。
+func TestWebAppUsesMacList(t *testing.T) {
+	js := readAsset(t, "app.js")
+	for _, want := range []string{"HVMacs.open", "m.server.name", "switchMac", "macs.enroll(room, pk)"} {
+		if !strings.Contains(js, want) {
+			t.Fatalf("app.js 应包含 %q", want)
+		}
+	}
+	if strings.Contains(js, "hv.token") || strings.Contains(js, "hv.room") {
+		t.Fatal("app.js 不应再直接读写单份的配对信息，统一走 macs.js")
+	}
+	html := readAsset(t, "index.html")
+	if strings.Index(html, `src="macs.js"`) < 0 || strings.Index(html, `src="macs.js"`) > strings.Index(html, `src="app.js"`) {
+		t.Fatal("index.html 应在 app.js 之前加载 macs.js")
+	}
+}
+
+func TestCleanComputerName(t *testing.T) {
+	for in, want := range map[string]string{
+		"小明的 MacBook Pro\n": "小明的 MacBook Pro",
+		"  a\x00b\tc  ":     "abc",
+		"":                  "",
+	} {
+		if got := cleanComputerName(in); got != want {
+			t.Errorf("cleanComputerName(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got := cleanComputerName(strings.Repeat("名", 200)); len([]rune(got)) != 80 {
+		t.Errorf("过长的名字应截到 80 个字符，实际 %d", len([]rune(got)))
+	}
+	if computerName() == "" {
+		t.Errorf("这台电脑应能取到一个名字")
 	}
 }

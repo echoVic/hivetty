@@ -387,6 +387,7 @@ func (g *Gateway) relayOpen(ctx context.Context, link *relayLink, id uint32, sta
 			Dispatcher:    &Handlers{Backend: g.backend},
 			Subscribe:     g.backend.Subscribe,
 			ServerVersion: g.version,
+			ServerName:    g.name,
 			OnAuthed:      g.reg.add,
 			Pair:          g.relayPair,
 		})
