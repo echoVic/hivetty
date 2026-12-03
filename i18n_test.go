@@ -9,12 +9,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode"
 
 	"github.com/echoVic/hivetty/engine"
@@ -314,5 +316,59 @@ func TestDaemonErrorsShowInUILanguage(t *testing.T) {
 	}
 	if trErr(nil) != "" {
 		t.Fatalf("trErr(nil) 应为空")
+	}
+}
+
+// 归档被脏 Worktree 拒绝时，弹窗里转述的 daemon 原话也要按界面语言显示。
+func TestDirtyArchiveDetailShowsInUILanguage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"error":"dirty_worktree","message":"engine: worktree /tmp/wt-1 有 2 个未提交改动（a.txt, new.txt），请先在终端里提交或丢弃","files":["a.txt","new.txt"]}`))
+	}))
+	defer srv.Close()
+	useEnglish(t)
+	a := newTestWorkbench()
+	attachFakeTerm(t, a, "s-2", "agent", "waiting\n")
+	a.skipDial = false
+	a.cli = newGUIClient(srv.URL)
+
+	a.archiveWorkspaceWithFeedback("s-2", true)
+	deadline := time.Now().Add(5 * time.Second)
+	for !a.dirtyArchiveOpen && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+		a.runPendingUpdates()
+	}
+	if !a.dirtyArchiveOpen {
+		t.Fatalf("应弹出脏 Worktree 弹窗")
+	}
+	if !strings.Contains(a.dirtyArchiveMsg, "engine: worktree /tmp/wt-1 has 2 uncommitted changes (a.txt, new.txt)") {
+		t.Fatalf("弹窗里的 daemon 原话没有翻译：%q", a.dirtyArchiveMsg)
+	}
+	// 工作区名是用户起的（测试里是中文），不翻译；daemon 的原话不能再有中文。
+	if strings.Contains(a.dirtyArchiveMsg, "未提交改动") {
+		t.Fatalf("英文界面的弹窗里还有 daemon 的中文原话：%q", a.dirtyArchiveMsg)
+	}
+}
+
+// 更新窗口和「检查更新…」菜单项不钉死语言：两种语言的文字都给更新插件，由它按应用当前语言选。
+func TestUpdaterHasBothLanguages(t *testing.T) {
+	opts := updaterOptions()
+	if opts.Language != "" {
+		t.Fatalf("更新插件的语言应跟随应用，实际钉在 %q", opts.Language)
+	}
+	zh, en := opts.Strings["zh-Hans"], opts.Strings["en"]
+	if zh.MenuItem != "检查更新…" || en.MenuItem != "Check for updates…" {
+		t.Fatalf("菜单项：中文 %q，英文 %q", zh.MenuItem, en.MenuItem)
+	}
+	zv, ev := reflect.ValueOf(zh), reflect.ValueOf(en)
+	for i := 0; i < ev.NumField(); i++ {
+		name := ev.Type().Field(i).Name
+		z, e := zv.Field(i).String(), ev.Field(i).String()
+		if z == "" || e == "" {
+			t.Errorf("%s 没有文字（中文 %q，英文 %q）", name, z, e)
+		}
+		if regexp.MustCompile(`\p{Han}`).MatchString(e) {
+			t.Errorf("英文的 %s 里还有中文：%q", name, e)
+		}
 	}
 }

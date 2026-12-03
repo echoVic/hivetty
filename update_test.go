@@ -57,8 +57,8 @@ func TestUpdaterOptionsValidAndNativePluginBuilds(t *testing.T) {
 	if opts.Interval != 4*time.Hour {
 		t.Fatalf("期望 4h 检查间隔，实际 %v", opts.Interval)
 	}
-	if opts.Language != "zh-Hans" {
-		t.Fatalf("期望 zh-Hans，实际 %q", opts.Language)
+	if opts.Language != "" {
+		t.Fatalf("更新窗口的语言应跟随应用（留空），实际 %q", opts.Language)
 	}
 	if s, ok := opts.Strings["zh-Hans"]; !ok || s.MenuItem != "检查更新…" {
 		t.Fatalf("zh-Hans 本地化文案缺失: %+v", opts.Strings)

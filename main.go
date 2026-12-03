@@ -1245,7 +1245,7 @@ func (a *app) archiveWorkspaceWithFeedback(sid string, showToast bool) {
 			if err != nil {
 				var de *client.DirtyWorktreeError
 				if errors.As(err, &de) {
-					a.openDirtyArchiveAlert(sid, de.Error())
+					a.openDirtyArchiveAlert(sid, trErr(de))
 					return
 				}
 				if showToast {

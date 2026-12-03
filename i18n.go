@@ -62,6 +62,14 @@ func tr(s string) string {
 	return s
 }
 
+// englishText 是一条中文界面文字的英文，不看当前界面语言；没有译文的原样返回。
+func englishText(s string) string {
+	if en, ok := enMessages[s]; ok {
+		return en
+	}
+	return s
+}
+
 // trf 是带参数的 tr：先翻译格式串，再代入参数。
 func trf(format string, args ...any) string {
 	return fmt.Sprintf(tr(format), args...)
