@@ -792,3 +792,45 @@ func TestCreateHoldsPromptWhileStartupDialogIsShown(t *testing.T) {
 		t.Fatalf("对话框应只收到用户的那一次回车，屏幕: %q", screen())
 	}
 }
+
+// Worktree 有未提交改动时归档会被拒；「仅关闭」是不丢东西的出口：
+// 工作区消失、终端结束，目录、分支和没提交的文件原样留着。
+func TestCloseKeepingWorktreeLeavesDirtyFilesOnDisk(t *testing.T) {
+	repo := newGitRepoForSessions(t)
+	sm := newWorkspaceTestManager(t, repo)
+	s, err := sm.Create(CreateWorkspaceRequest{Name: "feat", Agent: "sh", Branch: "feat/keep", Kind: WorkspaceKindWorktree})
+	if err != nil {
+		t.Fatalf("Create worktree: %v", err)
+	}
+	dirty := filepath.Join(s.Dir, "draft_folder", "draft.xml")
+	if err := os.MkdirAll(filepath.Dir(dirty), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dirty, "<draft/>\n")
+
+	var de *DirtyWorktreeError
+	if err := sm.Archive(s.ID); !errors.As(err, &de) {
+		t.Fatalf("脏 worktree 归档应被拒，实际 %v", err)
+	}
+	pty := s.PTY()
+	if err := sm.CloseKeepingWorktree(s.ID); err != nil {
+		t.Fatalf("CloseKeepingWorktree: %v", err)
+	}
+	if _, err := sm.Get(s.ID); err == nil {
+		t.Fatal("关闭后工作区应已从列表移除")
+	}
+	select {
+	case <-pty.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("关闭后终端里的进程应已结束")
+	}
+	if b, err := os.ReadFile(dirty); err != nil || string(b) != "<draft/>\n" {
+		t.Fatalf("没提交的文件应原样留着: %v %q", err, b)
+	}
+	if _, err := os.Stat(filepath.Join(s.Dir, ".git")); err != nil {
+		t.Fatalf("worktree 目录应保留: %v", err)
+	}
+	if !sm.Orchestrator().HasBranch("feat/keep") {
+		t.Fatal("分支应保留")
+	}
+}

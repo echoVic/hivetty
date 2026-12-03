@@ -263,6 +263,11 @@ func (c *Client) ArchiveWorkspace(wid string) error {
 	return c.doJSON(http.MethodDelete, "/api/v1/workspaces/"+wid, nil, nil)
 }
 
+// CloseWorkspaceKeepingWorktree 关闭工作区但保留它的 Worktree 目录和分支。
+func (c *Client) CloseWorkspaceKeepingWorktree(wid string) error {
+	return c.doJSON(http.MethodDelete, "/api/v1/workspaces/"+wid+"?keep_worktree=1", nil, nil)
+}
+
 // RenameWorkspace 重命名工作区。
 func (c *Client) RenameWorkspace(wid, name string) (Workspace, error) {
 	var ws Workspace

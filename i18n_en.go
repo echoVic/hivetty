@@ -6,6 +6,10 @@ package main
 // 英文里不需要的那一段译成空字符串。
 var enMessages = map[string]string{
 	"自动": "Auto",
+	"\n\n可以先在 Diff 评审里提交或清理改动再归档；也可以只关闭工作区：Worktree 目录、分支和里面的改动都原样留在磁盘上，之后能当本地目录重新打开。": "\n\nYou can commit or discard the changes in the diff review and archive afterwards. Or just close the workspace: the worktree folder, its branch and the changes in it stay on disk as they are, and can be reopened later as a local folder.",
+	"仅关闭，保留 Worktree":        "Close only, keep worktree",
+	"已关闭工作区，Worktree 保留在 %s": "Workspace closed; the worktree stays at %s",
+	"关闭工作区失败":                "Could not close the workspace",
 	// 定义成常量、显示时才翻译的几条
 	"系统默认 (SF Mono / Menlo)": "System default (SF Mono / Menlo)",
 	"SF Mono (系统等宽)":         "SF Mono (system monospace)",
@@ -256,7 +260,6 @@ var enMessages = map[string]string{
 	"工作区名称不能为空": "The workspace name cannot be empty",
 	"重命名失败":     "Rename failed",
 	"工作区「%s」的 Worktree 仍有未提交改动，为避免丢失代码已阻止归档。": "The worktree of workspace “%s” still has uncommitted changes, so it was not archived to avoid losing code.",
-	"\n\n请先在 Diff 评审抽屉检查并提交或清理改动后再归档。":        "\n\nReview the changes in the diff panel, then commit or discard them before archiving.",
 	"已关闭工作区": "Workspace closed",
 	"归档失败":   "Archive failed",
 	"已刷新":    "Refreshed",

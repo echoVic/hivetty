@@ -1781,6 +1781,17 @@ func (m *WorkspaceManager) Restart(wid string) (*Workspace, error) {
 // Archive 结束工作区：worktree 工作区先预检未提交改动，有改动直接拒绝（终端保持原样，
 // 让人回终端里提交或丢弃）；干净才关闭终端并删除 worktree。
 func (m *WorkspaceManager) Archive(wid string) error {
+	return m.archive(wid, false)
+}
+
+// CloseKeepingWorktree 关闭工作区但不动它的目录：终端结束、工作区从列表里消失，
+// Worktree 目录、分支和里面没提交的改动原样留在磁盘上。Worktree 有未提交改动（或检查本身出错）
+// 导致归档被拒时，这是不丢东西的出口；之后可以把那个目录当本地目录重新打开。
+func (m *WorkspaceManager) CloseKeepingWorktree(wid string) error {
+	return m.archive(wid, true)
+}
+
+func (m *WorkspaceManager) archive(wid string, keepWorktree bool) error {
 	s, err := m.Get(wid)
 	if err != nil {
 		return err
@@ -1789,7 +1800,7 @@ func (m *WorkspaceManager) Archive(wid string) error {
 	if wsOrch == nil {
 		wsOrch = m.orch
 	}
-	if s.Kind == WorkspaceKindWorktree {
+	if s.Kind == WorkspaceKindWorktree && !keepWorktree {
 		files, err := wsOrch.DirtyFiles(s.Dir)
 		if err != nil {
 			return err
@@ -1802,7 +1813,7 @@ func (m *WorkspaceManager) Archive(wid string) error {
 		_ = t.PTY.StopGraceful(time.Second)
 	}
 	s.cancelSetup()
-	if s.Kind == WorkspaceKindWorktree {
+	if s.Kind == WorkspaceKindWorktree && !keepWorktree {
 		if err := wsOrch.RemoveWorktree(s.Dir); err != nil {
 			return err
 		}

@@ -300,6 +300,15 @@ func AddWorkspaceRoutes(mux *http.ServeMux, wm *engine.WorkspaceManager) {
 		if !ok {
 			return
 		}
+		// keep_worktree=1：只关闭工作区，Worktree 目录和分支留在磁盘上（有未提交改动时的出口）。
+		if v := r.URL.Query().Get("keep_worktree"); v == "1" || strings.EqualFold(v, "true") {
+			if err := wm.CloseKeepingWorktree(ws.ID); err != nil {
+				writeErr(w, http.StatusInternalServerError, err)
+				return
+			}
+			writeJSON(w, map[string]bool{"ok": true})
+			return
+		}
 		if err := wm.Archive(ws.ID); err != nil {
 			var de *engine.DirtyWorktreeError
 			if errors.As(err, &de) {

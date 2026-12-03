@@ -26,6 +26,7 @@ type fakeDaemon struct {
 	upgradeErr  string // 非空时升级请求返回这个错误
 	upgradeTo   string // 升级请求成功后报的版本
 	closedTerms int
+	keptClosed  []string // 以「保留 Worktree」方式关闭的工作区
 }
 
 func (f *fakeDaemon) serve(t *testing.T) *httptest.Server {
@@ -45,6 +46,18 @@ func (f *fakeDaemon) serve(t *testing.T) *httptest.Server {
 		}
 		f.version = f.upgradeTo
 		f.exeChanged = false
+	})
+	mux.HandleFunc("DELETE /api/v1/workspaces/{wid}", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if r.URL.Query().Get("keep_worktree") == "1" {
+			f.keptClosed = append(f.keptClosed, r.PathValue("wid"))
+			_ = json.NewEncoder(w).Encode(map[string]bool{"ok": true})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": "dirty_worktree", "message": "engine: worktree 有 1 个未提交改动（draft_folder/）", "files": []string{"draft_folder/"}})
 	})
 	mux.HandleFunc("DELETE /api/v1/workspaces/{wid}/terminals/{tid}", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -299,3 +312,40 @@ func TestExeIdentityNoticesReplacedProgram(t *testing.T) {
 
 // clientHealthOutdated 是一个需要重启才能升级的旧 daemon 报出来的信息。
 func clientHealthOutdated() client.HealthInfo { return client.HealthInfo{} }
+
+// 脏 Worktree 归档被拒后，弹窗要给出不丢东西的出口：只关闭工作区、保留目录。
+func TestDirtyWorktreeDialogOffersCloseKeepingWorktree(t *testing.T) {
+	fd := &fakeDaemon{version: applicationVersion(), handoff: 1}
+	srv := fd.serve(t)
+	a := newTestWorkbench()
+	a.cli = client.New(srv.URL)
+	a.skipDial = false
+	a.workspaces[0].Kind = "worktree"
+	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+	tt := ui.NewTester(a.view, 1100, 700)
+
+	a.archiveWorkspace("s-1")
+	deadline := time.Now().Add(5 * time.Second)
+	for !a.dirtyArchiveOpen && time.Now().Before(deadline) {
+		tt.Frame()
+		time.Sleep(20 * time.Millisecond)
+	}
+	tt.Frame()
+	text := strings.Join(tt.Texts(), "\n")
+	if !a.dirtyArchiveOpen || !strings.Contains(text, "draft_folder/") || !tt.HasText("仅关闭，保留 Worktree") || !tt.HasText("查看 Diff 评审") {
+		t.Fatalf("归档被拒后应弹窗并提供「仅关闭，保留 Worktree」，文本: %q", tt.Texts())
+	}
+	if err := tt.Click("仅关闭，保留 Worktree"); err != nil {
+		t.Fatal(err)
+	}
+	for a.findWorkspace("s-1") != nil && time.Now().Before(deadline) {
+		tt.Frame()
+		time.Sleep(20 * time.Millisecond)
+	}
+	if a.findWorkspace("s-1") != nil {
+		t.Fatalf("点「仅关闭」后工作区应从列表消失")
+	}
+	if len(fd.keptClosed) != 1 || fd.keptClosed[0] != "s-1" {
+		t.Fatalf("应以保留 Worktree 的方式关闭 s-1，实际 %v", fd.keptClosed)
+	}
+}

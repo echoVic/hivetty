@@ -1193,10 +1193,39 @@ func (a *app) openDirtyArchiveAlert(sid, detail string) {
 	if d := strings.TrimSpace(detail); d != "" {
 		msg += "\n\n" + d
 	}
-	msg += tr("\n\n请先在 Diff 评审抽屉检查并提交或清理改动后再归档。")
+	msg += tr("\n\n可以先在 Diff 评审里提交或清理改动再归档；也可以只关闭工作区：Worktree 目录、分支和里面的改动都原样留在磁盘上，之后能当本地目录重新打开。")
 	a.dirtyArchiveWID = sid
 	a.dirtyArchiveMsg = msg
 	a.dirtyArchiveOpen = true
+}
+
+// closeWorkspaceKeepingWorktree 关闭工作区但保留它的 Worktree 目录（脏 Worktree 归档被拒后的选择）。
+func (a *app) closeWorkspaceKeepingWorktree(sid string) {
+	if sid == "" {
+		return
+	}
+	dir := ""
+	if s := a.findWorkspace(sid); s != nil {
+		dir = a.shortHomePath(s.Dir)
+	}
+	done := func() {
+		a.removeWorkspaceLocal(sid)
+		a.notify(trf("已关闭工作区，Worktree 保留在 %s", dir))
+	}
+	if a.skipDial || a.cli == nil {
+		done()
+		return
+	}
+	go func() {
+		err := a.cli.CloseWorkspaceKeepingWorktree(sid)
+		a.update(func() {
+			if err != nil {
+				a.notifyErr(tr("关闭工作区失败"), err)
+				return
+			}
+			done()
+		})
+	}()
 }
 
 func (a *app) archiveWorkspaceWithFeedback(sid string, showToast bool) {
@@ -1425,8 +1454,13 @@ func (a *app) view(c *ui.Context) {
 	switch ui.AlertDialog(c, &a.dirtyArchiveOpen,
 		tr("Worktree 有未提交改动，无法归档"),
 		a.dirtyArchiveMsg,
-		tr("关闭"), tr("查看 Diff 评审"),
+		tr("取消"), tr("查看 Diff 评审"), tr("仅关闭，保留 Worktree"),
 	) {
+	case 2:
+		wid := a.dirtyArchiveWID
+		a.dirtyArchiveWID = ""
+		a.dirtyArchiveMsg = ""
+		a.closeWorkspaceKeepingWorktree(wid)
 	case 1:
 		wid := a.dirtyArchiveWID
 		a.dirtyArchiveWID = ""
