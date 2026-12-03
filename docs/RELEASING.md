@@ -44,7 +44,13 @@ MYGO_UPDATER_PRIVATE_KEY="$(cat "$HOME/Library/Application Support/mygo/update-k
   go tool mygo build -platform darwin/arm64 -o "build/release-<version>" .
 ```
 
-5. 验证全部产出物（签名、装订票据、Gatekeeper、DMG 校验、Ed25519 更新 manifest 校验）：
+5. 对打包好的应用跑一遍真实应用冒烟测试（独立的 HOME 和端口，不影响本机正在使用的 Hivetty，约一分钟）。它检查单元测试覆盖不到的事：daemon 是否交给了 launchd、终端能否跑命令、daemon 原地升级后终端进程是否保留且输出不断、应用被替换后界面是否自动升级 daemon、退出界面后 daemon 是否存活。失败时现场目录会保留：
+
+```sh
+python3 scripts/smoke.py "build/release-<version>/darwin-arm64/Hivetty.app"
+```
+
+6. 验证全部产出物（签名、装订票据、Gatekeeper、DMG 校验、Ed25519 更新 manifest 校验）：
 
 ```sh
 codesign --verify --deep --strict "build/release-<version>/darwin-arm64/Hivetty.app"
@@ -57,7 +63,7 @@ go run scripts/verify_update.go mygo.json \
   "build/release-<version>/darwin-arm64/hivetty-<version>-darwin-arm64.tar.gz"
 ```
 
-6. 生成校验文件并发布到 GitHub Release（保持原始文件名，不改名）：
+7. 生成校验文件并发布到 GitHub Release（保持原始文件名，不改名）：
 
 ```sh
 (cd "build/release-<version>/darwin-arm64" && shasum -a 256 \
@@ -75,7 +81,7 @@ gh release create "v<version>" \
   "build/release-<version>/darwin-arm64/SHA256SUMS"
 ```
 
-7. 发布后再次验证线上 manifest 可访问：
+8. 发布后再次验证线上 manifest 可访问：
 
 ```sh
 curl -fsSL https://github.com/echoVic/hivetty/releases/latest/download/update-darwin-arm64.json
