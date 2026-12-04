@@ -65,6 +65,10 @@ function withSecurityHeaders(response, url) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (request.method === "GET" && url.pathname === "/v1/version") {
+      // 一键部署时写入的 Hivetty 版本，daemon 据此判断要不要更新中继。手动部署的没有这个变量，返回空字符串。
+      return Response.json({ version: env.HIVETTY_VERSION || "" }, { headers: { "Cache-Control": "no-store" } });
+    }
     const route = url.pathname.match(ROUTE);
     if (route) {
       const [, role, room] = route;

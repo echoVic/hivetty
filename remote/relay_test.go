@@ -32,17 +32,30 @@ type fakeRelay struct {
 	daemons map[string]*websocket.Conn
 	clients map[string]map[uint32]*websocket.Conn
 	nextID  uint32
+	version string // 空表示没有版本接口（旧中继）
 }
 
 func newFakeRelay(t *testing.T, accessKey string) *fakeRelay {
 	t.Helper()
 	r := &fakeRelay{accessKey: accessKey, daemons: map[string]*websocket.Conn{}, clients: map[string]map[uint32]*websocket.Conn{}}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/version", r.handleVersion)
 	mux.HandleFunc("GET /v1/daemon/{room}", r.handleDaemon)
 	mux.HandleFunc("GET /v1/client/{room}", r.handleClient)
 	r.srv = httptest.NewServer(mux)
 	t.Cleanup(r.srv.Close)
 	return r
+}
+
+func (r *fakeRelay) handleVersion(w http.ResponseWriter, req *http.Request) {
+	r.mu.Lock()
+	v := r.version
+	r.mu.Unlock()
+	if v == "" {
+		http.NotFound(w, req)
+		return
+	}
+	_ = json.NewEncoder(w).Encode(map[string]string{"version": v})
 }
 
 func relayFrame(kind byte, id uint32, payload []byte) []byte {
@@ -223,9 +236,12 @@ func parsePairLink(t *testing.T, raw string) pairLink {
 	return pairLink{base: u.Scheme + "://" + u.Host, code: q.Get("pair"), pk: q.Get("pk"), room: q.Get("room")}
 }
 
+// relayPhoneTimeout 是测试手机每次连接、收、发的超时。本机的假中继很快；经真实 Cloudflare 的测试会调大。
+var relayPhoneTimeout = 3 * time.Second
+
 func dialRelayPhone(t *testing.T, link pairLink) (*relayPhone, error) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), relayPhoneTimeout)
 	defer cancel()
 	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(link.base, "http")+"/v1/client/"+link.room, nil)
 	if err != nil {
@@ -265,7 +281,7 @@ func dialRelayPhone(t *testing.T, link pairLink) (*relayPhone, error) {
 func (p *relayPhone) write(v any) {
 	p.t.Helper()
 	msg, _ := json.Marshal(v)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), relayPhoneTimeout)
 	defer cancel()
 	for {
 		n, flag := len(msg), chunkFinal
@@ -287,7 +303,7 @@ func (p *relayPhone) write(v any) {
 
 // read 读一条完整消息；连接被断开时返回错误。packets 是这条消息用了几个密文包。
 func (p *relayPhone) read() (msg map[string]any, packets int, err error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), relayPhoneTimeout)
 	defer cancel()
 	var raw []byte
 	for {
@@ -698,6 +714,10 @@ func TestRelayAgainstRealWorker(t *testing.T) {
 	}
 	rg := startRelayGatewayAt(t, relayURL, os.Getenv("HIVETTY_TEST_RELAY_KEY"))
 	rg.fb.diffText = strings.Repeat("+改动\n", 40000)
+	// 版本接口：wrangler dev 起的中继没有 HIVETTY_VERSION，返回空字符串。
+	if v, err := fetchRelayVersion(context.Background(), http.DefaultClient, relayURL); err != nil || v != "" {
+		t.Fatalf("/v1/version 应返回空版本: %q %v", v, err)
+	}
 	phone, link, token, deviceID := rg.pairedPhone(t)
 
 	phone.write(map[string]any{"id": 1, "method": "workspaces.list"})

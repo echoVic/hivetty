@@ -8,6 +8,16 @@ Mac 上的 Hivetty 主动连到中继，手机打开中继上的页面，中继�
 
 ## 部署
 
+### 一键部署（推荐）
+
+1. 在 Hivetty 的「设置 → 远程访问」点「一键部署中继…」，再用「创建 Token」链接创建 Cloudflare API Token，复制到部署表单。
+2. 可选填一个托管在同一 Cloudflare 账号下、还没有 DNS 记录的域名，例如 `relay.example.com`。在中国大陆使用时建议填写自己的域名，因为 `workers.dev` 地址通常打不开。
+3. 点「部署」。Hivetty 会填好中继地址和访问密钥，等待连接后就可以用「添加设备（中继）」扫码配对。
+
+Hivetty 升级后会自动更新中继。部署用的 Token 保存在 macOS 钥匙串里，清空中继地址时会一并删除。
+
+### 手动部署
+
 需要 Node.js 和一个 Cloudflare 账号。在这个目录下执行：
 
 ```sh

@@ -283,6 +283,9 @@ func (g *Gateway) relaySession(ctx context.Context, target relayTarget) error {
 	link := &relayLink{ws: ws, conns: map[uint32]*relayConn{}}
 	defer link.closeAll()
 	g.setRelayState(true, "")
+	if g.beginRelayUpdate(target.url, false) {
+		go g.runRelayUpdate(target.url)
+	}
 
 	// 配置变了就结束这次连接，由 runRelay 按新配置重连。返回前等它退出，
 	// 免得它在连接结束后还抢走一个本该由 runRelay 收到的唤醒信号。

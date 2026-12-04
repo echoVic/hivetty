@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -17,9 +18,20 @@ type remoteAPI interface {
 	UpdateRemote(client.RemoteUpdate) (client.RemoteStatus, error)
 	CreateRemotePairing(via string) (client.RemotePairing, error)
 	RevokeRemoteDevice(id string) error
+	DeployRelay(client.RemoteRelayDeployRequest) (client.RemoteStatus, error)
+	RetryRelayUpdate() (client.RemoteStatus, error)
 }
 
 const remotePollEvery = 2 * time.Second
+
+// relayTokenURL 打开 Cloudflare 创建 API Token 的页面，名字和一键部署要用的权限都已预填。
+var relayTokenURL = "https://dash.cloudflare.com/profile/api-tokens?" + url.Values{
+	"permissionGroupKeys": {`[{"key":"workers_scripts","type":"edit"},{"key":"account_settings","type":"read"},` +
+		`{"key":"zone","type":"read"},{"key":"workers_routes","type":"edit"},{"key":"dns","type":"edit"}]`},
+	"accountId": {"*"},
+	"zoneId":    {"all"},
+	"name":      {"Hivetty Relay"},
+}.Encode()
 
 const remoteLANWarning = "⚠ 同一网络内的其他人可能嗅探到访问凭据和代码，建议使用 Tailscale 或中继。"
 
@@ -283,22 +295,9 @@ func (a *app) remoteSettingsTab(c *ui.Context, t *ui.Theme) {
 
 	a.remoteRelayFields(c, t)
 
+	a.pollRemoteWhilePending(c, st)
 	if !st.Enabled {
 		return
-	}
-	// 监听和中继连接都是 daemon 在后台建立的，保存设置时拿到的状态往往还是「未就绪」：
-	// 没就绪就每 2 秒再读一次，就绪后停止。
-	if pending := (st.BindAddr != "" && !st.Listening) || (st.RelayURL != "" && !st.RelayConnected); !pending {
-		a.remoteNextPoll = time.Time{}
-	} else if !a.remoteBusy {
-		now := c.Now()
-		if a.remoteNextPoll.IsZero() {
-			a.remoteNextPoll = now.Add(remotePollEvery)
-		} else if !now.Before(a.remoteNextPoll) {
-			a.remoteNextPoll = now.Add(remotePollEvery)
-			a.loadRemoteStatus()
-		}
-		c.After(a.remoteNextPoll.Sub(now))
 	}
 	switch {
 	case st.BindAddr == "":
@@ -386,8 +385,11 @@ func (a *app) remoteRelayFields(c *ui.Context, t *ui.Theme) {
 	ui.Field(c, tr("中继地址"), func() {
 		ui.Column(c).FillWidth().Gap(4).Children(func() {
 			ui.TextInput(c.Key("remote-relay-url"), &a.remoteRelayURL).Placeholder(tr("https://hivetty-relay.你的子域.workers.dev")).FillWidth()
-			ui.Text(c, tr("中继部署在你自己的 Cloudflare 账号下（见仓库 relay/ 目录）。手机和这台 Mac 之间端到端加密，中继只转发密文。")).
-				FontSize(11).TextColor(t.TextMuted)
+			hint := tr("中继部署在你自己的 Cloudflare 账号下（见仓库 relay/ 目录）。手机和这台 Mac 之间端到端加密，中继只转发密文。")
+			if st.RelayDeploySupported {
+				hint = tr("中继部署在你自己的 Cloudflare 账号下：可以用下面的「一键部署中继」，也可以按仓库 relay/ 目录的说明手动部署。手机和这台 Mac 之间端到端加密，中继只转发密文。")
+			}
+			ui.Text(c, hint).FontSize(11).TextColor(t.TextMuted)
 		})
 	})
 	ui.Field(c, tr("访问密钥"), func() {
@@ -412,4 +414,191 @@ func (a *app) remoteRelayFields(c *ui.Context, t *ui.Theme) {
 	default:
 		ui.Text(c, tr("正在连接中继…")).FontSize(12).TextColor(t.TextMuted)
 	}
+	a.remoteRelayDeploy(c, t)
+}
+
+// pollRemoteWhilePending：监听、中继连接都是 daemon 在后台建立的，保存设置时拿到的状态往往还是「未就绪」；
+// 一键部署和自动更新也在后台跑。还没有结果时每 2 秒再读一次，有结果后停止。部署不要求远程访问已开启。
+func (a *app) pollRemoteWhilePending(c *ui.Context, st client.RemoteStatus) {
+	pending := st.Enabled && ((st.BindAddr != "" && !st.Listening) || (st.RelayURL != "" && !st.RelayConnected))
+	if d := st.RelayDeploy; d != nil && d.State == "running" {
+		pending = true
+	}
+	if m := st.RelayManaged; m != nil && m.Updating {
+		pending = true
+	}
+	if !pending {
+		a.remoteNextPoll = time.Time{}
+		return
+	}
+	if a.remoteBusy {
+		return
+	}
+	now := c.Now()
+	if a.remoteNextPoll.IsZero() {
+		a.remoteNextPoll = now.Add(remotePollEvery)
+	} else if !now.Before(a.remoteNextPoll) {
+		a.remoteNextPoll = now.Add(remotePollEvery)
+		a.loadRemoteStatus()
+	}
+	c.After(a.remoteNextPoll.Sub(now))
+}
+
+func remoteDeployStepText(step string) string {
+	switch step {
+	case "verify":
+		return tr("正在验证 Token…")
+	case "assets":
+		return tr("正在上传手机页面…")
+	case "script":
+		return tr("正在上传中继…")
+	case "route":
+		return tr("正在开启中继地址…")
+	case "wait":
+		return tr("正在等待中继可以访问…")
+	}
+	return tr("正在部署…")
+}
+
+// closeRelayDeploy 收起一键部署的表单，Token 不留在界面上。
+func (a *app) closeRelayDeploy() {
+	a.remoteDeployOpen, a.remoteDeploySent = false, false
+	a.remoteDeployToken, a.remoteDeployAccount, a.remoteDeployErr = "", "", ""
+}
+
+// remoteRelayDeploy 是中继区域里自动更新的状态，以及「一键部署」的入口和表单。
+func (a *app) remoteRelayDeploy(c *ui.Context, t *ui.Theme) {
+	pal := a.dialogPalette()
+	st := a.remoteStatus
+	if m := st.RelayManaged; m != nil {
+		switch {
+		case m.Updating:
+			ui.Text(c, tr("正在更新中继…")).FontSize(12).TextColor(t.TextMuted)
+		case m.UpdateError != "":
+			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Textf(c, tr("中继自动更新失败：%s"), trDaemon(m.UpdateError)).FontSize(12).TextColor(ui.Hex(pal.Warn)).Grow(1)
+				ui.Button(c.Key("remote-relay-retry"), tr("重试")).Height(26).Radius(radiusSm).FontSize(11).
+					Disabled(a.remoteBusy).OnClick(a.retryRelayUpdate)
+			})
+		default:
+			ui.Textf(c, tr("由 Hivetty 管理，升级后自动更新（当前 %s）"), m.Version).FontSize(12).TextColor(t.TextMuted)
+		}
+	}
+	if !st.RelayDeploySupported {
+		return
+	}
+	dep := st.RelayDeploy
+	running := dep != nil && dep.State == "running"
+	if a.remoteDeploySent && dep != nil && dep.State == "done" {
+		a.remoteDeployPending, a.remoteRelaySet = dep.Pending, false
+		a.remotePairing, a.remoteQR, a.remoteQRFor = nil, nil, ""
+		a.closeRelayDeploy()
+	}
+	if !a.remoteDeployOpen {
+		if a.remoteDeployPending && !st.RelayConnected {
+			ui.Text(c, tr("中继已部署，域名证书可能还在签发，稍后会自动连上。")).FontSize(12).TextColor(t.TextMuted)
+		}
+		ui.Button(c.Key("remote-deploy-open"), tr("一键部署中继…")).Height(26).Radius(radiusSm).FontSize(11).
+			Disabled(a.remoteBusy || running || (st.RelayManaged != nil && st.RelayManaged.Updating)).OnClick(func() {
+			a.remoteDeployOpen, a.remoteDeployPending = true, false
+		})
+		return
+	}
+
+	confirm := a.remoteDeploySent && dep != nil && dep.State == "confirm_reset"
+	locked := a.remoteBusy || running || confirm
+	ui.Field(c, tr("Cloudflare API Token"), func() {
+		ui.Column(c).FillWidth().Gap(4).Children(func() {
+			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.TextInput(c.Key("remote-deploy-token"), &a.remoteDeployToken).Password().ReadOnly(locked).Placeholder(tr("粘贴 Token")).Grow(1)
+				ui.Button(c.Key("remote-deploy-create-token"), tr("创建 Token")).Height(26).Radius(radiusSm).FontSize(11).
+					OnClick(func() { _ = a.openExternalURL(relayTokenURL) })
+			})
+			ui.Text(c, tr("打开 Cloudflare 控制台，名字和权限已经填好，创建后把 Token 复制到这里。")).FontSize(11).TextColor(t.TextMuted)
+		})
+	})
+	ui.Field(c, tr("域名（可选）"), func() {
+		ui.Column(c).FillWidth().Gap(4).Children(func() {
+			ui.TextInput(c.Key("remote-deploy-domain"), &a.remoteDeployDomain).ReadOnly(locked).Placeholder("relay.example.com").FillWidth()
+			ui.Text(c, tr("不填就用 workers.dev 地址，但它在中国大陆通常打不开。可以填一个托管在这个 Cloudflare 账号下、还没有 DNS 记录的域名。")).
+				FontSize(11).TextColor(t.TextMuted)
+		})
+	})
+
+	needAccount := false
+	if a.remoteDeploySent && dep != nil {
+		switch dep.State {
+		case "running":
+			ui.Text(c, remoteDeployStepText(dep.Step)).FontSize(12).TextColor(t.TextMuted)
+		case "failed":
+			ui.Textf(c, tr("部署失败：%s"), trDaemon(dep.Error)).FontSize(12).TextColor(ui.Hex(pal.Warn))
+		case "choose_account":
+			needAccount = a.remoteDeployAccount == ""
+			ui.Text(c, tr("这个 Token 能访问多个 Cloudflare 账号，选一个部署：")).FontSize(12).TextColor(t.TextMuted)
+			ui.RadioGroup(c, func() {
+				for _, acc := range dep.Accounts {
+					ui.Radio(c.Key("remote-deploy-account-"+acc.ID), &a.remoteDeployAccount, acc.ID, acc.Name).FontSize(12)
+				}
+			})
+		case "confirm_reset":
+			ui.Text(c, tr("这个账号里已经有一个 Hivetty 中继。继续会换一个新的访问密钥，其它用这个中继的 Mac 需要重新填写。")).
+				FontSize(12).TextColor(ui.Hex(pal.Warn))
+		}
+	}
+	if a.remoteDeployErr != "" {
+		ui.Text(c, a.remoteDeployErr).FontSize(12).TextColor(ui.Hex(pal.Warn))
+	}
+	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+		label := tr("部署")
+		if confirm {
+			label = tr("继续部署")
+		}
+		ready := strings.TrimSpace(a.remoteDeployToken) != "" && !running && !needAccount && !a.remoteBusy
+		ui.Button(c.Key("remote-deploy-start"), label).Height(26).Radius(radiusSm).FontSize(11).
+			Disabled(!ready).OnClick(func() { a.startRelayDeploy(confirm) })
+		ui.Button(c.Key("remote-deploy-cancel"), tr("取消")).Height(26).Radius(radiusSm).FontSize(11).
+			Disabled(running || a.remoteBusy).OnClick(a.closeRelayDeploy)
+	})
+}
+
+func (a *app) startRelayDeploy(resetKey bool) {
+	if a.remoteBusy {
+		return
+	}
+	a.remoteBusy = true
+	req := client.RemoteRelayDeployRequest{
+		Token: strings.TrimSpace(a.remoteDeployToken), Domain: strings.TrimSpace(a.remoteDeployDomain),
+		AccountID: a.remoteDeployAccount, ResetKey: resetKey,
+	}
+	api := a.remoteClient()
+	a.remoteRun(func() func() {
+		st, err := api.DeployRelay(req)
+		return func() {
+			a.remoteBusy = false
+			if err != nil {
+				a.remoteDeployErr = remoteErrText(tr("部署中继"), err)
+				return
+			}
+			a.remoteErr, a.remoteDeployErr, a.remoteStatus, a.remoteDeploySent = "", "", st, true
+		}
+	})
+}
+
+func (a *app) retryRelayUpdate() {
+	if a.remoteBusy {
+		return
+	}
+	a.remoteBusy = true
+	api := a.remoteClient()
+	a.remoteRun(func() func() {
+		st, err := api.RetryRelayUpdate()
+		return func() {
+			a.remoteBusy = false
+			if err != nil {
+				a.remoteErr = remoteErrText(tr("更新中继"), err)
+				return
+			}
+			a.remoteErr, a.remoteStatus = "", st
+		}
+	})
 }

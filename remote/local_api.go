@@ -48,6 +48,10 @@ type Status struct {
 	RelayKeySet    bool   `json:"relay_key_set,omitempty"`
 	RelayConnected bool   `json:"relay_connected,omitempty"`
 	RelayError     string `json:"relay_error,omitempty"`
+	// 一键部署中继：这个系统支不支持、托管中继的自动更新状态、最近一次部署的进度。
+	RelayDeploySupported bool           `json:"relay_deploy_supported"`
+	RelayManaged         *ManagedStatus `json:"relay_managed,omitempty"`
+	RelayDeploy          *DeployStatus  `json:"relay_deploy,omitempty"`
 }
 
 // Settings 是一次设置修改。RelayURL、RelayKey 为 nil 表示保持不变，
@@ -115,12 +119,16 @@ func LocalAddresses() []AddressOption {
 
 // Status 汇总配置、监听状态、设备与可选地址。
 func (g *Gateway) Status() Status {
+	g.mu.Lock()
 	cfg := g.store.Snapshot()
+	managed, deploy := g.deployView(cfg)
+	g.mu.Unlock()
 	st := Status{
 		Enabled: cfg.Enabled, BindAddr: cfg.BindAddr, Port: cfg.Port,
-		Hostnames: append([]string{}, cfg.Hostnames...),
-		Devices:   make([]DeviceView, 0, len(cfg.Devices)),
-		Addresses: LocalAddresses(),
+		Hostnames:            append([]string{}, cfg.Hostnames...),
+		Devices:              make([]DeviceView, 0, len(cfg.Devices)),
+		Addresses:            LocalAddresses(),
+		RelayDeploySupported: relayDeploySupported, RelayManaged: managed, RelayDeploy: deploy,
 	}
 	if st.Port == 0 {
 		st.Port = DefaultPort
@@ -141,6 +149,8 @@ func (g *Gateway) Status() Status {
 
 // Configure 校验并保存远程访问设置，然后让网关立即生效。
 func (g *Gateway) Configure(s Settings) error {
+	g.relayConfigMu.Lock()
+	defer g.relayConfigMu.Unlock()
 	enabled, port, hostnames := s.Enabled, s.Port, s.Hostnames
 	bindAddr := strings.TrimSpace(s.BindAddr)
 	cur := g.store.Snapshot()
@@ -189,14 +199,31 @@ func (g *Gateway) Configure(s Settings) error {
 		}
 		cleaned = append(cleaned, h)
 	}
+	if relayURL != cur.RelayURL || relayKey != cur.RelayKey {
+		g.mu.Lock()
+		busy := g.deployBusy || g.updating
+		g.mu.Unlock()
+		if busy {
+			return errDeployBusy
+		}
+	}
+	var dropped *RelayManaged
 	if err := g.store.Update(func(c *Config) error {
 		c.Enabled, c.BindAddr, c.Port, c.Hostnames = enabled, bindAddr, port, cleaned
+		if relayURL != c.RelayURL {
+			// 换了中继或者不用中继了：原来那个不再由 Hivetty 管理。
+			dropped, c.RelayManaged = c.RelayManaged, nil
+		}
 		c.RelayURL, c.RelayKey = relayURL, relayKey
 		return nil
 	}); err != nil {
 		return err
 	}
 	g.Apply()
+	if dropped != nil {
+		// 设置已经保存并生效；删钥匙串里的 Token 尽力而为，失败不能让界面以为保存失败。
+		_ = g.secrets.Delete(dropped.AccountID)
+	}
 	return nil
 }
 
@@ -251,6 +278,29 @@ func localOnly(next http.HandlerFunc) http.HandlerFunc {
 
 // RegisterLocalRoutes 在 daemon 的本地 API 上注册远程访问的管理接口。
 func (g *Gateway) RegisterLocalRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/v1/remote/relay/update", localOnly(func(w http.ResponseWriter, r *http.Request) {
+		if err := g.RetryRelayUpdate(); err != nil {
+			writeJSONStatus(w, http.StatusConflict, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSONStatus(w, http.StatusOK, g.Status())
+	}))
+	mux.HandleFunc("POST /api/v1/remote/relay/deploy", localOnly(func(w http.ResponseWriter, r *http.Request) {
+		var body DeployRequest
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&body); err != nil {
+			writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "body 必须为 JSON"})
+			return
+		}
+		if err := g.StartDeploy(body); err != nil {
+			status := http.StatusBadRequest
+			if errors.Is(err, errDeployBusy) {
+				status = http.StatusConflict
+			}
+			writeJSONStatus(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSONStatus(w, http.StatusOK, g.Status())
+	}))
 	mux.HandleFunc("GET /api/v1/remote", localOnly(func(w http.ResponseWriter, r *http.Request) {
 		writeJSONStatus(w, http.StatusOK, g.Status())
 	}))
@@ -272,7 +322,11 @@ func (g *Gateway) RegisterLocalRoutes(mux *http.ServeMux) {
 			RelayURL: body.RelayURL, RelayKey: body.RelayKey,
 		})
 		if err != nil {
-			writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			status := http.StatusBadRequest
+			if errors.Is(err, errDeployBusy) {
+				status = http.StatusConflict
+			}
+			writeJSONStatus(w, status, map[string]string{"error": err.Error()})
 			return
 		}
 		writeJSONStatus(w, http.StatusOK, g.Status())

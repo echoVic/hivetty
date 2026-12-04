@@ -63,3 +63,40 @@ func TestRemoteClientMethods(t *testing.T) {
 		}
 	}
 }
+
+type remoteTestTransport func(*http.Request) (*http.Response, error)
+
+func (tr remoteTestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return tr(r) }
+
+func TestRemoteRelayDeployMethods(t *testing.T) {
+	var seen []string
+	c := New("http://127.0.0.1")
+	c.HTTP.Transport = remoteTestTransport(func(r *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		var body []byte
+		if r.Body != nil {
+			defer r.Body.Close()
+			body, _ = io.ReadAll(r.Body)
+		}
+		seen = append(seen, r.Method+" "+r.URL.Path+" "+string(body))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"relay_deploy_supported":true,"relay_managed":{"version":"0.4.5","updating":true,"update_error":"x"},` +
+			`"relay_deploy":{"state":"choose_account","step":"verify","accounts":[{"id":"a1","name":"Mine"}],"pending":true}}`))
+		return w.Result(), nil
+	})
+	st, err := c.DeployRelay(RemoteRelayDeployRequest{Token: "tok", Domain: "relay.example.com"})
+	if err != nil || !st.RelayDeploySupported || st.RelayManaged == nil || st.RelayManaged.Version != "0.4.5" || !st.RelayManaged.Updating ||
+		st.RelayDeploy == nil || st.RelayDeploy.State != "choose_account" || st.RelayDeploy.Accounts[0].Name != "Mine" || !st.RelayDeploy.Pending {
+		t.Fatalf("DeployRelay: %+v %v", st, err)
+	}
+	if _, err := c.RetryRelayUpdate(); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		`POST /api/v1/remote/relay/deploy {"token":"tok","domain":"relay.example.com"}`,
+		"POST /api/v1/remote/relay/update ",
+	}
+	if len(seen) != 2 || seen[0] != want[0] || seen[1] != want[1] {
+		t.Fatal("请求不对")
+	}
+}

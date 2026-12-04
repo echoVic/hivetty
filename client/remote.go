@@ -37,6 +37,10 @@ type RemoteStatus struct {
 	RelayKeySet    bool   `json:"relay_key_set"`
 	RelayConnected bool   `json:"relay_connected"`
 	RelayError     string `json:"relay_error"`
+	// 一键部署中继：RelayManaged 为 nil 表示中继不是一键部署的；RelayDeploy 是最近一次部署的进度。
+	RelayDeploySupported bool                `json:"relay_deploy_supported"`
+	RelayManaged         *RemoteRelayManaged `json:"relay_managed"`
+	RelayDeploy          *RemoteRelayDeploy  `json:"relay_deploy"`
 }
 
 // RemoteUpdate 是修改远程访问设置的请求体。
@@ -90,4 +94,49 @@ func (c *Client) CreateRemotePairing(via string) (RemotePairing, error) {
 // RevokeRemoteDevice 吊销一台设备。
 func (c *Client) RevokeRemoteDevice(id string) error {
 	return c.doJSON(http.MethodDelete, "/api/v1/remote/devices/"+url.PathEscape(id), nil, nil)
+}
+
+// RemoteRelayManaged 是一键部署的中继的自动更新状态。
+type RemoteRelayManaged struct {
+	Version     string `json:"version"`
+	Updating    bool   `json:"updating"`
+	UpdateError string `json:"update_error"`
+}
+
+// RemoteRelayAccount 是一个可以部署到的 Cloudflare 账号。
+type RemoteRelayAccount struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// RemoteRelayDeploy 是最近一次一键部署的进度。State 取 running / choose_account / confirm_reset / failed / done；
+// Step 取 verify / assets / script / route / wait；Pending 表示部署成功但还没访问到中继。
+type RemoteRelayDeploy struct {
+	State    string               `json:"state"`
+	Step     string               `json:"step"`
+	Error    string               `json:"error"`
+	Accounts []RemoteRelayAccount `json:"accounts"`
+	Pending  bool                 `json:"pending"`
+}
+
+// RemoteRelayDeployRequest 是一次一键部署。AccountID 在 Token 能访问多个账号时填；ResetKey 表示用户已确认换访问密钥。
+type RemoteRelayDeployRequest struct {
+	Token     string `json:"token"`
+	Domain    string `json:"domain,omitempty"`
+	AccountID string `json:"account_id,omitempty"`
+	ResetKey  bool   `json:"reset_key,omitempty"`
+}
+
+// DeployRelay 开始一次一键部署，返回最新状态；进度从 RemoteStatus 轮询。
+func (c *Client) DeployRelay(req RemoteRelayDeployRequest) (RemoteStatus, error) {
+	var st RemoteStatus
+	err := c.postJSON("/api/v1/remote/relay/deploy", req, &st)
+	return st, err
+}
+
+// RetryRelayUpdate 让 daemon 立即检查并更新一键部署的中继。
+func (c *Client) RetryRelayUpdate() (RemoteStatus, error) {
+	var st RemoteStatus
+	err := c.postJSON("/api/v1/remote/relay/update", nil, &st)
+	return st, err
 }

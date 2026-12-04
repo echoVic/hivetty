@@ -42,13 +42,28 @@ type Config struct {
 	// RelaySecret 是 daemon 在中继上认领房间用的密钥；房间号是它的 SHA-256，手机只知道房间号。
 	RelaySecret string `json:"relay_secret,omitempty"`
 	// RelayKey 是中继的访问密钥（部署中继时设置的 ACCESS_KEY），中继没设就留空。
-	RelayKey string   `json:"relay_key,omitempty"`
-	Devices  []Device `json:"devices,omitempty"`
+	RelayKey string `json:"relay_key,omitempty"`
+	// RelayManaged 不为 nil 表示中继是一键部署的，daemon 负责在升级后更新它。
+	RelayManaged *RelayManaged `json:"relay_managed,omitempty"`
+	Devices      []Device      `json:"devices,omitempty"`
+}
+
+// RelayManaged 记录一键部署的中继。Token 不在这里，在钥匙串里。
+type RelayManaged struct {
+	AccountID string `json:"account_id"`
+	// Version 是最近一次部署成功的 Hivetty 版本。
+	Version string `json:"version"`
+	// UpdateError 是最近一次自动更新失败的原因，成功后清空。
+	UpdateError string `json:"update_error,omitempty"`
 }
 
 func (c Config) clone() Config {
 	c.Hostnames = append([]string(nil), c.Hostnames...)
 	c.Devices = append([]Device(nil), c.Devices...)
+	if c.RelayManaged != nil {
+		m := *c.RelayManaged
+		c.RelayManaged = &m
+	}
 	return c
 }
 

@@ -152,26 +152,38 @@ type Gateway struct {
 	relayWake  chan struct{}
 	relayRetry time.Duration // 测试用：大于 0 时固定用这个重连间隔
 
-	mu        sync.Mutex
-	srv       *http.Server
-	stopConns context.CancelFunc
-	wantAddr  string
-	listenOn  string
-	listenErr string
-	relayOn   bool
-	relayErr  string
+	ctx           context.Context      // Start 传入的；daemon 退出时取消，部署和自动更新随之停下
+	secrets       secretStore          // 一键部署用的 Token
+	tuneDeploy    func(*relayDeployer) // 测试用：缩短等待、换掉访问中继的 HTTP 客户端
+	relayConfigMu sync.Mutex           // 串行保存中继配置和钥匙串条目
+
+	mu            sync.Mutex
+	srv           *http.Server
+	stopConns     context.CancelFunc
+	wantAddr      string
+	listenOn      string
+	listenErr     string
+	relayOn       bool
+	relayErr      string
+	deploy        *DeployStatus // 最近一次一键部署
+	deployBusy    bool
+	updating      bool            // 正在检查或更新一键部署的中继
+	updateChecked map[string]bool // 本进程已经检查过自动更新的中继地址
 }
 
 func newGateway(store *Store, backend Backend, version string) *Gateway {
 	g := &Gateway{
 		store: store, backend: backend, version: version, name: computerName(),
-		images:     NewImageStore(DefaultImageDir()),
-		reg:        &connRegistry{},
-		pairLimit:  newHitLimiter(5, time.Minute),
-		authLimit:  newHitLimiter(10, time.Minute),
-		retryEvery: defaultRetryEvery,
-		wake:       make(chan struct{}, 1),
-		relayWake:  make(chan struct{}, 1),
+		images:        NewImageStore(DefaultImageDir()),
+		reg:           &connRegistry{},
+		pairLimit:     newHitLimiter(5, time.Minute),
+		authLimit:     newHitLimiter(10, time.Minute),
+		retryEvery:    defaultRetryEvery,
+		wake:          make(chan struct{}, 1),
+		relayWake:     make(chan struct{}, 1),
+		ctx:           context.Background(),
+		updateChecked: make(map[string]bool),
+		secrets:       defaultSecretStore(),
 	}
 	store.OnRevoke(g.reg.closeDevice)
 	return g
@@ -184,6 +196,7 @@ func (g *Gateway) handlers() *Handlers {
 // Start 创建网关并在后台按配置维持监听，ctx 取消时关闭。
 func Start(ctx context.Context, store *Store, backend Backend, version string) *Gateway {
 	g := newGateway(store, backend, version)
+	g.ctx = ctx
 	go g.run(ctx)
 	go g.runRelay(ctx)
 	return g

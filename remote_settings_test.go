@@ -11,12 +11,15 @@ import (
 )
 
 type fakeRemoteAPI struct {
-	status   client.RemoteStatus
-	err      error
-	updates  []client.RemoteUpdate
-	pairings int
-	vias     []string
-	revoked  []string
+	status       client.RemoteStatus
+	err          error
+	updates      []client.RemoteUpdate
+	pairings     int
+	vias         []string
+	revoked      []string
+	deploys      []client.RemoteRelayDeployRequest
+	deployResult *client.RemoteRelayDeploy
+	retries      int
 }
 
 func (f *fakeRemoteAPI) RemoteStatus() (client.RemoteStatus, error) { return f.status, f.err }
@@ -301,5 +304,108 @@ func TestRemoteSettingsDropsPairingWhenItsAddressChanges(t *testing.T) {
 	}
 	if a.remotePairing != nil {
 		t.Fatalf("绑定地址改了之后应清掉旧的配对二维码: %v", tt.Texts())
+	}
+}
+
+func (f *fakeRemoteAPI) DeployRelay(req client.RemoteRelayDeployRequest) (client.RemoteStatus, error) {
+	f.deploys = append(f.deploys, req)
+	f.status.RelayDeploy = &client.RemoteRelayDeploy{State: "running", Step: "verify"}
+	if f.deployResult != nil {
+		f.status.RelayDeploy = f.deployResult
+	}
+	return f.status, nil
+}
+
+func (f *fakeRemoteAPI) RetryRelayUpdate() (client.RemoteStatus, error) {
+	f.retries++
+	if f.status.RelayManaged != nil {
+		f.status.RelayManaged.Updating, f.status.RelayManaged.UpdateError = true, ""
+	}
+	return f.status, nil
+}
+
+func TestRemoteSettingsRelayDeploy(t *testing.T) {
+	api := &fakeRemoteAPI{status: client.RemoteStatus{Port: 18090, RelayDeploySupported: true}}
+	a, tt := newRemoteSettingsTester(t, api)
+	var opened string
+	a.openExternal = func(u string) error { opened = u; return nil }
+
+	mustClick(t, tt, "一键部署中继…")
+	mustClick(t, tt, "创建 Token")
+	if opened != relayTokenURL || !strings.Contains(opened, "workers_scripts") {
+		t.Fatalf("应打开预填权限的创建页面: %q", opened)
+	}
+	token := strings.Repeat("t", 24)
+	a.remoteDeployToken, a.remoteDeployDomain = " "+token+" ", " relay.example.com "
+	tt.Frame()
+	mustClick(t, tt, "部署")
+	if len(api.deploys) != 1 || api.deploys[0].Token != token || api.deploys[0].Domain != "relay.example.com" || api.deploys[0].ResetKey {
+		t.Fatal("部署请求不对")
+	}
+	api.status.RelayDeploy = &client.RemoteRelayDeploy{State: "running", Step: "assets"}
+	tt.Advance(remotePollEvery + time.Second)
+	tt.Frame()
+	if !tt.HasText("正在上传手机页面…") {
+		t.Fatalf("部署中应轮询并显示进度（远程访问没开也要轮询）: %v", tt.Texts())
+	}
+
+	api.status.RelayDeploy = &client.RemoteRelayDeploy{State: "done", Step: "wait"}
+	api.status.RelayURL, api.status.Enabled = "https://relay.example.com", true
+	api.status.RelayManaged = &client.RemoteRelayManaged{Version: "0.4.5"}
+	tt.Advance(remotePollEvery + time.Second)
+	tt.Frame()
+	tt.Frame()
+	if a.remoteDeployOpen || a.remoteDeployToken != "" || !tt.HasText("由 Hivetty 管理，升级后自动更新（当前 0.4.5）") || !tt.HasText("一键部署中继…") {
+		t.Fatalf("部署成功后应收起表单、清掉 Token、显示托管状态: %v", tt.Texts())
+	}
+}
+
+func TestRemoteSettingsRelayDeployChoicesAndErrors(t *testing.T) {
+	api := &fakeRemoteAPI{status: client.RemoteStatus{Port: 18090, RelayDeploySupported: true}}
+	api.deployResult = &client.RemoteRelayDeploy{State: "choose_account", Accounts: []client.RemoteRelayAccount{{ID: "a1", Name: "Work"}, {ID: "a2", Name: "Home"}}}
+	a, tt := newRemoteSettingsTester(t, api)
+	mustClick(t, tt, "一键部署中继…")
+	a.remoteDeployToken = strings.Repeat("t", 24)
+	tt.Frame()
+	mustClick(t, tt, "部署")
+	if !tt.HasText("Work") || !tt.HasText("Home") {
+		t.Fatalf("应列出账号: %v", tt.Texts())
+	}
+	mustClick(t, tt, "Home")
+	api.deployResult = &client.RemoteRelayDeploy{State: "confirm_reset"}
+	mustClick(t, tt, "部署")
+	if api.deploys[1].AccountID != "a2" {
+		t.Fatal("应带上选中的账号")
+	}
+	if !tt.HasText("这个账号里已经有一个 Hivetty 中继。继续会换一个新的访问密钥，其它用这个中继的 Mac 需要重新填写。") {
+		t.Fatalf("应提示会换密钥: %v", tt.Texts())
+	}
+	api.deployResult = &client.RemoteRelayDeploy{State: "failed", Error: "Token 无效，请检查是否复制完整"}
+	mustClick(t, tt, "继续部署")
+	if !api.deploys[2].ResetKey || api.deploys[2].AccountID != "a2" {
+		t.Fatal("确认后应带 reset_key")
+	}
+	if !tt.HasText("部署失败：Token 无效，请检查是否复制完整") || a.remoteDeployToken == "" {
+		t.Fatalf("失败时应显示原因并保留 Token: %v", tt.Texts())
+	}
+	mustClick(t, tt, "取消")
+	if a.remoteDeployOpen || a.remoteDeployToken != "" {
+		t.Fatal("取消应收起表单并清掉 Token")
+	}
+}
+
+func TestRemoteSettingsRelayUpdateError(t *testing.T) {
+	api := &fakeRemoteAPI{status: client.RemoteStatus{Port: 18090, RelayURL: "https://relay.example.com",
+		RelayManaged: &client.RemoteRelayManaged{Version: "0.4.4", UpdateError: "找不到部署用的 Token，请重新一键部署"}}}
+	_, tt := newRemoteSettingsTester(t, api)
+	if !tt.HasText("中继自动更新失败：找不到部署用的 Token，请重新一键部署") {
+		t.Fatalf("应显示自动更新失败: %v", tt.Texts())
+	}
+	if tt.HasText("一键部署中继…") {
+		t.Fatal("不支持一键部署的系统上不应出现入口")
+	}
+	mustClick(t, tt, "重试")
+	if api.retries != 1 || !tt.HasText("正在更新中继…") {
+		t.Fatalf("重试后应显示正在更新: %d %v", api.retries, tt.Texts())
 	}
 }

@@ -263,6 +263,15 @@ type app struct {
 	remoteRelaySet bool
 	// 监听或中继还没就绪时，定时重新读取状态；这里记下一次读取的时间。
 	remoteNextPoll time.Time
+	// 一键部署中继的表单：是否展开、填的 Token 和域名、Token 能访问多个账号时选中的账号。
+	// remoteDeploySent 记下这次表单已经发出过部署，用来和 daemon 里上一次部署留下的结果区分开。
+	remoteDeployOpen    bool
+	remoteDeployToken   string
+	remoteDeployDomain  string
+	remoteDeployAccount string
+	remoteDeploySent    bool
+	remoteDeployPending bool // 部署成功但中继还没能访问，收起表单后提示一句
+	remoteDeployErr     string
 
 	agentScan             []engine.AgentScanResult
 	agentScanning         bool
