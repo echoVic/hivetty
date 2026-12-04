@@ -2,6 +2,7 @@ package remote
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 )
 
@@ -52,12 +53,22 @@ func (f *fakeBackend) Detail(wid string) (WorkspaceDetail, error) {
 	return WorkspaceDetail{WorkspaceSummary: WorkspaceSummary{WID: wid}, ScreenText: "屏幕"}, err
 }
 
-func (f *fakeBackend) Create(req CreateRequest) (WorkspaceSummary, error) {
-	err := f.record("Create %s %s %v %s", req.RepoID, req.Agent, req.Worktree, req.Prompt)
+// withImages 在调用记录末尾附上图片路径；没有图片时记录与以前相同。
+func withImages(call string, images []string) string {
+	if len(images) == 0 {
+		return call
+	}
+	return call + " images=" + strings.Join(images, ",")
+}
+
+func (f *fakeBackend) Create(req CreateRequest, images []string) (WorkspaceSummary, error) {
+	err := f.record("%s", withImages(fmt.Sprintf("Create %s %s %v %s", req.RepoID, req.Agent, req.Worktree, req.Prompt), images))
 	return WorkspaceSummary{WID: "ws-new", Name: req.Prompt}, err
 }
 
-func (f *fakeBackend) SendText(wid, text string) error { return f.record("SendText %s %s", wid, text) }
+func (f *fakeBackend) SendText(wid, text string, images []string) error {
+	return f.record("%s", withImages(fmt.Sprintf("SendText %s %s", wid, text), images))
+}
 
 func (f *fakeBackend) SendKey(wid, key string, seq uint64) error {
 	return f.record("SendKey %s %s %d", wid, key, seq)

@@ -2,6 +2,7 @@ package remote
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -14,6 +15,7 @@ var (
 	ErrTerminalExited = errors.New("终端已退出")
 	ErrStale          = errors.New("权限请求已变化")
 	ErrBadParams      = errors.New("参数不合法")
+	ErrTooLarge       = errors.New("内容过大")
 )
 
 const (
@@ -59,12 +61,23 @@ type WorkspaceDetail struct {
 }
 
 // CreateRequest 是新建任务的参数。RepoID 是 Options 返回的仓库条目标识，路径由后端解析。
+// Images 是 image.upload 返回的图片 id，由 Handlers 换成文件路径后单独传给 Backend.Create。
 type CreateRequest struct {
-	RepoID   string `json:"repo_id"`
-	Agent    string `json:"agent"`
-	Worktree bool   `json:"worktree"`
-	Prompt   string `json:"prompt"`
+	RepoID   string   `json:"repo_id"`
+	Agent    string   `json:"agent"`
+	Worktree bool     `json:"worktree"`
+	Prompt   string   `json:"prompt"`
+	Images   []string `json:"images,omitempty"`
 }
+
+// ImageUploadResult 是 image.upload 的结果：已收到的字节数；收齐后带上图片 id。
+type ImageUploadResult struct {
+	Received int    `json:"received"`
+	ID       string `json:"id,omitempty"`
+}
+
+// FeatureImages 在握手时告诉手机：可以上传图片、随消息和新任务发给 agent。
+const FeatureImages = "images"
 
 // DiffFileView 是一个文件的改动。
 type DiffFileView struct {
@@ -101,13 +114,14 @@ type Options struct {
 }
 
 // Backend 是网关对 daemon 的全部依赖。
+// images 是图片文件的绝对路径（已由 Handlers 校验），在文字之前逐张交给 agent。
 // SendKey 的 key 取值：enter / esc / up / down / ctrl-c / 1–9 / allow / deny；
 // allow 与 deny 必须带当前权限请求的序号，后端在同一临界区内核对并发送，不匹配时返回 ErrStale。
 type Backend interface {
 	List() []WorkspaceSummary
 	Detail(wid string) (WorkspaceDetail, error)
-	Create(req CreateRequest) (WorkspaceSummary, error)
-	SendText(wid, text string) error
+	Create(req CreateRequest, images []string) (WorkspaceSummary, error)
+	SendText(wid, text string, images []string) error
 	SendKey(wid, key string, permissionSeq uint64) error
 	Diff(wid string) (DiffView, error)
 	Review(wid, verdict, note string) error
@@ -116,8 +130,30 @@ type Backend interface {
 }
 
 // Handlers 把协议方法映射到 Backend，并在调用后端之前做完参数校验。
+// Images 为 nil 时不接受图片（image.upload 是未知方法）。
 type Handlers struct {
 	Backend Backend
+	Images  *ImageStore
+}
+
+// Features 是握手时告诉手机的功能列表。
+func (h *Handlers) Features() []string {
+	if h.Images != nil {
+		return []string{FeatureImages}
+	}
+	return []string{}
+}
+
+// imagePaths 校验一条消息附带的图片 id 并换成文件路径。
+func (h *Handlers) imagePaths(ids []string) ([]string, *Error) {
+	if len(ids) > maxImagesPerMessage {
+		return nil, bad("一次最多附 4 张图片")
+	}
+	paths, err := h.Images.paths(ids)
+	if err != nil {
+		return nil, mapBackendError(err)
+	}
+	return paths, nil
 }
 
 var plainKeys = map[string]bool{
@@ -150,6 +186,8 @@ func mapBackendError(err error) *Error {
 		return &Error{Code: CodeStale, Message: "权限请求已变化，请刷新后再试"}
 	case errors.Is(err, ErrBadParams):
 		return &Error{Code: CodeBadParams, Message: err.Error()}
+	case errors.Is(err, ErrTooLarge):
+		return &Error{Code: CodeTooLarge, Message: err.Error()}
 	default:
 		return &Error{Code: CodeInternal, Message: err.Error()}
 	}
@@ -197,13 +235,18 @@ func (h *Handlers) Dispatch(_ context.Context, method string, params json.RawMes
 		case len(p.Prompt) > maxTextBytes:
 			return nil, &Error{Code: CodeTooLarge, Message: "任务描述过长"}
 		}
-		res, err := h.Backend.Create(p)
+		images, perr := h.imagePaths(p.Images)
+		if perr != nil {
+			return nil, perr
+		}
+		res, err := h.Backend.Create(p, images)
 		return res, mapBackendError(err)
 
 	case "workspace.send":
 		var p struct {
-			WID  string `json:"wid"`
-			Text string `json:"text"`
+			WID    string   `json:"wid"`
+			Text   string   `json:"text"`
+			Images []string `json:"images"`
 		}
 		if perr := decodeParams(params, &p); perr != nil {
 			return nil, perr
@@ -211,12 +254,43 @@ func (h *Handlers) Dispatch(_ context.Context, method string, params json.RawMes
 		switch {
 		case p.WID == "":
 			return nil, bad("缺少 wid")
-		case strings.TrimSpace(p.Text) == "":
+		case strings.TrimSpace(p.Text) == "" && len(p.Images) == 0:
 			return nil, bad("内容不能为空")
 		case len(p.Text) > maxTextBytes:
 			return nil, &Error{Code: CodeTooLarge, Message: "内容过长"}
 		}
-		return nil, mapBackendError(h.Backend.SendText(p.WID, p.Text))
+		images, perr := h.imagePaths(p.Images)
+		if perr != nil {
+			return nil, perr
+		}
+		// 只附了图片时不发空白文字。
+		if strings.TrimSpace(p.Text) == "" {
+			p.Text = ""
+		}
+		return nil, mapBackendError(h.Backend.SendText(p.WID, p.Text, images))
+
+	case "image.upload":
+		if h.Images == nil {
+			return nil, &Error{Code: CodeUnknownMethod, Message: "未知方法 " + method}
+		}
+		var p struct {
+			Upload string `json:"upload"`
+			Offset int    `json:"offset"`
+			Total  int    `json:"total"`
+			Data   string `json:"data"`
+		}
+		if perr := decodeParams(params, &p); perr != nil {
+			return nil, perr
+		}
+		data, err := base64.StdEncoding.DecodeString(p.Data)
+		if err != nil {
+			return nil, bad("图片数据格式错误")
+		}
+		id, err := h.Images.Put(p.Upload, p.Offset, p.Total, data)
+		if err != nil {
+			return nil, mapBackendError(err)
+		}
+		return ImageUploadResult{Received: p.Offset + len(data), ID: id}, nil
 
 	case "workspace.key":
 		var p struct {

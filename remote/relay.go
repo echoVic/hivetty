@@ -382,9 +382,11 @@ func (g *Gateway) relayOpen(ctx context.Context, link *relayLink, id uint32, sta
 		if err != nil {
 			return
 		}
+		h := g.handlers()
 		_ = Serve(ctx, sc, ServeOptions{
 			Auth:          g.store.Authenticate,
-			Dispatcher:    &Handlers{Backend: g.backend},
+			Dispatcher:    h,
+			Features:      h.Features(),
 			Subscribe:     g.backend.Subscribe,
 			ServerVersion: g.version,
 			ServerName:    g.name,

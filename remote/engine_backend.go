@@ -255,7 +255,7 @@ func (b *EngineBackend) Options() Options {
 	return opts
 }
 
-func (b *EngineBackend) Create(req CreateRequest) (WorkspaceSummary, error) {
+func (b *EngineBackend) Create(req CreateRequest, images []string) (WorkspaceSummary, error) {
 	var repo *repoEntry
 	for _, r := range b.repoEntries() {
 		if r.ID == req.RepoID {
@@ -283,7 +283,7 @@ func (b *EngineBackend) Create(req CreateRequest) (WorkspaceSummary, error) {
 	ws, err := b.wm.Create(engine.CreateWorkspaceRequest{
 		Name: firstLine(req.Prompt, 40), Agent: req.Agent, Kind: kind, Dir: repo.path,
 		// 远程派任务没有人在终端前按回车，所以预填后直接提交。
-		Prompt: req.Prompt, SubmitPrompt: true,
+		Prompt: req.Prompt, SubmitPrompt: true, PromptImages: images,
 	})
 	if err != nil {
 		return WorkspaceSummary{}, err
@@ -292,11 +292,11 @@ func (b *EngineBackend) Create(req CreateRequest) (WorkspaceSummary, error) {
 	return sum, nil
 }
 
-func (b *EngineBackend) SendText(wid, text string) error {
+func (b *EngineBackend) SendText(wid, text string, images []string) error {
 	if _, err := b.liveMain(wid); err != nil {
 		return err
 	}
-	return b.wm.Input(wid, "", engine.InputRequest{Data: text, Paste: true, Submit: true})
+	return b.wm.Input(wid, "", engine.InputRequest{Data: text, Paste: true, Submit: true, Images: images})
 }
 
 func (b *EngineBackend) SendKey(wid, key string, permissionSeq uint64) error {

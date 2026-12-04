@@ -2,6 +2,12 @@
 
 All notable changes to Hivetty will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- **手机远程控制台可以给 Agent 发图片**：工作区详情页输入框左边的「+」和新建任务页的「添加图片」可以从相册选图或直接拍照，一条消息最多 4 张，可以只发图不写字。图片在手机上先缩到长边 2048 像素、转成 JPEG（顺带去掉拍摄位置等 EXIF 信息），再分块传到 Mac，保存在临时目录里，24 小时后自动删除。发送时 daemon 把每张图的路径单独粘贴给 Agent，再粘贴文字并回车，Claude Code 会把它们识别成 `[Image #1]` 这样的附件。上传失败的缩略图会变红，点一下重传。纯终端工作区不显示附图按钮。自己部署了中继的需要重新部署一次（`cd relay && npx wrangler deploy`），经中继访问的手机才会出现附图按钮。
+
 ## [0.4.4] - 2026-12-03
 
 ### Added

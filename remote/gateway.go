@@ -141,6 +141,7 @@ func (w *wsConn) Close(reason string) error {
 type Gateway struct {
 	store      *Store
 	backend    Backend
+	images     *ImageStore // 手机上传的图片，所有连接共用
 	version    string
 	name       string // 这台 Mac 给人看的名字，握手时告诉手机
 	reg        *connRegistry
@@ -164,6 +165,7 @@ type Gateway struct {
 func newGateway(store *Store, backend Backend, version string) *Gateway {
 	g := &Gateway{
 		store: store, backend: backend, version: version, name: computerName(),
+		images:     NewImageStore(DefaultImageDir()),
 		reg:        &connRegistry{},
 		pairLimit:  newHitLimiter(5, time.Minute),
 		authLimit:  newHitLimiter(10, time.Minute),
@@ -173,6 +175,10 @@ func newGateway(store *Store, backend Backend, version string) *Gateway {
 	}
 	store.OnRevoke(g.reg.closeDevice)
 	return g
+}
+
+func (g *Gateway) handlers() *Handlers {
+	return &Handlers{Backend: g.backend, Images: g.images}
 }
 
 // Start 创建网关并在后台按配置维持监听，ctx 取消时关闭。
@@ -393,9 +399,11 @@ func (g *Gateway) handleWS(connCtx context.Context, w http.ResponseWriter, r *ht
 	}
 	defer c.CloseNow()
 	c.SetReadLimit(wsReadLimit)
+	h := g.handlers()
 	_ = Serve(connCtx, &wsConn{c: c}, ServeOptions{
 		Auth:          g.store.Authenticate,
-		Dispatcher:    &Handlers{Backend: g.backend},
+		Dispatcher:    h,
+		Features:      h.Features(),
 		Subscribe:     g.backend.Subscribe,
 		ServerVersion: g.version,
 		ServerName:    g.name,

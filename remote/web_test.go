@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -26,6 +27,7 @@ func TestWebAssetsAreServedWithCorrectTypes(t *testing.T) {
 		"/app.js":               "javascript",
 		"/relay.js":             "javascript",
 		"/macs.js":              "javascript",
+		"/images.js":            "javascript",
 		"/i18n.js":              "javascript",
 		"/app.css":              "text/css",
 		"/manifest.webmanifest": "application/manifest+json",
@@ -55,7 +57,7 @@ func TestWebAssetsAreServedWithCorrectTypes(t *testing.T) {
 
 // 页面只能用文本节点展示 daemon 发来的内容，并且必须满足 CSP（不能有内联脚本或内联事件）。
 func TestWebAppNeverInjectsHTML(t *testing.T) {
-	for _, name := range []string{"app.js", "relay.js", "macs.js", "i18n.js"} {
+	for _, name := range []string{"app.js", "relay.js", "macs.js", "i18n.js", "images.js"} {
 		js := readAsset(t, name)
 		for _, banned := range []string{"innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval("} {
 			if strings.Contains(js, banned) {
@@ -288,5 +290,48 @@ func TestWebConsoleLanguageFollowsThePhone(t *testing.T) {
 		if got := strings.TrimSpace(string(out)); err != nil || got != want {
 			t.Errorf("语言 %q：得到 %q（%v），应为 %q", langs, got, err, want)
 		}
+	}
+}
+
+// 附图：分块逻辑在 web/images.js 里，用 node 跑 testdata/images_check.js 检查，
+// 每一块的参数都要在协议的上限以内（上限按 daemon 这边的常量传进去，两边不会各改各的）。
+func TestWebImageUploadChunks(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("没有 node，跳过网页端逻辑检查")
+	}
+	js, err := filepath.Abs(filepath.Join("web", "images.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(node, filepath.Join("testdata", "images_check.js"), js, strconv.Itoa(maxParamsBytes)).CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "OK" {
+		t.Fatalf("images.js 检查没通过: %v\n%s", err, out)
+	}
+}
+
+// 页面只在 Mac 声明支持图片时显示附图入口，并用协议里的名字上传、发送。
+func TestWebAppAttachesImages(t *testing.T) {
+	images := readAsset(t, "images.js")
+	for _, want := range []string{"'image.upload'", "'image/jpeg'", "MAX_EDGE = 2048"} {
+		if !strings.Contains(images, want) {
+			t.Fatalf("images.js 应包含 %s", want)
+		}
+	}
+	if strings.Contains(images, "createObjectURL") {
+		t.Fatal("页面的 CSP 不允许 blob: 图片地址，images.js 不能用 createObjectURL")
+	}
+	js := readAsset(t, "app.js")
+	for _, want := range []string{"m.features", "indexOf('" + FeatureImages + "')", "images: ids", "req.images = ids", "HVImages.uploader(rpc)"} {
+		if !strings.Contains(js, want) {
+			t.Fatalf("app.js 应包含 %s", want)
+		}
+	}
+	html := readAsset(t, "index.html")
+	if i := strings.Index(html, `src="images.js"`); i < 0 || i > strings.Index(html, `src="app.js"`) {
+		t.Fatal("index.html 应在 app.js 之前加载 images.js")
+	}
+	if css := readAsset(t, "app.css"); !strings.Contains(css, ".thumb") || !strings.Contains(css, ".attach-btn") {
+		t.Fatal("app.css 应有缩略图和附图按钮的样式")
 	}
 }

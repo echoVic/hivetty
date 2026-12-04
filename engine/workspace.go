@@ -388,6 +388,9 @@ type CreateWorkspaceRequest struct {
 	Dir             string // 可选工作目录（local 与 worktree 均支持直接指定任意项目路径，空则回退 repoDir）
 	ResumeSessionID string // 可选：恢复已有会话时原生 --resume 注入
 	ResumeAgent     string // 可选：指定 resume 使用的 agent
+
+	// PromptImages 是随任务描述一起交给 agent 的图片（绝对路径），在 Prompt 之前逐张单独粘贴。
+	PromptImages []string
 }
 
 const (
@@ -770,7 +773,7 @@ func (m *WorkspaceManager) Create(req CreateWorkspaceRequest) (*Workspace, error
 	}
 
 	// 预填 prompt：等终端就绪（首次输出后连续静默）再 bracketed paste，不自动回车。
-	if req.Prompt != "" {
+	if req.Prompt != "" || len(req.PromptImages) > 0 {
 		go func() {
 			if !ps.WaitForReady(1500*time.Millisecond, 20*time.Second) {
 				log.Printf("workspace %s: 等待终端就绪超时，放弃注入 prompt", id)
@@ -785,11 +788,7 @@ func (m *WorkspaceManager) Create(req CreateWorkspaceRequest) (*Workspace, error
 			} else if waited {
 				ps.WaitForReady(1500*time.Millisecond, 20*time.Second)
 			}
-			ps.Write(bracketedPaste(req.Prompt))
-			if req.SubmitPrompt {
-				time.Sleep(30 * time.Millisecond)
-				ps.Write([]byte("\r"))
-			}
+			_ = writePastes(ps, req.PromptImages, req.Prompt, req.SubmitPrompt)
 		}()
 	}
 	return w, nil

@@ -147,7 +147,7 @@ WebSocket 建立后，客户端的第一条消息必须是：
 ```
 
 - 5 秒内未收到合法 `hello`，关闭连接。握手通过之前 daemon 不发送任何数据。
-- 通过后回复 `{"type":"ready","v":1,"features":[...],"server":{"version":"0.4.0"}}`。
+- 通过后回复 `{"type":"ready","v":1,"features":[...],"server":{"version":"0.4.0"}}`。`features` 列出 daemon 支持的可选能力，目前只有 `images`（能收图片附件，见第 12 节）；页面按它决定显示哪些功能，旧 daemon 不带这一项时页面不显示附图按钮。
 - token 不匹配：回复 `{"type":"error","code":"unauthorized"}` 并关闭。每个来源 IP 连续失败 10 次后，拒绝该 IP 的新连接 1 分钟。
 - 协议版本不支持：回复 `{"type":"error","code":"version_unsupported","min":1,"max":1}` 并关闭。
 - token 比较使用常数时间比较。
@@ -170,12 +170,13 @@ WebSocket 建立后，客户端的第一条消息必须是：
 |---|---|---|
 | `workspaces.list` | 无 | 工作区摘要数组 |
 | `workspace.detail` | `wid` | 详情：摘要 + `last_message` + `permission` + `screen_text` |
-| `workspace.create` | `repo_id`、`agent`、`worktree`、`prompt` | 新工作区摘要 |
-| `workspace.send` | `wid`、`text` | 空 |
+| `workspace.create` | `repo_id`、`agent`、`worktree`、`prompt`、可选 `images` | 新工作区摘要 |
+| `workspace.send` | `wid`、`text`、可选 `images`（带图时 `text` 可以为空） | 空 |
 | `workspace.key` | `wid`、`key`、可选 `permission_seq` | 空 |
 | `workspace.diff` | `wid` | 文件列表，每项含路径、增删行数、diff 文本、是否截断 |
 | `workspace.review` | `wid`、`verdict`（`approved`/`rejected`）、`note` | 空 |
 | `options.get` | 无 | 可选的 agent 列表与仓库列表 |
+| `image.upload` | `upload`、`offset`、`total`、`data`（base64） | `received`；收齐时加上图片 `id` |
 
 工作区摘要字段：`wid`、`name`、`repo`、`branch`、`agent`（正在干活的 agent：优先取 hook 或进程探测到的，其次才是创建工作区时选的，所以在 shell 工作区里手动启动的 Claude Code 也是 `claude`）、`agent_label`（给人看的名字，如 `Claude Code`；纯终端是「终端」）、`state`（`working`/`blocked`/`done`/`idle`/`error`/`exited`）、`state_detail`、`state_at`、`last_line`（最后一句话，单行，120 字符以内）、`diff_add`、`diff_del`、`review_state`、`alive`。
 
@@ -197,6 +198,7 @@ daemon 只在状态变化时发事件：agent 持续输出时状态一直是 `wo
 - `workspace.key` → `Input` 写入对应的按键序列。`key` 只接受 `enter`、`esc`、`up`、`down`、`ctrl-c`、`backspace`（DEL，0x7f）、`ctrl-u`（清掉当前输入行，用来一次删掉用 ↑ 调出来的历史）、`1` 至 `9`、`allow`、`deny`。
 - `workspace.review` → `approved` 调用 `SetReview`；`rejected` 调用 `SetReview` 后再调用 `SendBack(wid, nil, note, true)`。`rejected` 时 `note` 不能为空。
 - `workspace.create` → `WorkspaceManager.Create`。`repo_id` 是 `options.get` 返回的仓库条目标识，由 daemon 解析为路径，客户端不能传任意路径。
+- `image.upload` 与 `images` 参数见第 12 节。
 - `options.get` 的仓库列表：daemon 的默认仓库加上现有工作区的 `RepoRoot`，按解析符号链接后的真实路径去重（macOS 上 `/tmp` 与 `/private/tmp` 是同一个目录）。
 
 ### 4.4 权限确认按钮
@@ -392,3 +394,28 @@ daemon 与中继之间一条 WebSocket，承载多台手机的虚连接。每个
 - **页面版本跟着中继走。** daemon 升级后，中继上的页面要重新部署才会更新；协议版本不匹配时页面会提示。
 - 需要较新的浏览器：WebCrypto 的 X25519 在 Chrome 133、Safari 17、Firefox 130 之后可用。不支持时页面会提示升级。
 - **`workers.dev` 在中国大陆通常打不开。** 国内使用要给 Worker 绑一个托管在同一个 Cloudflare 账号下的域名（`wrangler deploy --domain`）。Cloudflare 在国内的线路质量一般，延迟较高，但文字控制台够用。
+
+## 12. 图片附件（已实现）
+
+目标：在手机上给 agent 发截图、照片，和在 Mac 上把图片拖进 Claude Code 一样。详情页的输入框和新建任务页都能附图，一条消息最多 4 张，可以只发图不写字。
+
+### 12.1 上传
+
+- 手机先压缩：长边缩到 2048 像素以内，转成 JPEG（质量 0.85）。重新编码顺带去掉 EXIF（拍摄位置等）；浏览器按 EXIF 摆正方向后再画，竖拍的照片不会躺倒。透明部分填白色。页面的 CSP 不允许 `blob:` 图片地址，所以文件读成 `data:` 地址再交给 `<img>` 解码。
+- 再分块上传：每块 44 KiB，base64 后参数约 60 KB，在 64 KB 的参数上限以内，直连和中继（明文按 60000 字节分包）都不用改。一次只传一块，相邻两块至少隔 60 ms；被限速（`rate_limited`）时等 1 秒重传这一块，最多 3 次。多张图排队，一张失败不影响下一张。
+- `image.upload` 的参数：`upload` 是页面为这张图随机生成的编号（8 到 64 位字母、数字、`-`、`_`），`offset` 是这一块在整张图里的位置，`total` 是整张图的字节数，`data` 是这一块的 base64。`offset` 为 0 时重新开始这张图；其它块的 `offset` 必须正好等于已收到的字节数，否则返回 `bad_params`（「上传中断了，请重新添加图片」）。
+- 收齐后 daemon 按内容识别格式，只接受 JPEG、PNG、GIF、WebP，存为 `$TMPDIR/hivetty-paste/phone-<时间>-<8 位随机>.<扩展名>`（目录 0700，文件 0600，不覆盖已有文件），返回的 `id` 就是这个文件名。
+- 上限：单张 8 MB（超过返回 `too_large`），同时进行中的上传 4 个，5 分钟没有新数据的上传作废。存下的图片 24 小时后删除（每次保存时顺带清理）。
+
+### 12.2 发给 agent
+
+- `workspace.send` 与 `workspace.create` 的 `images` 是图片 `id` 数组。daemon 只认自己生成的文件名，并检查文件仍在、是普通文件，客户端不能借此指定任意路径；过期或不存在时返回 `bad_params`（「图片已过期，请重新添加」），这时不会往终端写任何东西。
+- 写进终端的顺序：每张图片的路径单独作为一次括号粘贴（bracketed paste），每次之后等 100 ms，再粘贴文字，30 ms 后按回车。实测 Claude Code 只有在一次粘贴里只有一个图片路径时才会把它变成 `[Image #N]` 附件，路径和文字粘在一起则原样当文字；处理一次粘贴约 20 到 40 ms。Codex 按其源码也是整段粘贴只有一个路径时才当图片（尚未实测）。
+- 新建任务时，图片和任务描述在 agent 就绪后按同样的顺序写入。
+
+### 12.3 页面
+
+- 选图后立即压缩、上传，缩略图显示在输入框上方：上传中盖一层深色并显示进度百分比，失败时红色并显示 ↻，点它重传；右上角 × 移除。
+- 按发送或开始时，先等图片传完；有图片没传上去就不发，提示「有图片没传上去：点它重传，或者删掉」。发送成功后清空附图。
+- 纯终端（`shell`）工作区的详情页不显示附图按钮。切换到另一台 Mac 时附图清空。
+- 中继提供的是 `remote/web/` 那一份页面，自己部署了中继的需要重新部署，手机上才有附图按钮。

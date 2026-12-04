@@ -16,7 +16,9 @@
   const WAIT_STEPS = [120, 200, 300, 400, 600, 700, 800];
   const RETRY_DELAYS = [1, 2, 4, 8];
 
-  const state = { conn: 'connecting', notice: '', list: [], route: { name: 'list' }, detail: null, diff: null, options: null, drafts: {}, screenOpen: {} };
+  // features 是 Mac 在握手时声明支持的功能（比如 images），旧版本的 Mac 不声明，页面就不显示对应的入口。
+  // attach 是正在编辑的消息附带的图片，键是工作区 wid，新建任务页用 NEW_TASK。
+  const state = { conn: 'connecting', notice: '', list: [], route: { name: 'list' }, detail: null, diff: null, options: null, drafts: {}, screenOpen: {}, features: [], attach: {} };
   const pending = new Map();
   // link 是当前的连接：直连时是一条普通 WebSocket，经中继时是 relay.js 的加密通道，对外接口相同。
   // pendingPair 是经中继配对时还没换成 token 的配对码（直连配对走 POST /pair，不用它）。
@@ -108,7 +110,7 @@
     const old = link;
     link = null;
     if (old) old.close();
-    Object.assign(state, { notice: '', list: [], detail: null, diff: null, options: null, drafts: {}, screenOpen: {} });
+    Object.assign(state, { notice: '', list: [], detail: null, diff: null, options: null, drafts: {}, screenOpen: {}, features: [], attach: {} });
     detailJSON = '';
     if (location.hash && location.hash !== '#/') history.replaceState(null, '', location.pathname);
     state.route = parseRoute();
@@ -174,6 +176,7 @@
     if (m.type === 'ready') {
       retry = 0;
       state.conn = 'online';
+      state.features = Array.isArray(m.features) ? m.features : [];
       // Mac 在握手里报上自己的名字，记下来用于标题和切换列表。
       if (m.server && typeof m.server.name === 'string' && m.server.name) macs.update({ name: m.server.name });
       refreshAll();
@@ -232,6 +235,103 @@
       if (e && e.code === 'stale') loadDetail();
       if (e && e.code === 'not_found') location.hash = '#/';
     });
+  }
+
+  // ---------- 附图 ----------
+
+  const NEW_TASK = '#new';
+  const upload = window.HVImages.uploader(rpc);
+  const canAttach = () => state.features.indexOf('images') >= 0;
+  const attached = (key) => state.attach[key] || (state.attach[key] = []);
+
+  // 每张图依次经历：preparing（在手机上压缩）→ uploading → done；上传失败是 failed，点一下重传。
+  // item.promise 在图片传完时给出图片 id，发送时等所有图片都传完再发。
+  function uploadItem(key, item) {
+    item.status = 'uploading';
+    item.progress = 0;
+    paintAttach(key);
+    return upload(item.bytes, (p) => { item.progress = p; paintAttach(key); }).then((id) => {
+      item.id = id;
+      item.status = 'done';
+      paintAttach(key);
+      return id;
+    }, (e) => {
+      item.status = 'failed';
+      paintAttach(key);
+      toast((e && e.message) || t('图片上传失败'));
+      throw e;
+    });
+  }
+
+  function addImages(key, files) {
+    const list = attached(key);
+    const room = window.HVImages.MAX_PER_MESSAGE - list.length;
+    if (files.length > room) toast(t('一条消息最多附 4 张图片'));
+    for (const file of Array.from(files).slice(0, Math.max(0, room))) {
+      const item = { status: 'preparing', progress: 0, thumb: '', bytes: null, id: '', promise: null };
+      list.push(item);
+      item.promise = window.HVImages.prepare(file).then((r) => {
+        item.bytes = r.bytes;
+        item.thumb = r.thumb;
+        return uploadItem(key, item);
+      }, (e) => {
+        removeImage(key, item);
+        toast(t('无法读取这张图片'));
+        throw e;
+      });
+      item.promise.catch(() => {});
+    }
+    paintAttach(key);
+  }
+
+  function retryImage(key, item) {
+    item.promise = uploadItem(key, item);
+    item.promise.catch(() => {});
+  }
+
+  function removeImage(key, item) {
+    const list = attached(key), i = list.indexOf(item);
+    if (i >= 0) list.splice(i, 1);
+    paintAttach(key);
+  }
+
+  // imagesReady 等这条消息的图片都传完，给出图片 id；有失败的就提示，不发送。
+  function imagesReady(key) {
+    const items = canAttach() ? attached(key).slice() : [];
+    if (items.some((a) => a.status === 'failed')) return Promise.reject({ code: 'image', message: t('有图片没传上去：点它重传，或者删掉') });
+    return Promise.all(items.map((a) => a.promise)).catch(() => {
+      throw { code: 'image', message: t('有图片没传上去：点它重传，或者删掉') };
+    });
+  }
+
+  function fillAttach(strip, key) {
+    const list = attached(key);
+    strip.hidden = !list.length;
+    strip.replaceChildren(...list.map((item) => {
+      let mark = null;
+      if (item.status === 'failed') mark = h('button', { class: 'mark', 'aria-label': t('重新上传'), onclick: () => retryImage(key, item) }, '↻');
+      else if (item.status !== 'done') mark = h('span', { class: 'mark' }, item.status === 'uploading' ? Math.round(item.progress * 100) + '%' : '…');
+      return h('div', { class: 'thumb thumb-' + item.status },
+        item.thumb ? h('img', { src: item.thumb, alt: '' }) : null,
+        mark,
+        h('button', { class: 'x', 'aria-label': t('移除图片'), onclick: () => removeImage(key, item) }, '×'));
+    }));
+  }
+
+  // paintAttach 只重画缩略图那一行：重画整页会让输入框失去焦点、收起键盘。
+  function paintAttach(key) {
+    const strip = document.getElementById('attach');
+    if (strip && strip.getAttribute('data-key') === key) fillAttach(strip, key);
+  }
+
+  // attachControls 返回缩略图行、「添加图片」按钮和它打开的文件选择框（隐藏，放在页面里任意位置）。
+  function attachControls(key, label) {
+    const strip = h('div', { id: 'attach', class: 'attach', 'data-key': key });
+    fillAttach(strip, key);
+    const input = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true });
+    input.addEventListener('change', () => { addImages(key, input.files); input.value = ''; });
+    const button = h('button', { class: 'attach-btn', 'aria-label': t('添加图片'), title: t('添加图片'), onclick: () => input.click() }, label);
+    return { strip: strip, button: button, input: input };
   }
 
   // ---------- 数据 ----------
@@ -464,10 +564,16 @@
     const input = h('textarea', { name: 'message', rows: '2', placeholder: t('给 agent 发一段话…'), 'aria-label': t('给 agent 发一段话') });
     input.value = state.drafts[wid] || '';
     input.addEventListener('input', () => { state.drafts[wid] = input.value; });
+    // 纯终端的工作区里没有 agent 来看图，不显示附图入口。
+    const att = canAttach() && s.agent && s.agent !== 'shell' ? attachControls(wid, '+') : null;
     const send = h('button', { class: 'primary', onclick: () => {
       const text = input.value.trim();
-      if (!text) return;
-      act(rpc('workspace.send', { wid: wid, text: text }).then(() => { input.value = ''; state.drafts[wid] = ''; awaitScreen(wid); }), t('已发送'));
+      if (!text && !(att && attached(wid).length)) return;
+      send.disabled = true;
+      const done = imagesReady(wid).then((ids) => rpc('workspace.send', ids.length ? { wid: wid, text: text, images: ids } : { wid: wid, text: text }))
+        .then(() => { input.value = ''; state.drafts[wid] = ''; state.attach[wid] = []; paintAttach(wid); awaitScreen(wid); });
+      act(done, t('已发送'));
+      done.catch(() => {}).then(() => { send.disabled = false; });
     } }, t('发送'));
     // 按键的结果只能在屏幕文字里看到：按下时展开屏幕文字，并等终端重绘。
     const press = (key) => {
@@ -478,7 +584,8 @@
     };
     const keys = KEYS.map(([key, label, name]) => h('button', { 'aria-label': name || null, onclick: () => press(key) }, label));
     return page(s.name || wid, '#/', h('main', { id: 'detail-body' }, detailBody()),
-      h('footer', { class: 'composer' }, h('div', { class: 'keys' }, keys), h('div', { class: 'row' }, input, send)));
+      h('footer', { class: 'composer' }, h('div', { class: 'keys' }, keys), att ? [att.strip, att.input] : null,
+        h('div', { class: 'row' }, att ? att.button : null, input, send)));
   }
 
   function fileBlock(f) {
@@ -543,13 +650,18 @@
     repo.addEventListener('change', syncWorktree);
     syncWorktree();
     const prompt = h('textarea', { id: 'f-prompt', name: 'prompt', rows: '6', placeholder: t('描述要做的事…') });
+    const att = canAttach() ? attachControls(NEW_TASK, t('添加图片')) : null;
     const submit = h('button', { class: 'primary wide', onclick: () => {
       const text = prompt.value.trim();
       if (!text) { toast(t('请填写任务描述')); return; }
       submit.disabled = true;
       // 建 worktree 可能要几秒到几十秒，超时放宽到 60 秒。
-      rpc('workspace.create', { repo_id: repo.value, agent: agent.value, worktree: worktree.checked, prompt: text }, 60000)
-        .then((w) => { toast(t('已创建')); location.hash = widHash(w.wid); })
+      imagesReady(NEW_TASK).then((ids) => {
+        const req = { repo_id: repo.value, agent: agent.value, worktree: worktree.checked, prompt: text };
+        if (ids.length) req.images = ids;
+        return rpc('workspace.create', req, 60000);
+      })
+        .then((w) => { state.attach[NEW_TASK] = []; toast(t('已创建')); location.hash = widHash(w.wid); })
         .catch((e) => { submit.disabled = false; toast(e.message || t('创建失败')); });
     } }, t('开始'));
     return page(t('新建任务'), '#/', h('main', null,
@@ -557,6 +669,7 @@
       h('label', { for: 'f-agent' }, 'Agent'), agent,
       h('div', { class: 'check' }, worktree, h('label', { for: 'f-wt' }, t('在独立的 worktree 分支里做（推荐）'))),
       h('label', { for: 'f-prompt' }, t('任务描述')), prompt,
+      att ? [att.strip, att.input, h('p', null, att.button)] : null,
       h('p', null, submit)));
   }
 

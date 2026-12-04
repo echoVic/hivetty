@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -124,6 +125,9 @@ func TestGatewayPairHandshakeRequestAndEvent(t *testing.T) {
 	server, _ := ready["server"].(map[string]any)
 	if ready["type"] != "ready" || server["version"] != "0.4.0-test" {
 		t.Fatalf("握手应成功: %v", ready)
+	}
+	if features, _ := ready["features"].([]any); !slices.Contains(features, any(FeatureImages)) {
+		t.Fatalf("握手应声明支持图片: %v", ready["features"])
 	}
 
 	writeMsg(t, c, map[string]any{"id": 1, "method": "workspaces.list"})

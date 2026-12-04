@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -337,8 +338,12 @@ func (rg *relayGateway) pairedPhone(t *testing.T) (*relayPhone, pairLink, string
 		t.Fatalf("应返回 paired 和 token，实际 %v", paired)
 	}
 	phone.write(map[string]any{"type": "hello", "v": 1, "token": token})
-	if ready := phone.mustRead(); ready["type"] != "ready" {
+	ready := phone.mustRead()
+	if ready["type"] != "ready" {
 		t.Fatalf("应返回 ready，实际 %v", ready)
+	}
+	if features, _ := ready["features"].([]any); !slices.Contains(features, any(FeatureImages)) {
+		t.Fatalf("经中继的握手也应声明支持图片: %v", ready["features"])
 	}
 	return phone, link, token, deviceID
 }

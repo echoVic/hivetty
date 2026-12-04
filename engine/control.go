@@ -39,6 +39,10 @@ type InputRequest struct {
 	Submit    bool   `json:"submit,omitempty"`
 	Interrupt bool   `json:"interrupt,omitempty"`
 	BumpEpoch bool   `json:"bump_epoch,omitempty"`
+
+	// Images 是图片文件的绝对路径，在 Data 之前逐张单独粘贴（见 writePastes），给 agent 附图用。
+	// 非空时 Data 也按 bracketed paste 写入。
+	Images []string `json:"images,omitempty"`
 }
 
 // WaitOptions 描述阻塞等待终端状态或输出模式的条件。
@@ -204,25 +208,17 @@ func (m *WorkspaceManager) Input(wid, tid string, req InputRequest) error {
 			return fmt.Errorf("发送中断失败: %w", err)
 		}
 	}
-	if req.Data != "" {
-		if req.Paste {
-			if _, err := term.PTY.Write(bracketedPaste(req.Data)); err != nil {
-				return fmt.Errorf("写入粘贴数据失败: %w", err)
-			}
-			if req.Submit {
-				time.Sleep(30 * time.Millisecond)
-				if _, err := term.PTY.Write([]byte("\r")); err != nil {
-					return fmt.Errorf("提交回车失败: %w", err)
-				}
-			}
-		} else {
-			payload := []byte(req.Data)
-			if req.Submit && !strings.HasSuffix(req.Data, "\r") && !strings.HasSuffix(req.Data, "\n") {
-				payload = append(payload, '\r')
-			}
-			if _, err := term.PTY.Write(payload); err != nil {
-				return fmt.Errorf("写入终端失败: %w", err)
-			}
+	if len(req.Images) > 0 || (req.Data != "" && req.Paste) {
+		if err := writePastes(term.PTY, req.Images, req.Data, req.Submit); err != nil {
+			return fmt.Errorf("写入粘贴数据失败: %w", err)
+		}
+	} else if req.Data != "" {
+		payload := []byte(req.Data)
+		if req.Submit && !strings.HasSuffix(req.Data, "\r") && !strings.HasSuffix(req.Data, "\n") {
+			payload = append(payload, '\r')
+		}
+		if _, err := term.PTY.Write(payload); err != nil {
+			return fmt.Errorf("写入终端失败: %w", err)
 		}
 	} else if req.Submit {
 		if _, err := term.PTY.Write([]byte("\r")); err != nil {

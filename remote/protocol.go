@@ -65,6 +65,8 @@ type ServeOptions struct {
 	Dispatcher    Dispatcher
 	Subscribe     func() (<-chan Event, func()) // 可为 nil
 	ServerVersion string
+	// Features 是握手时告诉手机的功能列表（如 "images"），手机据此决定显示哪些功能；nil 表示没有。
+	Features []string
 	// ServerName 是这台 Mac 给人看的名字，握手通过后告诉手机：同一部手机配对了多台 Mac 时靠它区分。
 	ServerName   string
 	HelloTimeout time.Duration // 0 表示 5 秒
@@ -211,7 +213,11 @@ func Serve(ctx context.Context, c Conn, o ServeOptions) error {
 	}
 
 	queue := make(chan any, sendQueueSize)
-	queue <- readyMsg{Type: "ready", V: ProtocolVersion, Features: []string{}, Server: serverInfo{Version: o.ServerVersion, Name: o.ServerName}}
+	features := o.Features
+	if features == nil {
+		features = []string{}
+	}
+	queue <- readyMsg{Type: "ready", V: ProtocolVersion, Features: features, Server: serverInfo{Version: o.ServerVersion, Name: o.ServerName}}
 	go func() {
 		for {
 			select {

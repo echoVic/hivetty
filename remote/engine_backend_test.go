@@ -61,7 +61,7 @@ func TestEngineBackendSendTextShowsUpInDetail(t *testing.T) {
 	if list := b.List(); len(list) != 1 || list[0].WID != wid || list[0].Agent != "cat" || !list[0].Alive {
 		t.Fatalf("List 应返回这个工作区: %+v", list)
 	}
-	if err := b.SendText(wid, "hello-remote"); err != nil {
+	if err := b.SendText(wid, "hello-remote", nil); err != nil {
 		t.Fatalf("SendText: %v", err)
 	}
 	eventually(t, "屏幕文字出现 hello-remote", func() bool {
@@ -71,11 +71,20 @@ func TestEngineBackendSendTextShowsUpInDetail(t *testing.T) {
 	if err := b.SendKey(wid, "enter", 0); err != nil {
 		t.Fatalf("普通按键应可发送: %v", err)
 	}
+	// 附带的图片路径先于文字进到终端。
+	if err := b.SendText(wid, "with-image", []string{"/tmp/phone-shot.jpg"}); err != nil {
+		t.Fatalf("SendText 带图片: %v", err)
+	}
+	eventually(t, "屏幕文字里图片路径在文字之前", func() bool {
+		d, _ := b.Detail(wid)
+		i, j := strings.Index(d.ScreenText, "/tmp/phone-shot.jpg"), strings.Index(d.ScreenText, "with-image")
+		return i >= 0 && j > i
+	})
 
 	if _, err := b.Detail("ws-nope"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("未知工作区应返回 ErrNotFound，实际 %v", err)
 	}
-	if err := b.SendText("ws-nope", "x"); !errors.Is(err, ErrNotFound) {
+	if err := b.SendText("ws-nope", "x", nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("未知工作区应返回 ErrNotFound，实际 %v", err)
 	}
 }
@@ -168,13 +177,13 @@ func TestEngineBackendCreateOnlyAcceptsKnownRepoAndAgent(t *testing.T) {
 		t.Fatalf("应列出可用 agent: %+v", opts.Agents)
 	}
 
-	if _, err := b.Create(CreateRequest{RepoID: "/etc", Agent: "cat", Prompt: "x"}); !errors.Is(err, ErrBadParams) {
+	if _, err := b.Create(CreateRequest{RepoID: "/etc", Agent: "cat", Prompt: "x"}, nil); !errors.Is(err, ErrBadParams) {
 		t.Fatalf("不能把路径当 repo_id 传进来，实际 %v", err)
 	}
-	if _, err := b.Create(CreateRequest{RepoID: opts.Repos[0].ID, Agent: "rm", Prompt: "x"}); !errors.Is(err, ErrBadParams) {
+	if _, err := b.Create(CreateRequest{RepoID: opts.Repos[0].ID, Agent: "rm", Prompt: "x"}, nil); !errors.Is(err, ErrBadParams) {
 		t.Fatalf("未知 agent 应被拒绝，实际 %v", err)
 	}
-	sum, err := b.Create(CreateRequest{RepoID: opts.Repos[0].ID, Agent: "readycat", Worktree: true, Prompt: "task-from-phone"})
+	sum, err := b.Create(CreateRequest{RepoID: opts.Repos[0].ID, Agent: "readycat", Worktree: true, Prompt: "task-from-phone"}, nil)
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -266,7 +275,7 @@ func TestEngineBackendOptionsDedupesSymlinkedRepos(t *testing.T) {
 	if len(repos) != 1 {
 		t.Fatalf("同一个目录只应列出一次，实际 %+v", repos)
 	}
-	if _, err := b.Create(CreateRequest{RepoID: repos[0].ID, Agent: "cat", Prompt: "x"}); err != nil {
+	if _, err := b.Create(CreateRequest{RepoID: repos[0].ID, Agent: "cat", Prompt: "x"}, nil); err != nil {
 		t.Fatalf("用列表里的仓库应能新建任务: %v", err)
 	}
 }
