@@ -22,7 +22,8 @@ go tool mygo build -skip-dmg -skip-notarize -sign - .
 2. 运行完整检查与测试：
 
 ```sh
-test -z "$(gofmt -l .)"
+# 用 go.mod 指定的工具链自带的 gofmt，和 CI 一致；PATH 里的 gofmt 可能是别的 Go 版本，排版结果不同
+test -z "$("$(go env GOROOT)/bin/gofmt" -l .)"
 go vet ./...
 go tool mygo vet .
 go test -v -count=1 ./...
