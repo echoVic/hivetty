@@ -23,7 +23,9 @@ func ensureTestNativeUpdater() {
 }
 
 type stubUpdateBackend struct {
-	checkCount int
+	checkCount   int
+	installed    func()
+	installedOff int
 }
 
 func (b *stubUpdateBackend) Enabled() bool              { return true }
@@ -34,6 +36,13 @@ func (b *stubUpdateBackend) SetAutomaticChecks(bool)    {}
 func (b *stubUpdateBackend) SetAutomaticDownloads(bool) {}
 func (b *stubUpdateBackend) LastCheck() time.Time       { return time.Time{} }
 func (b *stubUpdateBackend) OnChange(func()) func()     { return func() {} }
+func (b *stubUpdateBackend) OnInstalled(fn func()) func() {
+	b.installed = fn
+	return func() {
+		b.installedOff++
+		b.installed = nil
+	}
+}
 
 type fakeUpdateBackend struct {
 	nativeUpdateBackend
@@ -98,6 +107,33 @@ func TestApplicationVersionAndCommandPaletteCheckUpdates(t *testing.T) {
 	found.run()
 	if b.checkCount != 1 {
 		t.Fatalf("点击命令面板检查更新未触发 CheckForUpdates: got %d", b.checkCount)
+	}
+}
+
+// 后台自动装好更新后，要自己弹出「更新已安装，立即重新启动」，不能等用户去点「检查更新…」。
+func TestBackgroundInstallShowsRelaunchWindow(t *testing.T) {
+	a := newTestWorkbench()
+	b := &stubUpdateBackend{}
+	a.attachUpdater(b)
+	t.Cleanup(a.detachUpdater)
+	if b.installed == nil {
+		t.Fatal("没有订阅更新装好的通知")
+	}
+	b.installed()
+	if b.checkCount != 1 {
+		t.Fatalf("更新装好后应发起一次检查，让更新窗口提示重新启动；实际检查了 %d 次", b.checkCount)
+	}
+
+	// 窗口关了、解绑之后，迟到的通知不再弹窗
+	stale := b.installed
+	a.winClosed = true
+	a.detachUpdater()
+	if b.installedOff != 1 {
+		t.Fatalf("解绑时应取消订阅一次，实际 %d 次", b.installedOff)
+	}
+	stale()
+	if b.checkCount != 1 {
+		t.Fatalf("解绑后不应再发起检查，实际检查了 %d 次", b.checkCount)
 	}
 }
 

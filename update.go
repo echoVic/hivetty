@@ -46,6 +46,7 @@ type updateBackend interface {
 	SetAutomaticDownloads(bool)
 	LastCheck() time.Time
 	OnChange(func()) func()
+	OnInstalled(func()) func()
 }
 
 type nativeUpdateBackend struct{}
@@ -58,6 +59,7 @@ func (nativeUpdateBackend) SetAutomaticChecks(on bool)    { updater.SetAutomatic
 func (nativeUpdateBackend) SetAutomaticDownloads(on bool) { updater.SetAutomaticDownloads(on) }
 func (nativeUpdateBackend) LastCheck() time.Time          { return updater.LastCheck() }
 func (nativeUpdateBackend) OnChange(fn func()) func()     { return updater.OnChange(fn) }
+func (nativeUpdateBackend) OnInstalled(fn func()) func()  { return updater.OnInstalled(fn) }
 
 func configureNativeUpdater() {
 	mygo.Use(native.New(updaterOptions()))
@@ -130,7 +132,7 @@ func (a *app) attachUpdater(b updateBackend) {
 	a.appUpdater = b
 	a.refreshUpdatePreferences()
 	sub := a.updateSub
-	a.updateOff = b.OnChange(func() {
+	offChange := b.OnChange(func() {
 		if a.winClosed || a.updateSub != sub {
 			return
 		}
@@ -141,6 +143,19 @@ func (a *app) attachUpdater(b updateBackend) {
 			a.refreshUpdatePreferences()
 		})
 	})
+	// 开了「自动下载并安装」时，更新插件在后台装好新版本后不开窗口，只把它记下来，
+	// 等用户去点「检查更新…」才弹出「更新已安装，立即重新启动」。这里装好就替用户发起一次检查，
+	// 让那个窗口自己弹出来。用户在更新窗口里点了安装的，窗口本来就开着，这一下只是把它带到前面。
+	offInstalled := b.OnInstalled(func() {
+		if a.winClosed || a.updateSub != sub {
+			return
+		}
+		a.checkForUpdates()
+	})
+	a.updateOff = func() {
+		offChange()
+		offInstalled()
+	}
 }
 
 func (a *app) detachUpdater() {
