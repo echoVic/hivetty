@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -20,6 +21,9 @@ func TestHandlersRouteToBackend(t *testing.T) {
 		{"workspaces.list", ``, "List"},
 		{"workspace.detail", `{"wid":"ws-1"}`, "Detail ws-1"},
 		{"workspace.create", `{"repo_id":"r1","agent":"claude","worktree":true,"prompt":"修一下登录"}`, "Create r1 claude true 修一下登录"},
+		{"workspace.create", `{"dir":"/Users/me/notes","agent":"claude","prompt":"整理笔记"}`, "Create  claude false 整理笔记 dir=/Users/me/notes"},
+		{"fs.list", ``, "ListFolders "},
+		{"fs.list", `{"path":"/Users/me/Documents"}`, "ListFolders /Users/me/Documents"},
 		{"workspace.send", `{"wid":"ws-1","text":"继续"}`, "SendText ws-1 继续"},
 		{"workspace.key", `{"wid":"ws-1","key":"esc"}`, "SendKey ws-1 esc 0"},
 		{"workspace.key", `{"wid":"ws-1","key":"3"}`, "SendKey ws-1 3 0"},
@@ -56,6 +60,9 @@ func TestHandlersRejectBadInputWithoutCallingBackend(t *testing.T) {
 		{"workspace.create", `{"repo_id":"r1","agent":"claude","prompt":""}`, CodeBadParams},
 		{"workspace.create", `{"repo_id":"","agent":"claude","prompt":"x"}`, CodeBadParams},
 		{"workspace.create", `{"repo_id":"r1","agent":"","prompt":"x"}`, CodeBadParams},
+		{"workspace.create", `{"agent":"claude","prompt":"x"}`, CodeBadParams},
+		{"workspace.create", `{"repo_id":"r1","dir":"/Users/me/notes","agent":"claude","prompt":"x"}`, CodeBadParams},
+		{"fs.list", `not json`, CodeBadParams},
 	}
 	for _, tc := range cases {
 		fb := newFakeBackend()
@@ -75,6 +82,9 @@ func TestHandlersMapBackendErrors(t *testing.T) {
 		code string
 	}{
 		{ErrNotFound, CodeNotFound},
+		{ErrFolderNotFound, CodeNotFound},
+		{ErrNoAccess, CodePermissionDenied},
+		{ErrFolderTimeout, CodeTimeout},
 		{fmt.Errorf("包了一层: %w", ErrTerminalExited), CodeTerminalExited},
 		{ErrStale, CodeStale},
 		{fmt.Errorf("%w: 未知 agent", ErrBadParams), CodeBadParams},
@@ -105,6 +115,26 @@ func TestSummaryAndDetailJSONShape(t *testing.T) {
 		`"permission":{"seq":2,"tool":"Bash","input":"ls","can_decide":true}`, `"screen_text":"s"`, `"diff_add":0`, `"alive":false`} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("JSON 缺少 %s：%s", want, got)
+		}
+	}
+}
+
+// 文件夹的错误原样带上自己的说明，不能被换成「工作区不存在」。
+func TestHandlersFolderErrorsKeepTheirMessage(t *testing.T) {
+	for _, err := range []error{ErrFolderNotFound, ErrNoAccess, ErrFolderTimeout, errOutsideHome} {
+		fb := newFakeBackend()
+		fb.err = err
+		_, perr := call(t, &Handlers{Backend: fb}, "fs.list", `{"path":"/x"}`)
+		if perr == nil || perr.Message != err.Error() {
+			t.Fatalf("%v 的消息应原样返回，实际 %v", err, perr)
+		}
+	}
+}
+
+func TestHandlersAlwaysAdvertiseFolders(t *testing.T) {
+	for _, h := range []*Handlers{{Backend: newFakeBackend()}, {Backend: newFakeBackend(), Images: NewImageStore(t.TempDir())}} {
+		if !slices.Contains(h.Features(), FeatureFolders) {
+			t.Fatalf("握手应声明 %q: %v", FeatureFolders, h.Features())
 		}
 	}
 }

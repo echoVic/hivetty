@@ -86,4 +86,15 @@ main .attach { margin-top: 8px; }
 .thumb-failed .mark { background: #b91c1ccc; font-size: 18px; }
 .thumb .x { position: absolute; top: 2px; right: 2px; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 999px; background: #000a; color: #fff; font-size: 14px; line-height: 20px; }
 .composer .row > .attach-btn { flex: none; width: 40px; padding: 9px 0; font-size: 18px; line-height: 1.2; }
+/* 新建任务：选目录 */
+.field { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding: 9px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--text); text-decoration: none; }
+.field .meta { flex-basis: 100%; overflow-wrap: anywhere; }
+.tag { flex: none; padding: 0 6px; border-radius: 4px; font-size: 11px; font-weight: 600; color: var(--ok); border: 1px solid var(--ok); }
+button.card { width: 100%; text-align: left; font: inherit; color: inherit; }
+.folder { cursor: pointer; }
+.folder button { flex: none; padding: 5px 10px; font-size: 13px; }
+.crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin-bottom: 10px; }
+.crumb { padding: 4px 6px; border: 0; background: none; color: var(--accent); }
+.crumbs .sep { color: var(--muted); }
+main.loading { opacity: .5; pointer-events: none; }
 [hidden] { display: none !important; }

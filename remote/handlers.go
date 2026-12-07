@@ -60,10 +60,12 @@ type WorkspaceDetail struct {
 	ScreenText  string          `json:"screen_text"`
 }
 
-// CreateRequest 是新建任务的参数。RepoID 是 Options 返回的仓库条目标识，路径由后端解析。
+// CreateRequest 是新建任务的参数。目录二选一：RepoID 是 Options 返回的仓库条目标识，路径由后端解析；
+// Dir 是 fs.list 返回的文件夹路径，后端按 fs.list 的规则重新校验。
 // Images 是 image.upload 返回的图片 id，由 Handlers 换成文件路径后单独传给 Backend.Create。
 type CreateRequest struct {
 	RepoID   string   `json:"repo_id"`
+	Dir      string   `json:"dir,omitempty"`
 	Agent    string   `json:"agent"`
 	Worktree bool     `json:"worktree"`
 	Prompt   string   `json:"prompt"`
@@ -78,6 +80,9 @@ type ImageUploadResult struct {
 
 // FeatureImages 在握手时告诉手机：可以上传图片、随消息和新任务发给 agent。
 const FeatureImages = "images"
+
+// FeatureFolders 在握手时告诉手机：新建任务时可以浏览这台 Mac 家目录下的文件夹（fs.list）。
+const FeatureFolders = "fs"
 
 // DiffFileView 是一个文件的改动。
 type DiffFileView struct {
@@ -126,6 +131,7 @@ type Backend interface {
 	Diff(wid string) (DiffView, error)
 	Review(wid, verdict, note string) error
 	Options() Options
+	ListFolders(path string) (FolderList, error)
 	Subscribe() (<-chan Event, func())
 }
 
@@ -138,10 +144,11 @@ type Handlers struct {
 
 // Features 是握手时告诉手机的功能列表。
 func (h *Handlers) Features() []string {
+	features := []string{FeatureFolders}
 	if h.Images != nil {
-		return []string{FeatureImages}
+		features = append(features, FeatureImages)
 	}
-	return []string{}
+	return features
 }
 
 // imagePaths 校验一条消息附带的图片 id 并换成文件路径。
@@ -186,6 +193,12 @@ func mapBackendError(err error) *Error {
 		return &Error{Code: CodeStale, Message: "权限请求已变化，请刷新后再试"}
 	case errors.Is(err, ErrBadParams):
 		return &Error{Code: CodeBadParams, Message: err.Error()}
+	case errors.Is(err, ErrFolderNotFound):
+		return &Error{Code: CodeNotFound, Message: err.Error()}
+	case errors.Is(err, ErrNoAccess):
+		return &Error{Code: CodePermissionDenied, Message: err.Error()}
+	case errors.Is(err, ErrFolderTimeout):
+		return &Error{Code: CodeTimeout, Message: err.Error()}
 	case errors.Is(err, ErrTooLarge):
 		return &Error{Code: CodeTooLarge, Message: err.Error()}
 	default:
@@ -201,6 +214,16 @@ func (h *Handlers) Dispatch(_ context.Context, method string, params json.RawMes
 
 	case "options.get":
 		return h.Backend.Options(), nil
+
+	case "fs.list":
+		var p struct {
+			Path string `json:"path"`
+		}
+		if perr := decodeParams(params, &p); perr != nil {
+			return nil, perr
+		}
+		res, err := h.Backend.ListFolders(p.Path)
+		return res, mapBackendError(err)
 
 	case "workspace.detail", "workspace.diff":
 		var p struct {
@@ -226,8 +249,10 @@ func (h *Handlers) Dispatch(_ context.Context, method string, params json.RawMes
 		}
 		p.Prompt = strings.TrimSpace(p.Prompt)
 		switch {
-		case p.RepoID == "":
+		case p.RepoID == "" && p.Dir == "":
 			return nil, bad("请选择仓库")
+		case p.RepoID != "" && p.Dir != "":
+			return nil, bad("仓库和目录只能选一个")
 		case p.Agent == "":
 			return nil, bad("请选择 agent")
 		case p.Prompt == "":

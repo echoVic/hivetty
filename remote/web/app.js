@@ -18,7 +18,8 @@
 
   // features 是 Mac 在握手时声明支持的功能（比如 images），旧版本的 Mac 不声明，页面就不显示对应的入口。
   // attach 是正在编辑的消息附带的图片，键是工作区 wid，新建任务页用 NEW_TASK。
-  const state = { conn: 'connecting', notice: '', list: [], route: { name: 'list' }, detail: null, diff: null, options: null, drafts: {}, screenOpen: {}, features: [], attach: {} };
+  // newTask 是新建任务页的草稿（去选目录再回来时还在），picker 是浏览 Mac 上文件夹的状态。
+  const state = { conn: 'connecting', notice: '', list: [], route: { name: 'list' }, detail: null, diff: null, options: null, drafts: {}, screenOpen: {}, features: [], attach: {}, newTask: newDraft(), picker: newPicker() };
   const pending = new Map();
   // link 是当前的连接：直连时是一条普通 WebSocket，经中继时是 relay.js 的加密通道，对外接口相同。
   // pendingPair 是经中继配对时还没换成 token 的配对码（直连配对走 POST /pair，不用它）。
@@ -102,6 +103,7 @@
 
   function reconnectFresh() {
     connGen++;
+    folderSeq++;
     pendingPair = null;
     clearTimeout(retryTimer);
     retry = 0;
@@ -110,7 +112,7 @@
     const old = link;
     link = null;
     if (old) old.close();
-    Object.assign(state, { notice: '', list: [], detail: null, diff: null, options: null, drafts: {}, screenOpen: {}, features: [], attach: {} });
+    Object.assign(state, { notice: '', list: [], detail: null, diff: null, options: null, drafts: {}, screenOpen: {}, features: [], attach: {}, newTask: newDraft(), picker: newPicker() });
     detailJSON = '';
     if (location.hash && location.hash !== '#/') history.replaceState(null, '', location.pathname);
     state.route = parseRoute();
@@ -177,6 +179,7 @@
       retry = 0;
       state.conn = 'online';
       state.features = Array.isArray(m.features) ? m.features : [];
+      state.route = parseRoute();
       // Mac 在握手里报上自己的名字，记下来用于标题和切换列表。
       if (m.server && typeof m.server.name === 'string' && m.server.name) macs.update({ name: m.server.name });
       refreshAll();
@@ -235,6 +238,55 @@
       if (e && e.code === 'stale') loadDetail();
       if (e && e.code === 'not_found') location.hash = '#/';
     });
+  }
+
+  // ---------- 选目录 ----------
+
+  // newDraft 是空的新建任务草稿。sel 是选中的目录：最近仓库是 { repo: id }，浏览选的是 { dir: 路径 }，
+  // 都另带 name、display（~/… 的写法，最近仓库没有）和 git。worktree 为 null 时按目录是不是 git 仓库决定。
+  function newDraft() { return { sel: null, agent: '', worktree: null, prompt: '', submitting: false }; }
+  function newPicker() { return { list: null, loading: false, error: '' }; }
+  const repoSel = (r) => ({ repo: r.id, name: r.name, display: '', git: !!r.git });
+  const dirSel = (path, name, display, git) => ({ dir: path, name: name, display: display, git: !!git });
+  const canBrowse = () => state.features.indexOf('fs') >= 0;
+  const folderKey = () => window.HVFolders.lastKey((macs.current() || {}).id);
+  let folderSeq = 0;
+
+  function lastFolder() {
+    try { return window.localStorage.getItem(folderKey()) || ''; } catch (e) { return ''; }
+  }
+
+  // loadFolders 读 Mac 上的一个文件夹。first 为真时是刚打开浏览页：上次的位置读不到就从家目录开始。
+  function loadFolders(path, first) {
+    const seq = ++folderSeq;
+    state.picker.loading = true;
+    state.picker.error = '';
+    render();
+    rpc('fs.list', { path: path || '' }).then((list) => {
+      if (seq !== folderSeq) return;
+      state.picker = { list: list, loading: false, error: '' };
+      try { window.localStorage.setItem(folderKey(), list.path); } catch (e) { /* ignore */ }
+      render();
+      const main = $app.querySelector('main');
+      if (main) main.scrollTop = 0;
+    }).catch((e) => {
+      if (seq !== folderSeq) return;
+      if (first && path) {
+        try { window.localStorage.removeItem(folderKey()); } catch (_) { /* ignore */ }
+        loadFolders('', false);
+        return;
+      }
+      state.picker.loading = false;
+      state.picker.error = (e && e.message) || t('加载失败');
+      render();
+    });
+  }
+
+  // choose 选定新任务的目录，回到新建任务页。换了目录，worktree 开关回到默认。
+  function choose(sel) {
+    state.newTask.sel = sel;
+    state.newTask.worktree = null;
+    location.hash = '#/new';
   }
 
   // ---------- 附图 ----------
@@ -416,7 +468,8 @@
     const r = state.route;
     if (r.name === 'detail') loadDetail();
     else if (r.name === 'diff') rpc('workspace.diff', { wid: r.wid }).then((d) => { state.diff = d; render(); }).catch((e) => toast(e.message || t('加载失败')));
-    else if (r.name === 'new') rpc('options.get').then((o) => { state.options = o; render(); }).catch((e) => toast(e.message || t('加载失败')));
+    else if (r.name === 'new' || r.name === 'pick') rpc('options.get').then((o) => { state.options = o; render(); }).catch((e) => toast(e.message || t('加载失败')));
+    else if (r.name === 'browse') loadFolders(lastFolder(), true);
   }
 
   // ---------- 路由 ----------
@@ -427,10 +480,21 @@
     if ((m = hash.match(/^#\/w\/([^/]+)\/diff$/))) return { name: 'diff', wid: decodeURIComponent(m[1]) };
     if ((m = hash.match(/^#\/w\/([^/]+)$/))) return { name: 'detail', wid: decodeURIComponent(m[1]) };
     if (hash === '#/new') return { name: 'new' };
+    if (hash === '#/new/pick' || hash === '#/new/browse') {
+      if (state.conn === 'online' && !canBrowse()) {
+        history.replaceState(null, '', '#/new');
+        return { name: 'new' };
+      }
+      return { name: hash === '#/new/pick' ? 'pick' : 'browse' };
+    }
     return { name: 'list' };
   }
 
   window.addEventListener('hashchange', () => {
+    if (state.route.name === 'browse') {
+      folderSeq++;
+      state.picker = newPicker();
+    }
     state.route = parseRoute();
     state.detail = null;
     detailJSON = '';
@@ -634,43 +698,121 @@
   }
 
   function viewNew() {
-    const o = state.options;
+    const o = state.options, d = state.newTask;
     if (!o) return page(t('新建任务'), '#/', h('main', null, h('p', { class: 'empty' }, t('加载中…'))));
-    if (!o.repos.length || !o.agents.length) {
+    if (!o.agents.length || (!o.repos.length && !canBrowse())) {
       return page(t('新建任务'), '#/', h('main', null, h('p', { class: 'empty' }, t('没有可用的仓库或 agent，请先在 Mac 上创建一个工作区。'))));
     }
-    const repo = h('select', { id: 'f-repo', name: 'repo' }, o.repos.map((r) => h('option', { value: r.id }, r.name + (r.git ? '' : t('（非 git 目录）')))));
-    const agent = h('select', { id: 'f-agent', name: 'agent' }, o.agents.map((a) => h('option', { value: a.name }, a.label)));
-    const worktree = h('input', { type: 'checkbox', id: 'f-wt', name: 'worktree' });
+    // 没选过，或者选的这台 Mac 用不了（切换了 Mac、旧版本不能浏览、仓库不在列表里了）：默认第一个最近仓库。
+    const usable = d.sel && (d.sel.dir ? canBrowse() : o.repos.some((r) => r.id === d.sel.repo));
+    if (!usable) d.sel = o.repos.length ? repoSel(o.repos[0]) : null;
+    const worktree = h('input', { type: 'checkbox', id: 'f-wt', name: 'worktree', onchange: () => { d.worktree = worktree.checked; } });
     const syncWorktree = () => {
-      const r = o.repos.find((x) => x.id === repo.value);
-      worktree.disabled = !(r && r.git);
-      worktree.checked = !!(r && r.git);
+      const git = !!(d.sel && d.sel.git);
+      worktree.disabled = !git;
+      worktree.checked = git && d.worktree !== false;
     };
-    repo.addEventListener('change', syncWorktree);
+    let where;
+    if (canBrowse()) {
+      // 「目录」一栏点开是选择器：最近仓库，或者浏览 Mac 上的文件夹。
+      where = h('a', { id: 'f-dir', class: 'field', href: '#/new/pick' }, d.sel
+        ? [h('strong', null, d.sel.name), d.sel.git ? h('span', { class: 'tag' }, 'git') : null, d.sel.display ? h('span', { class: 'meta' }, d.sel.display) : null]
+        : h('span', { class: 'meta' }, t('请选择目录')));
+    } else {
+      // 旧版本的 Mac 不能浏览文件夹：只有最近仓库的下拉框。
+      where = h('select', { id: 'f-dir', name: 'repo', onchange: () => {
+        d.sel = repoSel(o.repos.find((r) => r.id === where.value));
+        d.worktree = null;
+        syncWorktree();
+      } }, o.repos.map((r) => h('option', { value: r.id, selected: !!(d.sel && d.sel.repo === r.id) }, r.name + (r.git ? '' : t('（非 git 目录）')))));
+    }
     syncWorktree();
-    const prompt = h('textarea', { id: 'f-prompt', name: 'prompt', rows: '6', placeholder: t('描述要做的事…') });
+    const agent = h('select', { id: 'f-agent', name: 'agent', onchange: () => { d.agent = agent.value; } }, o.agents.map((a) => h('option', { value: a.name }, a.label)));
+    if (o.agents.some((a) => a.name === d.agent)) agent.value = d.agent;
+    const prompt = h('textarea', { id: 'f-prompt', name: 'prompt', rows: '6', placeholder: t('描述要做的事…'), oninput: () => { d.prompt = prompt.value; } });
+    prompt.value = d.prompt;
     const att = canAttach() ? attachControls(NEW_TASK, t('添加图片')) : null;
-    const submit = h('button', { class: 'primary wide', onclick: () => {
+    const submit = h('button', { class: 'primary wide', disabled: d.submitting, onclick: () => {
+      if (d.submitting) return;
       const text = prompt.value.trim();
+      if (!d.sel) { toast(t('请选择目录')); return; }
       if (!text) { toast(t('请填写任务描述')); return; }
+      const req = { agent: agent.value, worktree: worktree.checked, prompt: text };
+      if (d.sel.dir) req.dir = d.sel.dir; else req.repo_id = d.sel.repo;
+      d.submitting = true;
       submit.disabled = true;
       // 建 worktree 可能要几秒到几十秒，超时放宽到 60 秒。
       imagesReady(NEW_TASK).then((ids) => {
-        const req = { repo_id: repo.value, agent: agent.value, worktree: worktree.checked, prompt: text };
+        if (d !== state.newTask) return;
         if (ids.length) req.images = ids;
         return rpc('workspace.create', req, 60000);
       })
-        .then((w) => { state.attach[NEW_TASK] = []; toast(t('已创建')); location.hash = widHash(w.wid); })
-        .catch((e) => { submit.disabled = false; toast(e.message || t('创建失败')); });
+        .then((w) => {
+          if (d !== state.newTask) return;
+          state.attach[NEW_TASK] = [];
+          state.newTask = newDraft();
+          toast(t('已创建'));
+          location.hash = widHash(w.wid);
+        })
+        .catch((e) => {
+          if (d !== state.newTask) return;
+          d.submitting = false;
+          if (state.route.name === 'new') render();
+          toast(e.message || t('创建失败'));
+        });
     } }, t('开始'));
     return page(t('新建任务'), '#/', h('main', null,
-      h('label', { for: 'f-repo' }, t('仓库')), repo,
+      h('label', { for: 'f-dir' }, canBrowse() ? t('目录') : t('仓库')), where,
       h('label', { for: 'f-agent' }, 'Agent'), agent,
       h('div', { class: 'check' }, worktree, h('label', { for: 'f-wt' }, t('在独立的 worktree 分支里做（推荐）'))),
       h('label', { for: 'f-prompt' }, t('任务描述')), prompt,
       att ? [att.strip, att.input, h('p', null, att.button)] : null,
       h('p', null, submit)));
+  }
+
+  // viewPick 是选目录的第一页：最近仓库，和进入浏览的入口。
+  function viewPick() {
+    const o = state.options, body = [];
+    if (!o) body.push(h('p', { class: 'empty' }, t('加载中…')));
+    else if (o.repos.length) {
+      body.push(h('h2', { class: 'group' }, t('最近')));
+      for (const r of o.repos) {
+        body.push(h('button', { class: 'card row', onclick: () => choose(repoSel(r)) },
+          h('strong', { class: 'name' }, r.name), r.git ? h('span', { class: 'tag' }, 'git') : null));
+      }
+    }
+    if (canBrowse()) {
+      body.push(h('a', { class: 'card row', href: '#/new/browse' }, h('strong', { class: 'name' }, t('浏览 Mac 上的文件夹…')), '›'));
+    }
+    return page(t('选择目录'), '#/new', h('main', null, body));
+  }
+
+  // viewBrowse 浏览 Mac 家目录下的文件夹：点一行进入，git 仓库可以直接「选择」，底部按钮选当前所在的文件夹。
+  function viewBrowse() {
+    const p = state.picker, list = p.list;
+    const crumbs = window.HVFolders.crumbs(list);
+    const body = [h('nav', { class: 'crumbs' }, crumbs.flatMap((c, i) => [
+      i ? h('span', { class: 'sep' }, '/') : null,
+      h('button', { class: 'crumb', onclick: () => loadFolders(c.path) }, c.label)]))];
+    if (p.error) body.push(h('p', { class: 'warn' }, td(p.error)));
+    else if (!list) body.push(h('p', { class: 'empty' }, t('加载中…')));
+    else {
+      if (!list.entries.length) body.push(h('p', { class: 'empty' }, t('这里没有文件夹')));
+      for (const e of list.entries) {
+        const display = list.display + '/' + e.name;
+        body.push(h('div', { class: 'card row folder', role: 'button', tabindex: '0', onclick: () => loadFolders(e.path) },
+          h('span', { class: 'name' }, e.name),
+          e.git ? h('span', { class: 'tag' }, 'git') : null,
+          e.git ? h('button', { onclick: (ev) => { ev.stopPropagation(); choose(dirSel(e.path, e.name, display, true)); } }, t('选择')) : null));
+      }
+      if (list.truncated) body.push(h('p', { class: 'meta' }, t('只显示了前 500 个文件夹')));
+    }
+    const here = crumbs[crumbs.length - 1].label;
+    const footer = list && !p.error
+      ? h('footer', { class: 'composer' }, h('button', { class: 'primary wide', disabled: p.loading,
+        onclick: () => choose(dirSel(list.path, here, list.display, list.git)) }, t('选择「{name}」').replace('{name}', here)))
+      : null;
+    return page(t('Mac 上的文件夹'), '#/new/pick', h('main', { class: p.loading ? 'loading' : '' }, body), footer);
   }
 
   function render() {
@@ -679,6 +821,8 @@
     else if (state.route.name === 'detail') view = viewDetail();
     else if (state.route.name === 'diff') view = viewDiff();
     else if (state.route.name === 'new') view = viewNew();
+    else if (state.route.name === 'pick') view = viewPick();
+    else if (state.route.name === 'browse') view = viewBrowse();
     else view = viewList();
     // 事件或定时刷新会重绘当前页面：同一页面内保留滚动位置。
     const key = state.conn === 'online' ? location.hash || '#/' : state.conn;

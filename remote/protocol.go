@@ -28,6 +28,8 @@ const (
 	CodeStale              = "stale"
 	CodeRateLimited        = "rate_limited"
 	CodeTooLarge           = "too_large"
+	CodePermissionDenied   = "permission_denied"
+	CodeTimeout            = "timeout"
 	CodeInternal           = "internal"
 	CodePairingInvalid     = "pairing_invalid"
 )

@@ -208,8 +208,7 @@ func repoID(path string) string {
 func (b *EngineBackend) repoEntries() []repoEntry {
 	seen := map[string]bool{}
 	var out []repoEntry
-	add := func(p string) {
-		p = strings.TrimSpace(p)
+	add := func(p string, localDir bool) {
 		if p == "" {
 			return
 		}
@@ -223,15 +222,19 @@ func (b *EngineBackend) repoEntries() []repoEntry {
 			return
 		}
 		seen[key] = true
-		_, isGit := engine.DetectMainGitRoot(p)
+		isGit := false
+		if !localDir || probeGit(p) {
+			_, isGit = engine.DetectMainGitRoot(p)
+		}
 		out = append(out, repoEntry{RepoOption: RepoOption{ID: repoID(key), Name: filepath.Base(p), Git: isGit}, path: p})
 	}
-	add(b.wm.Orchestrator().RepoDir())
+	add(b.wm.Orchestrator().RepoDir(), false)
 	for _, ws := range b.wm.List() {
 		if ws.RepoRoot != "" {
-			add(ws.RepoRoot)
-		} else if ws.Kind == engine.WorkspaceKindLocal {
-			add(ws.Dir)
+			add(ws.RepoRoot, false)
+		}
+		if ws.Kind == engine.WorkspaceKindLocal {
+			add(ws.Dir, true)
 		}
 	}
 	return out
@@ -255,17 +258,39 @@ func (b *EngineBackend) Options() Options {
 	return opts
 }
 
+// ListFolders 列出家目录下的一个文件夹（fs.list）。
+func (b *EngineBackend) ListFolders(path string) (FolderList, error) {
+	return listFolders(path)
+}
+
 func (b *EngineBackend) Create(req CreateRequest, images []string) (WorkspaceSummary, error) {
-	var repo *repoEntry
-	for _, r := range b.repoEntries() {
-		if r.ID == req.RepoID {
-			r := r
-			repo = &r
-			break
+	var dir string
+	var isGit bool
+	if req.Dir != "" {
+		clean, err := checkDir(req.Dir)
+		if err != nil {
+			return WorkspaceSummary{}, err
 		}
-	}
-	if repo == nil {
-		return WorkspaceSummary{}, fmt.Errorf("%w: 未知仓库", ErrBadParams)
+		dir = clean
+		if req.Worktree && probeGit(clean) {
+			// 已有 worktree 也从主仓库创建独立分支，避免复用所选 worktree。
+			if root, ok := engine.DetectMainGitRoot(clean); ok {
+				dir, isGit = root, true
+			}
+		}
+	} else {
+		var repo *repoEntry
+		for _, r := range b.repoEntries() {
+			if r.ID == req.RepoID {
+				r := r
+				repo = &r
+				break
+			}
+		}
+		if repo == nil {
+			return WorkspaceSummary{}, fmt.Errorf("%w: 未知仓库", ErrBadParams)
+		}
+		dir, isGit = repo.path, repo.Git
 	}
 	known := false
 	for _, a := range b.wm.Agents() {
@@ -277,11 +302,11 @@ func (b *EngineBackend) Create(req CreateRequest, images []string) (WorkspaceSum
 		return WorkspaceSummary{}, fmt.Errorf("%w: 未知 agent", ErrBadParams)
 	}
 	kind := engine.WorkspaceKindLocal
-	if req.Worktree && repo.Git {
+	if req.Worktree && isGit {
 		kind = engine.WorkspaceKindWorktree
 	}
 	ws, err := b.wm.Create(engine.CreateWorkspaceRequest{
-		Name: firstLine(req.Prompt, 40), Agent: req.Agent, Kind: kind, Dir: repo.path,
+		Name: firstLine(req.Prompt, 40), Agent: req.Agent, Kind: kind, Dir: dir, DirIsLiteral: true,
 		// 远程派任务没有人在终端前按回车，所以预填后直接提交。
 		Prompt: req.Prompt, SubmitPrompt: true, PromptImages: images,
 	})

@@ -282,7 +282,7 @@ func TestHandlersAdvertiseImagesOnlyWhenEnabled(t *testing.T) {
 	if got := (&Handlers{Backend: newFakeBackend(), Images: NewImageStore(t.TempDir())}).Features(); !slices.Contains(got, FeatureImages) {
 		t.Fatalf("开了图片功能应声明 %q: %v", FeatureImages, got)
 	}
-	if got := (&Handlers{Backend: newFakeBackend()}).Features(); got == nil || len(got) != 0 {
-		t.Fatalf("没开图片功能时应是空数组: %#v", got)
+	if got := (&Handlers{Backend: newFakeBackend()}).Features(); slices.Contains(got, FeatureImages) {
+		t.Fatalf("没开图片功能时不应声明 %q: %v", FeatureImages, got)
 	}
 }

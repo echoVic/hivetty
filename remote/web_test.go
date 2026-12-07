@@ -28,6 +28,7 @@ func TestWebAssetsAreServedWithCorrectTypes(t *testing.T) {
 		"/relay.js":             "javascript",
 		"/macs.js":              "javascript",
 		"/images.js":            "javascript",
+		"/folders.js":           "javascript",
 		"/i18n.js":              "javascript",
 		"/app.css":              "text/css",
 		"/manifest.webmanifest": "application/manifest+json",
@@ -57,7 +58,7 @@ func TestWebAssetsAreServedWithCorrectTypes(t *testing.T) {
 
 // 页面只能用文本节点展示 daemon 发来的内容，并且必须满足 CSP（不能有内联脚本或内联事件）。
 func TestWebAppNeverInjectsHTML(t *testing.T) {
-	for _, name := range []string{"app.js", "relay.js", "macs.js", "i18n.js", "images.js"} {
+	for _, name := range []string{"app.js", "relay.js", "macs.js", "i18n.js", "images.js", "folders.js"} {
 		js := readAsset(t, name)
 		for _, banned := range []string{"innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval("} {
 			if strings.Contains(js, banned) {
@@ -333,5 +334,32 @@ func TestWebAppAttachesImages(t *testing.T) {
 	}
 	if css := readAsset(t, "app.css"); !strings.Contains(css, ".thumb") || !strings.Contains(css, ".attach-btn") {
 		t.Fatal("app.css 应有缩略图和附图按钮的样式")
+	}
+}
+
+// 选目录：Mac 声明 fs 时，新建任务页可以浏览 Mac 上的文件夹；面包屑的拆法用 node 跑 testdata/folders_check.js 检查。
+func TestWebAppBrowsesMacFolders(t *testing.T) {
+	js := readAsset(t, "app.js")
+	for _, want := range []string{"'fs.list'", "indexOf('" + FeatureFolders + "')", "HVFolders.crumbs(", "HVFolders.lastKey(",
+		"req.dir = ", "req.repo_id = ", "'#/new/pick'", "'#/new/browse'", "newTask: newDraft()"} {
+		if !strings.Contains(js, want) {
+			t.Fatalf("app.js 应包含 %s", want)
+		}
+	}
+	html := readAsset(t, "index.html")
+	if i := strings.Index(html, `src="folders.js"`); i < 0 || i > strings.Index(html, `src="app.js"`) {
+		t.Fatal("index.html 应在 app.js 之前加载 folders.js")
+	}
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("没有 node，跳过网页端逻辑检查")
+	}
+	abs, err := filepath.Abs(filepath.Join("web", "folders.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(node, filepath.Join("testdata", "folders_check.js"), abs).CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "OK" {
+		t.Fatalf("folders.js 检查没通过: %v\n%s", err, out)
 	}
 }

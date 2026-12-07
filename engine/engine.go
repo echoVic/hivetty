@@ -222,7 +222,7 @@ func DetectGitRoot(dir string) (string, bool) {
 	if err != nil {
 		return dir, false
 	}
-	root := strings.TrimSpace(string(out))
+	root := strings.TrimSuffix(string(out), "\n")
 	if root == "" {
 		return dir, false
 	}
@@ -246,7 +246,7 @@ func DetectMainGitRoot(dir string) (string, bool) {
 	if err != nil {
 		return top, true
 	}
-	common := strings.TrimSpace(string(out))
+	common := strings.TrimSuffix(string(out), "\n")
 	if common == "" {
 		return top, true
 	}
@@ -272,7 +272,9 @@ func gitRefExists(gitBin, dir, ref string) bool {
 
 // DetectDefaultBranch 探测仓库的默认主分支（origin/HEAD -> main -> master -> 当前分支 -> main）。
 func DetectDefaultBranch(dir string) string {
-	dir = strings.TrimSpace(dir)
+	if !filepath.IsAbs(dir) {
+		dir = strings.TrimSpace(dir)
+	}
 	if dir == "" {
 		return "main"
 	}

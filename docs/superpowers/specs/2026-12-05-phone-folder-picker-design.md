@@ -49,6 +49,7 @@
   "path": "/Users/me/Documents/GitHub",
   "display": "~/Documents/GitHub",
   "parent": "/Users/me/Documents",
+  "git": false,
   "entries": [
     {"name": "hivetty", "path": "/Users/me/Documents/GitHub/hivetty", "git": true},
     {"name": "notes", "path": "/Users/me/Documents/GitHub/notes", "git": false}
@@ -60,9 +61,10 @@
 - `path` 是解析符号链接之前、清理过（`filepath.Clean`）的路径，页面用它做面包屑；`display` 把家目录前缀换成 `~`。
 - `parent` 在家目录本身时为 `null`。
 - `entries` 只含文件夹，按名字排序，不区分大小写。符号链接指向文件夹且目标在家目录内的也列出；其他符号链接跳过。
-- `git`：该文件夹里有 `.git`（目录或文件，后者是 worktree）。只看这一层，不往上找。
+- `git`（顶层的指当前文件夹，`entries` 里的指各子文件夹）：该文件夹里有 `.git`（目录或文件，后者是 worktree）。只看这一层，不往上找。页面据此决定「独立 worktree」开关能不能开。
+- 家目录下的 `Desktop`、`Documents`、`Downloads` 不探测 `.git`，`git` 恒为 `false`：它们受 macOS 隐私权限保护，探测里面的 `.git` 可能让 Mac 弹出授权询问，而这几个文件夹本身几乎不会是仓库。
 - 最多返回 500 项，超出时 `truncated` 为 `true`。
-- 读取目录有 3 秒超时。
+- 3 秒超时覆盖整次处理（校验路径、读目录、逐项检查），不只是读目录。
 
 错误：
 
@@ -129,7 +131,7 @@
   - 读取超时：用可替换的读取函数模拟阻塞，3 秒（测试里调短）后返回 `timeout`。
 - `handlers_test.go`：`fs.list` 参数与错误码映射；`workspace.create` 的 `repo_id` 与 `dir` 恰好给一个；`Features()` 含 `fs`。
 - `engine_backend_test.go`：用 `dir` 建工作区，git 目录可以开 worktree，非 git 目录忽略 `worktree`。
-- 页面：在本机浏览器（chrome-devtools）里连测试 daemon（独立 HOME 与端口），走一遍浏览 → 进入 → 选择 → 新建，以及无 `fs` 能力时退回下拉。
+- 页面：在本机浏览器（chrome-devtools）里连测试 daemon（独立 HOME 与端口），走一遍浏览 → 进入 → 选择 → 新建。无 `fs` 能力时退回下拉只在「新页面 + 旧 daemon」经中继时出现，直连时页面与 daemon 总是同一版本，走查构造不出来，靠代码审查确认。
 
 ## 8. 交付顺序
 

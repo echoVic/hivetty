@@ -197,7 +197,7 @@ daemon 只在状态变化时发事件：agent 持续输出时状态一直是 `wo
 - `workspace.send` → `WorkspaceManager.Input`，`Paste: true, Submit: true`，目标为工作区的 agent 终端。
 - `workspace.key` → `Input` 写入对应的按键序列。`key` 只接受 `enter`、`esc`、`up`、`down`、`ctrl-c`、`backspace`（DEL，0x7f）、`ctrl-u`（清掉当前输入行，用来一次删掉用 ↑ 调出来的历史）、`1` 至 `9`、`allow`、`deny`。
 - `workspace.review` → `approved` 调用 `SetReview`；`rejected` 调用 `SetReview` 后再调用 `SendBack(wid, nil, note, true)`。`rejected` 时 `note` 不能为空。
-- `workspace.create` → `WorkspaceManager.Create`。`repo_id` 是 `options.get` 返回的仓库条目标识，由 daemon 解析为路径，客户端不能传任意路径。
+- `workspace.create` → `WorkspaceManager.Create`。`repo_id` 是 `options.get` 返回的仓库条目标识，由 daemon 解析为路径。也可以改传 `dir`：家目录下、不隐藏的文件夹（来自 `fs.list`），规则见 [手机新建任务时选 Mac 上的目录](2026-12-05-phone-folder-picker-design.md)。
 - `image.upload` 与 `images` 参数见第 12 节。
 - `options.get` 的仓库列表：daemon 的默认仓库加上现有工作区的 `RepoRoot`，按解析符号链接后的真实路径去重（macOS 上 `/tmp` 与 `/private/tmp` 是同一个目录）。
 

@@ -62,8 +62,17 @@ func withImages(call string, images []string) string {
 }
 
 func (f *fakeBackend) Create(req CreateRequest, images []string) (WorkspaceSummary, error) {
-	err := f.record("%s", withImages(fmt.Sprintf("Create %s %s %v %s", req.RepoID, req.Agent, req.Worktree, req.Prompt), images))
+	call := fmt.Sprintf("Create %s %s %v %s", req.RepoID, req.Agent, req.Worktree, req.Prompt)
+	if req.Dir != "" {
+		call += " dir=" + req.Dir
+	}
+	err := f.record("%s", withImages(call, images))
 	return WorkspaceSummary{WID: "ws-new", Name: req.Prompt}, err
+}
+
+func (f *fakeBackend) ListFolders(path string) (FolderList, error) {
+	err := f.record("ListFolders %s", path)
+	return FolderList{Path: path, Display: "~", Entries: []FolderEntry{}}, err
 }
 
 func (f *fakeBackend) SendText(wid, text string, images []string) error {

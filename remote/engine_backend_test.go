@@ -3,6 +3,7 @@ package remote
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -418,4 +419,137 @@ func TestEngineBackendBackspaceAndClearLineEditTheInput(t *testing.T) {
 	if hasLine("stale-line") {
 		t.Fatalf("清行没有生效，旧输入也被执行了:\n%s", screen())
 	}
+}
+
+func gitRun(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v: %s", args, err, out)
+	}
+}
+
+func sameDir(a, b string) bool {
+	ra, err1 := filepath.EvalSymlinks(a)
+	rb, err2 := filepath.EvalSymlinks(b)
+	return err1 == nil && err2 == nil && ra == rb
+}
+
+func TestEngineBackendCreatesInAChosenFolder(t *testing.T) {
+	b, wm, _ := newEngineBackendForTest(t)
+	home := withHome(t)
+	plain := filepath.Join(home, "notes")
+	repo := filepath.Join(home, "code", "app")
+	mkdirs(t, plain, repo, filepath.Join(home, ".secret"))
+	gitRun(t, repo, "init", "-b", "main")
+	gitRun(t, repo, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "--allow-empty", "-m", "init")
+
+	sum, err := b.Create(CreateRequest{Dir: plain, Agent: "readycat", Worktree: true, Prompt: "in-plain"}, nil)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if ws, err := wm.Get(sum.WID); err != nil || ws.Kind != engine.WorkspaceKindLocal || !sameDir(ws.Dir, plain) {
+		t.Fatalf("普通文件夹应建成本地工作区（忽略 worktree）: %+v %v", ws, err)
+	}
+	sum, err = b.Create(CreateRequest{Dir: repo, Agent: "readycat", Worktree: true, Prompt: "in-repo"}, nil)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if ws, err := wm.Get(sum.WID); err != nil || ws.Kind != engine.WorkspaceKindWorktree || !sameDir(ws.RepoRoot, repo) {
+		t.Fatalf("git 仓库可以开 worktree: %+v %v", ws, err)
+	}
+
+	for _, dir := range []string{t.TempDir(), filepath.Join(home, ".secret"), "notes"} {
+		if _, err := b.Create(CreateRequest{Dir: dir, Agent: "readycat", Prompt: "x"}, nil); !errors.Is(err, ErrBadParams) {
+			t.Fatalf("%s 应被拒绝，实际 %v", dir, err)
+		}
+	}
+	if _, err := b.Create(CreateRequest{Dir: filepath.Join(home, "gone"), Agent: "readycat", Prompt: "x"}, nil); !errors.Is(err, ErrFolderNotFound) {
+		t.Fatalf("不存在的文件夹应返回 ErrFolderNotFound，实际 %v", err)
+	}
+	if _, err := b.Create(CreateRequest{Dir: plain, Agent: "rm", Prompt: "x"}, nil); !errors.Is(err, ErrBadParams) {
+		t.Fatalf("未知 agent 应被拒绝，实际 %v", err)
+	}
+
+	names := map[string]bool{}
+	for _, r := range b.Options().Repos {
+		names[r.Name] = true
+	}
+	if !names["notes"] || !names["app"] {
+		t.Fatalf("用过的文件夹下次应出现在最近仓库里: %+v", b.Options().Repos)
+	}
+}
+
+func TestEngineBackendListsFolders(t *testing.T) {
+	b, _, _ := newEngineBackendForTest(t)
+	home := withHome(t)
+	mkdirs(t, filepath.Join(home, "work"))
+	got, err := b.ListFolders("")
+	if err != nil || got.Path != home || len(got.Entries) != 1 || got.Entries[0].Name != "work" {
+		t.Fatalf("ListFolders: %+v %v", got, err)
+	}
+}
+
+func TestEngineBackendCreatesInExactFolder(t *testing.T) {
+	b, wm, _ := newEngineBackendForTest(t)
+	home := withHome(t)
+	plain := filepath.Join(home, "notes ")
+	mkdirs(t, plain, filepath.Join(home, "notes"))
+	created, err := b.Create(CreateRequest{Dir: plain, Agent: "readycat", Prompt: "exact folder"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := wm.Get(created.WID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sameDir(ws.Dir, plain) {
+		t.Fatalf("应保留所选目录名末尾的空格，实际 %q", ws.Dir)
+	}
+	for _, option := range b.Options().Repos {
+		if option.Name == "notes " {
+			return
+		}
+	}
+	t.Fatal("最近仓库应保留目录名末尾的空格")
+}
+
+func TestEngineBackendWorktreeUsesChosenFolderGitStatus(t *testing.T) {
+	b, wm, _ := newEngineBackendForTest(t)
+	home := withHome(t)
+	repo := filepath.Join(home, "app ")
+	sub := filepath.Join(repo, "docs")
+	linked := filepath.Join(home, "linked")
+	mkdirs(t, sub)
+	gitRun(t, repo, "init", "-b", "default-branch")
+	gitRun(t, repo, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "--allow-empty", "-m", "init")
+	gitRun(t, repo, "worktree", "add", "-b", "linked", linked)
+
+	for _, tc := range []struct{ dir, kind string }{
+		{sub, engine.WorkspaceKindLocal},
+		{linked, engine.WorkspaceKindWorktree},
+	} {
+		created, err := b.Create(CreateRequest{Dir: tc.dir, Agent: "readycat", Worktree: true, Prompt: "chosen folder"}, nil)
+		if err != nil {
+			t.Errorf("%s: %v", tc.dir, err)
+			continue
+		}
+		ws, err := wm.Get(created.WID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ws.Kind != tc.kind || sameDir(ws.Dir, tc.dir) != (tc.kind == engine.WorkspaceKindLocal) {
+			t.Errorf("%s: 工作区类型或目录不符: %s %s", tc.dir, ws.Kind, ws.Dir)
+		}
+		if !sameDir(ws.RepoRoot, repo) || ws.BaseBranch != "default-branch" {
+			t.Errorf("%s: 应保留主仓库目录和默认分支: %q %q", tc.dir, ws.RepoRoot, ws.BaseBranch)
+		}
+	}
+	for _, option := range b.Options().Repos {
+		if option.Name == "docs" && !option.Git {
+			return
+		}
+	}
+	t.Error("最近仓库应记录实际选中的子目录，且不将它当成 Git 仓库")
 }
