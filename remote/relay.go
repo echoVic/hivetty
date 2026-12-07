@@ -106,6 +106,8 @@ func relayDaemonURL(t relayTarget) string {
 // relayLink 是到中继的一条 WebSocket，以及上面的所有虚连接。
 type relayLink struct {
 	ws *websocket.Conn
+	// ending 在到中继的这条连接开始结束时关闭（关掉了远程访问、换了配置、daemon 退出、连接断了）。
+	ending <-chan struct{}
 
 	mu    sync.Mutex
 	conns map[uint32]*relayConn
@@ -130,6 +132,15 @@ func (l *relayLink) get(id uint32) *relayConn {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.conns[id]
+}
+
+func (l *relayLink) isEnding() bool {
+	select {
+	case <-l.ending:
+		return true
+	default:
+		return false
+	}
 }
 
 func (l *relayLink) closeAll() {
@@ -185,7 +196,9 @@ func (c *relayConn) shut(notify bool) {
 		c.link.mu.Lock()
 		delete(c.link.conns, c.id)
 		c.link.mu.Unlock()
-		if notify {
+		// 整条连接在结束时不单独通知：中继发现 Mac 断线后会告诉每台手机「Mac 不在线」（4001）。
+		// 各条虚连接的会话此时也在收尾并调用 Close，抢在前面发出去的话，手机看到的原因就成了「被 Mac 断开」。
+		if notify && !c.link.isEnding() {
 			_ = c.link.writeFrame(context.Background(), relayFrameClose, c.id, nil)
 		}
 	})
@@ -280,7 +293,7 @@ func (g *Gateway) relaySession(ctx context.Context, target relayTarget) error {
 	defer ws.CloseNow()
 	ws.SetReadLimit(relayReadLimit)
 
-	link := &relayLink{ws: ws, conns: map[uint32]*relayConn{}}
+	link := &relayLink{ws: ws, ending: ctx.Done(), conns: map[uint32]*relayConn{}}
 	defer link.closeAll()
 	g.setRelayState(true, "")
 	if g.beginRelayUpdate(target.url, false) {
