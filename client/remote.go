@@ -12,6 +12,8 @@ type RemoteDevice struct {
 	Name       string    `json:"name"`
 	CreatedAt  time.Time `json:"created_at"`
 	LastUsedAt time.Time `json:"last_used_at"`
+	// Push 表示这台设备开了推送通知。
+	Push bool `json:"push"`
 }
 
 // RemoteAddress 是一个可选的绑定地址，Kind 取值 tailscale / lan / other。

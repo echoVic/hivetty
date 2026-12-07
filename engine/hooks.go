@@ -37,6 +37,8 @@ type HookEvent struct {
 	// PermissionTool / PermissionInput 描述一次等待用户确认的权限请求。
 	PermissionTool  string `json:"permission_tool,omitempty"`
 	PermissionInput string `json:"permission_input,omitempty"`
+	// NoPush 表示这条通知只在 Mac 上显示，不推到手机（子 agent 做完、做完后闲置的提醒）。
+	NoPush bool `json:"no_push,omitempty"`
 }
 
 var claudeHookEvents = []string{
@@ -173,6 +175,7 @@ func ParseClaudeHookPayload(eventArg string, stdin []byte) HookEvent {
 		case "idle_prompt":
 			ev.State = AgentStateIdle
 			ev.Detail = "等待输入"
+			ev.NoPush = true
 		}
 		ev.Notify = true
 		ev.Title = strings.TrimSpace(payload.Title)
@@ -194,6 +197,8 @@ func ParseClaudeHookPayload(eventArg string, stdin []byte) HookEvent {
 		}
 		if evName == "Stop" {
 			ev.FullMessage = capBytes(payload.LastAssistantMessage, maxHookFullMessage)
+		} else {
+			ev.NoPush = true
 		}
 	case "SessionEnd":
 		ev.State = AgentStateIdle

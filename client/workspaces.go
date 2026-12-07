@@ -282,11 +282,12 @@ func (c *Client) SetWorkspaceStatus(wid, status string) (Workspace, error) {
 	return ws, err
 }
 
-// NotifyWorkspace 向工作区发送通知并点亮未读标记。
+// NotifyWorkspace 向工作区发送通知并点亮未读标记。调用它的是 Mac 上的界面，在转述自己已经显示过的通知
+// （工作区转为等待确认、终端提醒），所以带 push:false：agent 的 hook 已经推过手机，不再推第二遍。
 func (c *Client) NotifyWorkspace(wid, title, body string) (Workspace, error) {
 	var ws Workspace
 	err := c.doJSON(http.MethodPost, "/api/v1/workspaces/"+wid+"/notify",
-		map[string]string{"title": title, "body": body}, &ws)
+		map[string]any{"title": title, "body": body, "push": false}, &ws)
 	return ws, err
 }
 

@@ -183,9 +183,9 @@ func TestServeClosesOnRevokeAndSlowClient(t *testing.T) {
 	var unregistered bool
 	c := newMemConn(16)
 	done := startServe(t, c, ServeOptions{
-		OnAuthed: func(dev Device, cc func()) func() {
-			if dev.ID != "dev-1" {
-				t.Errorf("应把通过校验的设备交给 OnAuthed: %+v", dev)
+		OnAuthed: func(sess *Session, cc func()) func() {
+			if sess.Device.ID != "dev-1" {
+				t.Errorf("应把通过校验的设备交给 OnAuthed，实际设备 ID %q", sess.Device.ID)
 			}
 			closeConn = cc
 			return func() { unregistered = true }

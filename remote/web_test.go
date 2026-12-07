@@ -1,6 +1,9 @@
 package remote
 
 import (
+	"encoding/json"
+	"errors"
+	"image/png"
 	"io"
 	"net/http"
 	"os/exec"
@@ -29,6 +32,11 @@ func TestWebAssetsAreServedWithCorrectTypes(t *testing.T) {
 		"/macs.js":              "javascript",
 		"/images.js":            "javascript",
 		"/folders.js":           "javascript",
+		"/push.js":              "javascript",
+		"/sw.js":                "javascript",
+		"/icon-192.png":         "image/png",
+		"/icon-512.png":         "image/png",
+		"/icon-180.png":         "image/png",
 		"/i18n.js":              "javascript",
 		"/app.css":              "text/css",
 		"/manifest.webmanifest": "application/manifest+json",
@@ -58,7 +66,7 @@ func TestWebAssetsAreServedWithCorrectTypes(t *testing.T) {
 
 // 页面只能用文本节点展示 daemon 发来的内容，并且必须满足 CSP（不能有内联脚本或内联事件）。
 func TestWebAppNeverInjectsHTML(t *testing.T) {
-	for _, name := range []string{"app.js", "relay.js", "macs.js", "i18n.js", "images.js", "folders.js"} {
+	for _, name := range []string{"app.js", "relay.js", "macs.js", "i18n.js", "images.js", "folders.js", "push.js", "sw.js"} {
 		js := readAsset(t, name)
 		for _, banned := range []string{"innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval("} {
 			if strings.Contains(js, banned) {
@@ -223,7 +231,8 @@ func TestCleanComputerName(t *testing.T) {
 
 // 控制台页面里每一处 t('…') 的中文原文都要在 i18n.js 里有英文，否则英文手机上会夹着中文。
 func TestWebConsoleStringsAllHaveEnglish(t *testing.T) {
-	app := readAsset(t, "app.js")
+	// 页面的文字在 app.js 里；通知的文字在 push.js 里（Service Worker 也用它）。
+	sources := map[string]string{"app.js": readAsset(t, "app.js"), "push.js": readAsset(t, "push.js"), "sw.js": readAsset(t, "sw.js")}
 	table := readAsset(t, "i18n.js")
 	en := map[string]string{}
 	for _, m := range regexp.MustCompile(`(?m)^\s+("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'): ("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'),$`).FindAllStringSubmatch(table, -1) {
@@ -235,10 +244,12 @@ func TestWebConsoleStringsAllHaveEnglish(t *testing.T) {
 	han := regexp.MustCompile(`\p{Han}`)
 	var missing []string
 	used := map[string]bool{"Hivetty 远程控制台": true}
-	for _, m := range regexp.MustCompile(`\bt\('((?:[^'\\]|\\.)*)'\)`).FindAllStringSubmatch(app, -1) {
-		used[m[1]] = true
-		if _, ok := en[m[1]]; !ok {
-			missing = append(missing, m[1])
+	for _, src := range sources {
+		for _, m := range regexp.MustCompile(`\bt\('((?:[^'\\]|\\.)*)'\)`).FindAllStringSubmatch(src, -1) {
+			used[m[1]] = true
+			if _, ok := en[m[1]]; !ok {
+				missing = append(missing, m[1])
+			}
 		}
 	}
 	if len(missing) > 0 {
@@ -253,14 +264,16 @@ func TestWebConsoleStringsAllHaveEnglish(t *testing.T) {
 		}
 	}
 	// 页面里不应再有绕过 t() 直接写的中文（注释除外）。
-	for i, line := range strings.Split(app, "\n") {
-		code := line
-		if j := strings.Index(code, "//"); j >= 0 && !strings.Contains(code[:j], "http") {
-			code = code[:j]
-		}
-		code = regexp.MustCompile(`\bt\('(?:[^'\\]|\\.)*'\)`).ReplaceAllString(code, "")
-		if han.MatchString(code) {
-			t.Errorf("app.js 第 %d 行有没经过 t() 的中文：%s", i+1, strings.TrimSpace(line))
+	for name, src := range sources {
+		for i, line := range strings.Split(src, "\n") {
+			code := line
+			if j := strings.Index(code, "//"); j >= 0 && !strings.Contains(code[:j], "http") {
+				code = code[:j]
+			}
+			code = regexp.MustCompile(`\bt\('(?:[^'\\]|\\.)*'\)`).ReplaceAllString(code, "")
+			if han.MatchString(code) {
+				t.Errorf("%s 第 %d 行有没经过 t() 的中文：%s", name, i+1, strings.TrimSpace(line))
+			}
 		}
 	}
 	html := readAsset(t, "index.html")
@@ -361,5 +374,86 @@ func TestWebAppBrowsesMacFolders(t *testing.T) {
 	out, err := exec.Command(node, filepath.Join("testdata", "folders_check.js"), abs).CombinedOutput()
 	if err != nil || strings.TrimSpace(string(out)) != "OK" {
 		t.Fatalf("folders.js 检查没通过: %v\n%s", err, out)
+	}
+}
+
+// 推送相关的纯逻辑在 web/push.js 里（通知的文字、配对链接、点通知打开的地址、设置页显示哪种情况、签名密钥的格式），
+// 用 node 跑 testdata/push_check.js 检查；它生成的签名密钥必须是 daemon 认的格式。
+func TestWebPushHelpers(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("没有 node，跳过网页端逻辑检查")
+	}
+	js, err := filepath.Abs(filepath.Join("web", "push.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(node, filepath.Join("testdata", "push_check.js"), js).Output()
+	fields := strings.Fields(string(out))
+	if err != nil || len(fields) != 3 || fields[0] != "OK" {
+		// 只贴 stderr（断言失败的信息）；stdout 上是它生成的签名密钥。
+		var ee *exec.ExitError
+		var stderr []byte
+		if errors.As(err, &ee) {
+			stderr = ee.Stderr
+		}
+		t.Fatalf("push.js 检查没通过: %v\n%s", err, stderr)
+	}
+	if _, err := parseVAPID(fields[1], fields[2]); err != nil {
+		t.Fatalf("页面生成的签名密钥 daemon 不认: %v", err)
+	}
+}
+
+// 页面接上了推送：Service Worker、设置页、粘贴配对链接、点通知打开工作区，名字都和协议一致。
+func TestWebAppOffersNotifications(t *testing.T) {
+	js := readAsset(t, "app.js")
+	for _, want := range []string{
+		"'push.register'", "'push.unregister'", "'push.test'", "'client.visibility'", "indexOf('" + FeaturePush + "')",
+		"HVPush.start(window)", "HVPush.parsePairLink(", "HVPush.parseOpen(", "#/settings", "serviceWorker.addEventListener('message'",
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js 应包含 %s", want)
+		}
+	}
+	sw := readAsset(t, "sw.js")
+	for _, want := range []string{
+		"importScripts('daemon_texts.js', 'i18n.js', 'push.js')", "addEventListener('push'", "showNotification(",
+		"addEventListener('notificationclick'", "postMessage({ open:", "openWindow(",
+	} {
+		if !strings.Contains(sw, want) {
+			t.Errorf("sw.js 应包含 %s", want)
+		}
+	}
+	push := readAsset(t, "push.js")
+	for _, want := range []string{"register('sw.js')", "userVisibleOnly: true", "namedCurve: 'P-256'", "vapid_public", "vapid_private", "p256dh"} {
+		if !strings.Contains(push, want) {
+			t.Errorf("push.js 应包含 %s", want)
+		}
+	}
+	html := readAsset(t, "index.html")
+	if i := strings.Index(html, `src="push.js"`); i < 0 || i > strings.Index(html, `src="app.js"`) || i < strings.Index(html, `src="i18n.js"`) {
+		t.Fatal("index.html 应在 i18n.js 之后、app.js 之前加载 push.js")
+	}
+	if !strings.Contains(html, `<link rel="apple-touch-icon" href="icon-180.png">`) {
+		t.Fatal("index.html 应声明 apple-touch-icon（添加到主屏幕时的图标）")
+	}
+	var manifest struct {
+		ID    string `json:"id"`
+		Icons []struct {
+			Src, Sizes, Type string
+		} `json:"icons"`
+	}
+	if err := json.Unmarshal([]byte(readAsset(t, "manifest.webmanifest")), &manifest); err != nil {
+		t.Fatalf("manifest 不是合法的 JSON: %v", err)
+	}
+	if manifest.ID != "./" || len(manifest.Icons) != 2 || manifest.Icons[0].Src != "icon-192.png" || manifest.Icons[0].Sizes != "192x192" ||
+		manifest.Icons[1].Src != "icon-512.png" || manifest.Icons[1].Sizes != "512x512" || manifest.Icons[0].Type != "image/png" {
+		t.Fatalf("manifest 应有 id 和 192、512 两个图标: %+v", manifest)
+	}
+	for name, size := range map[string]int{"icon-192.png": 192, "icon-512.png": 512, "icon-180.png": 180} {
+		cfg, err := png.DecodeConfig(strings.NewReader(readAsset(t, name)))
+		if err != nil || cfg.Width != size || cfg.Height != size {
+			t.Errorf("%s 应是 %d×%d 的 PNG: %+v %v", name, size, size, cfg, err)
+		}
 	}
 }

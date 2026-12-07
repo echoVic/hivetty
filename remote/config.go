@@ -27,6 +27,19 @@ type Device struct {
 	TokenHash  string    `json:"token_hash"`
 	CreatedAt  time.Time `json:"created_at"`
 	LastUsedAt time.Time `json:"last_used_at,omitzero"`
+	// Push 是这台设备的推送订阅；没开通知时为 nil。
+	Push *PushSubscription `json:"push,omitempty"`
+}
+
+// PushSubscription 是手机浏览器的 Web Push 订阅，加上手机生成的 VAPID 签名密钥对（都是 base64url）。
+// 同一部手机把同一份交给它配对的每台 Mac。
+type PushSubscription struct {
+	Endpoint     string    `json:"endpoint"`
+	P256dh       string    `json:"p256dh"`
+	Auth         string    `json:"auth"`
+	VAPIDPublic  string    `json:"vapid_public"`
+	VAPIDPrivate string    `json:"vapid_private"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }
 
 // Config 是远程访问的持久化配置。
@@ -60,6 +73,12 @@ type RelayManaged struct {
 func (c Config) clone() Config {
 	c.Hostnames = append([]string(nil), c.Hostnames...)
 	c.Devices = append([]Device(nil), c.Devices...)
+	for i := range c.Devices {
+		if p := c.Devices[i].Push; p != nil {
+			cp := *p
+			c.Devices[i].Push = &cp
+		}
+	}
 	if c.RelayManaged != nil {
 		m := *c.RelayManaged
 		c.RelayManaged = &m

@@ -553,3 +553,45 @@ func TestEngineBackendWorktreeUsesChosenFolderGitStatus(t *testing.T) {
 	}
 	t.Error("最近仓库应记录实际选中的子目录，且不将它当成 Git 仓库")
 }
+
+// 只有标了「推到手机」的通知才从 Notifications 出来，带着工作区的名字、agent 和当时的状态。
+func TestEngineBackendForwardsNotificationsMeantForPhones(t *testing.T) {
+	b, wm, dir := newEngineBackendForTest(t)
+	wid := newCatWorkspace(t, wm, dir)
+	notes, stop := b.Notifications()
+	defer stop()
+	next := func(what string) Notification {
+		t.Helper()
+		select {
+		case n := <-notes:
+			return n
+		case <-time.After(3 * time.Second):
+			t.Fatalf("等不到通知: %s", what)
+			return Notification{}
+		}
+	}
+
+	if _, err := wm.NotifyWithoutPush(wid, "Mac", "只在 Mac 上显示"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wm.ApplyHookEvent(engine.HookEvent{WorkspaceID: wid, Agent: "claude", Notify: true, NoPush: true, Title: "Claude", Body: "闲着"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wm.ApplyHookEvent(engine.HookEvent{
+		WorkspaceID: wid, Agent: "claude", State: engine.AgentStateBlocked, Detail: "等待权限确认: Bash",
+		Notify: true, Title: "Claude", Body: "等待权限确认: Bash",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sum := b.List()[0]
+	if n := next("权限确认"); n.WID != wid || n.Text != "等待权限确认: Bash" || n.State != "blocked" ||
+		n.Name != sum.Name || n.AgentLabel != sum.AgentLabel || n.AgentLabel == "" || n.At.IsZero() {
+		t.Fatalf("第一条出来的应是权限确认（前两条不推）: %+v（工作区 %+v）", n, sum)
+	}
+	if _, err := wm.Notify(wid, "构建通过", ""); err != nil {
+		t.Fatal(err)
+	}
+	if n := next("只有标题的通知"); n.Text != "构建通过" {
+		t.Fatalf("没有正文时用标题: %+v", n)
+	}
+}

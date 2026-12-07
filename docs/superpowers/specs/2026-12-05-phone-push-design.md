@@ -60,16 +60,17 @@ agent hook ─▶ engine：工作区通知（带「是否推送」）─▶ Even
 | 文件 | 职责 |
 |---|---|
 | `engine/hooks.go`、`engine/workspace.go` | 通知带「是否推送」；`EventNotification` 的 `Data` 增加 `push` |
+| `server/workspaces.go`、`client/workspaces.go` | `POST /workspaces/{wid}/notify` 可带 `"push": false`；Mac 界面转述通知时带上它 |
 | `remote/webpush.go` | Web Push 消息加密（RFC 8291 `aes128gcm`）与 VAPID 签名（RFC 8292，ES256），发送一条推送；只用标准库 |
 | `remote/notifier.go` | 订阅通知事件，合并、筛设备、限速，组装内容，调用 `webpush` 发送并处理结果 |
 | `remote/config.go` | `Device` 增加 `Push *PushSubscription` |
-| `remote/handlers.go`、`remote/protocol.go` | 新方法 `push.register`、`push.unregister`、`push.test`、`client.visibility`；握手后把设备 ID 放进 `ctx`；能力 `push` |
-| `remote/gateway.go` | 连接登记表记录每条连接的设备、前台状态与最近请求时间 |
+| `remote/handlers.go`、`remote/protocol.go`、`remote/session.go` | 新方法 `push.register`、`push.unregister`、`push.test`、`client.visibility`；握手后把这条连接的会话（设备、前台状态、最近请求时间）放进 `ctx`；能力 `push` |
+| `remote/gateway.go` | 连接登记表按会话判断一台设备是否在前台 |
 | `remote/local_api.go` | 设备列表增加 `push` 字段 |
 | `remote_settings.go` | 已配对设备旁标「通知」 |
 | `remote/web/sw.js` | Service Worker：显示通知、点通知打开工作区 |
 | `remote/web/push.js` | 页面侧：签名密钥、订阅、向各台 Mac 注册、开关状态 |
-| `remote/web/app.js`、`app.css`、`i18n.js` | 设置里的「通知」区块、iOS 引导、「粘贴配对链接」、打开指定工作区 |
+| `remote/web/app.js`、`app.css`、`i18n.js` | 新增设置页（`#/settings`）：「通知」区块、iOS 引导、「粘贴配对链接」；打开指定工作区 |
 | `remote/web/manifest.webmanifest`、`index.html`、图标 | 加 `id`、图标（192、512），`apple-touch-icon`（180） |
 
 ## 5. daemon
@@ -91,12 +92,15 @@ engine 里工作区通知的来源不变，`HookEvent` 增加 `NoPush bool`，`E
 | Codex 其他带消息的通知 | 是 | 是 |
 | `hivetty notify` / `hivettyctl workspaces notify`（`WorkspaceManager.Notify`） | 是 | 是 |
 | Worktree setup 失败、`.hivetty.json` 解析失败 | 是 | 是 |
+| Mac 界面转述它自己显示过的通知（工作区转为等待确认、终端提醒；`client.NotifyWorkspace`） | 是 | **否** |
+
+最后一行：Mac 上的界面发现工作区转为「等待确认」或终端响铃时，会调 `POST /workspaces/{wid}/notify` 给工作区记一条未读。这些通知的源头要么是 agent 的 hook（已经推过），要么只和 Mac 上的界面有关，所以界面调用时带 `"push": false`（`WorkspaceManager.NotifyWithoutPush`）。命令行的 `hivetty notify` 不带，照常推。
 
 桌面通知的行为不变。
 
 ### 5.2 Notifier
 
-- 远程访问开启（`Config.Enabled`）时随网关启动，订阅 `WorkspaceManager.SubscribeEvents`，只看 `EventNotification` 且 `push` 为真的。
+- 随网关启动，经 `Backend.Notifications()` 收到 `EventNotification` 里 `push` 为真的通知。发送时远程访问没开（`Config.Enabled`）或没配中继就不发。
 - **合并**：每个工作区一个 1.5 秒的计时器，计时器到期时发这个工作区最新的一条。Claude 对同一次权限请求先后发 `PermissionRequest` 与 `Notification(permission_prompt)`，合并后只推一次。
 - **组装内容**（JSON，加密前不超过 3 KB）：
 
@@ -133,13 +137,13 @@ engine 里工作区通知的来源不变，`HookEvent` 增加 `NoPush bool`，`E
 
 ### 5.5 协议
 
-握手通过后，`Serve` 把设备 ID 放进传给 `Dispatch` 的 `ctx`。
+握手通过后，`Serve` 把这条连接的会话（`Session`：设备、前台状态、最近请求时间）放进传给 `Dispatch` 的 `ctx`；设备取自它，不取自参数。
 
 | 方法 | 参数 | 结果 |
 |---|---|---|
 | `push.register` | `endpoint`、`p256dh`、`auth`（base64url）、`vapid_public`（base64url，未压缩点 65 字节）、`vapid_private`（base64url，32 字节标量） | 空。同一设备重复注册覆盖旧的（幂等） |
 | `push.unregister` | 无 | 空。删除这台设备的订阅 |
-| `push.test` | 无 | 空。立即给这台设备发一条测试通知，不看前台状态与合并 |
+| `push.test` | 无 | 空。立即给这台设备发一条测试通知，不看前台状态与合并；这台设备没有订阅、没配中继或推送服务拒绝时返回错误 |
 | `client.visibility` | `visible`（布尔） | 空。记在这条连接上 |
 
 校验：`p256dh` 必须是合法的 P-256 点，`auth` 16 字节，`vapid_private` 与 `vapid_public` 必须是一对，端点符合第 5.4 节。不合法返回 `bad_params`。
@@ -172,17 +176,17 @@ type PushSubscription struct {
   - `tag` = `<mac>:<wid>`（同一工作区的新通知替换旧的），`data` = `{mac, wid}`，图标用 manifest 的 192 图标。
   - 内容解析失败时仍显示一条「Hivetty 有新动态」，满足「每条推送都显示通知」。
 - `notificationclick`：关闭通知；已有打开的页面就聚焦它并 `postMessage({open: {mac, wid}})`；没有就打开 `./#open=<mac>:<wid>`。
-- `pushsubscriptionchange`：Service Worker 里没有到 Mac 的加密通道，只记一个标志；页面下次打开时重新订阅并注册（第 7.2 节本来就会做）。
+- `pushsubscriptionchange` 不处理：Service Worker 里没有到 Mac 的加密通道，换不了 Mac 上存的订阅。页面每次连上 Mac 都会核对订阅、没有就重新订一份再注册（第 7.2 节），浏览器换掉订阅后下次打开页面即恢复。
 
 ## 7. 手机：页面
 
 ### 7.1 设置里的「通知」区块
 
-在已有的设置/切换 Mac 界面加一个「通知」区块，按情况显示：
+页面此前没有设置界面。新增设置页 `#/settings`（列表页标题栏的「⚙」进入），里面是「通知」区块和「添加 Mac」（第 7.3 节）。「通知」区块按情况显示：
 
 | 情况 | 显示 |
 |---|---|
-| 不是 HTTPS（直连） | 「经中继访问时才能开启通知」 |
+| 不是 HTTPS，或当前这台 Mac 是直连的（包括 `localhost`） | 「经中继访问时才能开启通知」 |
 | 浏览器不支持 Web Push，或 daemon 没有 `push` 能力 | 「这个浏览器或 Mac 上的 Hivetty 不支持通知」 |
 | iPhone/iPad，不是从主屏幕打开 | 「先把这个页面添加到主屏幕：点分享按钮 → 添加到主屏幕，然后从主屏幕打开」 |
 | 通知权限被拒绝 | 「通知被关掉了，到系统设置里允许 Hivetty 的通知」 |
@@ -193,12 +197,12 @@ type PushSubscription struct {
 - **开启**（用户点开关）：`Notification.requestPermission()` → 没有签名密钥时用 WebCrypto 生成 ECDSA P-256 密钥对，导出为 JWK 存 `localStorage` → `pushManager.subscribe({userVisibleOnly: true, applicationServerKey: 公钥})` → 向当前 Mac 发 `push.register` → 依次临时连一下列表里的其他 Mac，各发一次 `push.register` 后断开（连不上的跳过，下次连上时补）。
 - **每次连上一台 Mac**：开关是开着的并且有订阅时，重新发一次 `push.register`（幂等）。这同时处理了后来配对的 Mac、浏览器更换了订阅、Mac 上被删掉的订阅。
 - **关闭**：`subscription.unsubscribe()`，向当前 Mac 发 `push.unregister`。其他 Mac 下次推送时会收到 404/410，自己删除。
-- **前台状态**：连上后和每次 `visibilitychange` 时发 `client.visibility`。
+- **前台状态**：连上后和每次 `visibilitychange` 时发 `client.visibility`。列表页和详情页本来就在轮询；其他页面（新建任务、设置等）不拉数据，在前台时每 6 秒发一次 `client.visibility`，免得 Mac 以为页面被挂起了。
 - 开关状态存 `localStorage`（按网页来源，所有 Mac 共用一个开关）。
 
 ### 7.3 主屏幕应用里配对：「粘贴配对链接」
 
-未配对页和「添加 Mac」里增加输入框「粘贴配对链接」：用户在 Mac 的「添加设备」里复制链接（同一 Apple ID 的通用剪贴板，或任何方式传到手机），粘贴后按扫码打开链接的同一流程配对。只解析片段里的 `pair`、`pk`、`room`；链接的 `scheme://host` 必须与当前页面相同，不同时提示「这条链接属于另一个中继，请用手机直接打开它」。
+未配对页和设置页的「添加 Mac」里增加输入框「粘贴配对链接」：用户在 Mac 的「添加设备」里复制链接（同一 Apple ID 的通用剪贴板，或任何方式传到手机），粘贴后按扫码打开链接的同一流程配对。只解析片段里的 `pair`、`pk`、`room`；链接的 `scheme://host` 必须与当前页面相同，不同时提示「这条链接属于另一个中继，请用手机直接打开它」。
 
 ### 7.4 打开指定工作区
 

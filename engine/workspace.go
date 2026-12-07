@@ -1078,7 +1078,7 @@ func (m *WorkspaceManager) ApplyHookEvent(ev HookEvent) (bool, error) {
 			TerminalID:  strings.TrimSpace(ev.TerminalID),
 			Detail:      notifyBody,
 			At:          now,
-			Data:        map[string]any{"title": notifyTitle, "body": notifyBody},
+			Data:        map[string]any{"title": notifyTitle, "body": notifyBody, "push": !ev.NoPush},
 		})
 	}
 	return true, nil
@@ -1906,8 +1906,17 @@ func (m *WorkspaceManager) SetStatus(wid, status string) (*Workspace, error) {
 	return s, nil
 }
 
-// Notify 为工作区记录一条新通知并递增未读计数。
+// Notify 为工作区记录一条新通知并递增未读计数；远程访问开着时也推到配对的手机。
 func (m *WorkspaceManager) Notify(wid, title, body string) (*Workspace, error) {
+	return m.notify(wid, title, body, true)
+}
+
+// NotifyWithoutPush 与 Notify 相同，但不推到手机：Mac 上的界面转述它已经显示过的通知时用。
+func (m *WorkspaceManager) NotifyWithoutPush(wid, title, body string) (*Workspace, error) {
+	return m.notify(wid, title, body, false)
+}
+
+func (m *WorkspaceManager) notify(wid, title, body string, push bool) (*Workspace, error) {
 	s, err := m.Get(wid)
 	if err != nil {
 		return nil, err
@@ -1928,7 +1937,7 @@ func (m *WorkspaceManager) Notify(wid, title, body string) (*Workspace, error) {
 		WorkspaceID: s.ID,
 		Detail:      body,
 		At:          now,
-		Data:        map[string]any{"title": title, "body": body},
+		Data:        map[string]any{"title": title, "body": body, "push": push},
 	})
 	return s, nil
 }

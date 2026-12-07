@@ -358,7 +358,16 @@ func (a *app) remoteSettingsTab(c *ui.Context, t *ui.Theme) {
 	for _, dev := range st.Devices {
 		ui.Row(c.Key("remote-dev-" + dev.ID)).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Column(c).Grow(1).Gap(1).Children(func() {
-				ui.Text(c, trDaemon(dev.Name)).FontSize(12)
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, trDaemon(dev.Name)).FontSize(12)
+					if dev.Push {
+						// 这台设备开了推送通知：agent 等你确认或做完时它会收到系统通知。
+						ui.Row(c).Padding(1, 6, 1, 6).Radius(radiusXs).
+							Background(ui.Hex(pal.Accent).Alpha(0.16)).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, tr("通知")).FontSize(10).FontWeight(uiWeightSemibold).TextColor(ui.Hex(pal.Accent)).SingleLine()
+						})
+					}
+				})
 				used := tr("尚未使用")
 				if !dev.LastUsedAt.IsZero() {
 					used = tr("最近使用 ") + dev.LastUsedAt.Local().Format("01-02 15:04")

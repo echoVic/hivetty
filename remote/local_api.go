@@ -23,6 +23,8 @@ type DeviceView struct {
 	Name       string    `json:"name"`
 	CreatedAt  time.Time `json:"created_at"`
 	LastUsedAt time.Time `json:"last_used_at,omitzero"`
+	// Push 表示这台设备开了推送通知。
+	Push bool `json:"push"`
 }
 
 // AddressOption 是一个可选的绑定地址。Kind 取值 tailscale / lan / other。
@@ -142,7 +144,7 @@ func (g *Gateway) Status() Status {
 		st.ConfigError = "配置文件无法读取，已按关闭处理：" + err.Error()
 	}
 	for _, d := range cfg.Devices {
-		st.Devices = append(st.Devices, DeviceView{ID: d.ID, Name: d.Name, CreatedAt: d.CreatedAt, LastUsedAt: d.LastUsedAt})
+		st.Devices = append(st.Devices, DeviceView{ID: d.ID, Name: d.Name, CreatedAt: d.CreatedAt, LastUsedAt: d.LastUsedAt, Push: d.Push != nil})
 	}
 	return st
 }

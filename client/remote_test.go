@@ -18,14 +18,14 @@ func TestRemoteClientMethods(t *testing.T) {
 		case strings.HasSuffix(r.URL.Path, "/pairing"):
 			_, _ = w.Write([]byte(`{"url":"http://100.64.0.1:18090/#pair=abc&pk=def","expires_at":"2026-11-30T10:00:00Z"}`))
 		default:
-			_, _ = w.Write([]byte(`{"enabled":true,"bind_addr":"100.64.0.1","port":18090,"listening":true,"devices":[{"id":"dev-1","name":"手机"}],"addresses":[{"ip":"100.64.0.1","kind":"tailscale"}]}`))
+			_, _ = w.Write([]byte(`{"enabled":true,"bind_addr":"100.64.0.1","port":18090,"listening":true,"devices":[{"id":"dev-1","name":"手机","push":true}],"addresses":[{"ip":"100.64.0.1","kind":"tailscale"}]}`))
 		}
 	}))
 	defer srv.Close()
 	c := New(srv.URL)
 
 	st, err := c.RemoteStatus()
-	if err != nil || !st.Enabled || len(st.Devices) != 1 || st.Addresses[0].Kind != "tailscale" {
+	if err != nil || !st.Enabled || len(st.Devices) != 1 || !st.Devices[0].Push || st.Addresses[0].Kind != "tailscale" {
 		t.Fatalf("RemoteStatus: %+v err=%v", st, err)
 	}
 	if _, err := c.UpdateRemote(RemoteUpdate{Enabled: true, BindAddr: "100.64.0.1", Port: 18090}); err != nil {

@@ -656,3 +656,42 @@ func TestWorkspaceRunAndOSC7501Status(t *testing.T) {
 	}
 	t.Fatalf("GET /workspaces 未反映 OSC 7501 blocked(question) progress=80")
 }
+
+// POST /notify 带 "push": false 时只在 Mac 上记一条通知，不推到手机（Mac 上的界面转述它显示过的通知时用）。
+func TestNotifyEndpointCanSkipPush(t *testing.T) {
+	ts, sm := newV3TestServer(t)
+	s, err := sm.Create(engine.CreateWorkspaceRequest{Name: "n", Agent: "test-sh", Kind: engine.WorkspaceKindLocal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, unsub := sm.SubscribeEvents()
+	defer unsub()
+	for _, c := range []struct {
+		body string
+		push bool
+	}{
+		{`{"title":"构建","body":"通过了"}`, true},
+		{`{"title":"构建","body":"又通过了","push":false}`, false},
+	} {
+		resp, err := http.Post(ts.URL+"/api/v1/workspaces/"+s.ID+"/notify", "application/json", strings.NewReader(c.body))
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("notify 失败: err=%v resp=%v", err, resp)
+		}
+		resp.Body.Close()
+		deadline := time.After(3 * time.Second)
+	wait:
+		for {
+			select {
+			case ev := <-events:
+				if ev.Type == engine.EventNotification && ev.WorkspaceID == s.ID {
+					if ev.Data["push"] != c.push {
+						t.Fatalf("%s：push 应为 %v，实际 %v", c.body, c.push, ev.Data)
+					}
+					break wait
+				}
+			case <-deadline:
+				t.Fatalf("%s：等不到通知事件", c.body)
+			}
+		}
+	}
+}

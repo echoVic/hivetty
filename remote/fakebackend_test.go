@@ -12,6 +12,7 @@ type fakeBackend struct {
 	calls  []string
 	err    error
 	events chan Event
+	notes  chan Notification
 	list   []WorkspaceSummary
 	// diffText 非空时作为 Diff 返回的文本，用来测试大消息。
 	diffText string
@@ -20,6 +21,7 @@ type fakeBackend struct {
 func newFakeBackend() *fakeBackend {
 	return &fakeBackend{
 		events: make(chan Event, 16),
+		notes:  make(chan Notification, 16),
 		list:   []WorkspaceSummary{{WID: "ws-1", Name: "修复登录", State: "working", ReviewState: "none", Alive: true}},
 	}
 }
@@ -101,3 +103,5 @@ func (f *fakeBackend) Options() Options {
 }
 
 func (f *fakeBackend) Subscribe() (<-chan Event, func()) { return f.events, func() {} }
+
+func (f *fakeBackend) Notifications() (<-chan Notification, func()) { return f.notes, func() {} }

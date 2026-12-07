@@ -271,12 +271,18 @@ func AddWorkspaceRoutes(mux *http.ServeMux, wm *engine.WorkspaceManager) {
 		var body struct {
 			Title string `json:"title"`
 			Body  string `json:"body"`
+			// Push 为 false 时不推到手机；不带时推。
+			Push *bool `json:"push"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("body 必须为 JSON: %w", err))
 			return
 		}
-		if _, err := wm.Notify(ws.ID, body.Title, body.Body); err != nil {
+		notify := wm.Notify
+		if body.Push != nil && !*body.Push {
+			notify = wm.NotifyWithoutPush
+		}
+		if _, err := notify(ws.ID, body.Title, body.Body); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}

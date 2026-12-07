@@ -61,6 +61,12 @@
     if (!code || !pk) return;
     // 立刻把配对码从地址栏拿掉，避免留在历史记录里。
     history.replaceState(null, '', location.pathname);
+    pendingPair = await pairWith(code, pk, room);
+  }
+
+  // pairWith 用配对码配对一台 Mac。经中继时返回还没完成的配对（{ code, name }），要在加密通道里换成 token；
+  // 直连时当场完成，返回 null，失败的原因写在 state.notice 里。
+  async function pairWith(code, pk, room) {
     const ua = navigator.userAgent;
     const name = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? t('Android 手机') : t('浏览器');
     if (room) {
@@ -69,8 +75,7 @@
       // 别的 Mac 的记录原样留着；同一个房间的公钥变了，登记时会把旧 token 作废，
       // 免得配对失败后把它发给链接里的那一方。
       macs.enroll(room, pk);
-      pendingPair = { code: code, name: name };
-      return;
+      return { code: code, name: name };
     }
     const res = await fetch('pair', {
       method: 'POST',
@@ -79,11 +84,24 @@
     });
     if (!res.ok) {
       state.notice = res.status === 429 ? t('尝试次数过多，请一分钟后再试。') : t('配对码无效或已过期，请在 Mac 上重新生成。');
-      return;
+      return null;
     }
     const body = await res.json();
     macs.enroll('', pk);
     macs.update({ token: body.token, device: body.device_id });
+    return null;
+  }
+
+  // pairFromLink 用粘贴进来的配对链接配对：主屏幕应用里扫不了码（扫码打开的是 Safari），靠它把 Mac 加进来。
+  function pairFromLink(text) {
+    const link = window.HVPush.parsePairLink(text, location.origin);
+    if (!link) { toast(t('这不是 Hivetty 的配对链接')); return; }
+    if (link.other) { toast(t('这条链接属于另一个中继，请用手机直接打开它')); return; }
+    state.notice = '';
+    pairWith(link.code, link.pk, link.room).then((pair) => {
+      if (state.notice) { toast(state.notice); state.notice = ''; return; }
+      reconnectFresh(pair);
+    }).catch(() => toast(t('配对失败，请检查网络后在 Mac 上重新生成二维码。')));
   }
 
   // switchMac 切到另一台已配对的 Mac：断开当前连接，清掉上一台的数据，回到列表页重新连。
@@ -101,10 +119,11 @@
     reconnectFresh();
   }
 
-  function reconnectFresh() {
+  // reconnectFresh 丢掉当前连接和上一台 Mac 的数据，回到列表页重新连。pair 是要在新连接里完成的配对（见 pairWith）。
+  function reconnectFresh(pair) {
     connGen++;
     folderSeq++;
-    pendingPair = null;
+    pendingPair = pair || null;
     clearTimeout(retryTimer);
     retry = 0;
     for (const p of pending.values()) { clearTimeout(p.timer); p.reject({ code: 'offline', message: t('已切换到另一台 Mac') }); }
@@ -183,6 +202,7 @@
       // Mac 在握手里报上自己的名字，记下来用于标题和切换列表。
       if (m.server && typeof m.server.name === 'string' && m.server.name) macs.update({ name: m.server.name });
       refreshAll();
+      syncPush();
       return;
     }
     if (m.type === 'paired') {
@@ -287,6 +307,87 @@
     state.newTask.sel = sel;
     state.newTask.worktree = null;
     location.hash = '#/new';
+  }
+
+  // ---------- 通知 ----------
+
+  // 推送只在经中继访问时可用（页面要是 HTTPS），订阅和签名密钥见 push.js。开关按网址存，所有 Mac 共用。
+  const canPush = () => state.features.indexOf('push') >= 0;
+  const pushOn = () => window.HVPush.enabled(window.localStorage);
+  const pushStatus = () => window.HVPush.status(window.HVPush.env(window, canPush(), !!(macs.current() || {}).room));
+
+  // reportVisible 告诉 Mac 这个页面是不是在前台：在前台时它不给这部手机推送。
+  function reportVisible() {
+    if (state.conn === 'online' && canPush()) rpc('client.visibility', { visible: !document.hidden }).catch(() => {});
+  }
+
+  // syncPush 在每次连上一台 Mac 后调用：通知开着就把订阅再注册一遍（幂等）。
+  // 后来配对的 Mac、浏览器换了订阅、Mac 上的订阅被删掉，都靠这一步补上。
+  function syncPush() {
+    reportVisible();
+    if (!pushOn() || pushStatus() !== 'ready') return;
+    window.HVPush.params(window, true).then((p) => (p ? rpc('push.register', p) : null)).catch(() => {});
+  }
+
+  // registerOthers 临时连一下列表里的其他 Mac，各注册一次订阅后断开。连不上的跳过：下次连上它时 syncPush 会补。
+  function registerOthers(params) {
+    const cur = macs.current();
+    const scheme = location.protocol === 'https:' ? 'wss://' : 'ws://';
+    for (const m of macs.all()) {
+      if (!m.room || !m.token || (cur && m.id === cur.id)) continue;
+      let conn = null;
+      const done = () => { clearTimeout(timer); if (conn) conn.close(); };
+      const timer = setTimeout(done, 10000);
+      conn = window.HVRelay.connect({
+        url: scheme + location.host + '/v1/client/' + encodeURIComponent(m.room),
+        pk: m.pk,
+        room: m.room,
+        onopen: () => conn.send({ type: 'hello', v: 1, token: m.token, features: [] }),
+        onmessage: (msg) => {
+          if (msg.type === 'ready' && Array.isArray(msg.features) && msg.features.indexOf('push') >= 0) {
+            conn.send({ id: 1, method: 'push.register', params: params });
+          } else if (msg.type === 'ready' || msg.type === 'error' || msg.id === 1) {
+            done();
+          }
+        },
+        onclose: () => clearTimeout(timer),
+        onunsupported: done,
+      });
+    }
+  }
+
+  // enablePush 由用户点开关触发：申请通知权限必须发生在点按里（iPhone 的要求），所以第一步不能放到别的回调之后。
+  // 向浏览器订阅第一次可能要十来秒，这期间开关保持打开并禁用（pushBusy），免得看起来没反应又被点一次。
+  let pushBusy = false;
+  function enablePush() {
+    const done = () => { pushBusy = false; render(); };
+    const asked = window.Notification.requestPermission();
+    pushBusy = true;
+    render();
+    asked.then((perm) => {
+      if (perm !== 'granted') { done(); return null; }
+      return window.HVPush.params(window, true).then((p) => rpc('push.register', p).then(() => {
+        window.HVPush.setEnabled(window.localStorage, true);
+        registerOthers(p);
+        toast(t('通知已开启'));
+        done();
+      }));
+    }).catch((e) => { toast((e && e.message) || t('开启通知失败')); done(); });
+  }
+
+  // disablePush 退掉订阅并告诉当前这台 Mac；别的 Mac 下次推送时会被推送服务告知订阅已失效，自己删掉。
+  function disablePush() {
+    window.HVPush.setEnabled(window.localStorage, false);
+    rpc('push.unregister').catch(() => {});
+    window.HVPush.unsubscribe(window).catch(() => {}).then(render);
+  }
+
+  // openWorkspace 打开某台 Mac 的某个工作区：点通知时用。那台 Mac 不在列表里就不理会；wid 为空只切到那台 Mac。
+  function openWorkspace(o) {
+    if (!o || !macs.all().some((m) => m.id === o.mac)) return;
+    const cur = macs.current();
+    if (!cur || cur.id !== o.mac) { macs.select(o.mac); reconnectFresh(); }
+    location.hash = o.wid ? widHash(o.wid) : '#/';
   }
 
   // ---------- 附图 ----------
@@ -487,6 +588,7 @@
       }
       return { name: hash === '#/new/pick' ? 'pick' : 'browse' };
     }
+    if (hash === '#/settings') return { name: 'settings' };
     return { name: 'list' };
   }
 
@@ -505,7 +607,13 @@
 
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && (state.conn === 'offline' || state.conn === 'away')) { clearTimeout(retryTimer); retry = 0; connect(); }
+    reportVisible();
   });
+
+  // 页面已经开着时点了通知：Service Worker 发消息过来，切到那个工作区。
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.addEventListener('message', (e) => { if (e.data && e.data.open) openWorkspace(e.data.open); });
+  }
 
   // daemon 只在状态变化时发事件。agent 持续输出时状态一直是「进行中」，没有事件，
   // 屏幕文字和靠输出推断的状态都要靠页面自己定时拉取：详情页每 3 秒，列表页每 6 秒；页面不可见时不拉。
@@ -513,7 +621,9 @@
     if (document.hidden || state.conn !== 'online') return;
     pollTick++;
     if (state.route.name === 'detail') loadDetail();
-    else if (state.route.name === 'list' && pollTick % 2 === 0) refreshList();
+    else if (state.route.name === 'list') { if (pollTick % 2 === 0) refreshList(); }
+    // 别的页面不拉数据：隔 6 秒报一次在前台，免得 Mac 以为页面被挂起了而开始推送。
+    else if (pollTick % 2 === 0) reportVisible();
   }, 3000);
 
   // ---------- 视图 ----------
@@ -566,6 +676,7 @@
     return page(macTitle(), null, h('main', null,
       state.notice ? h('p', { class: 'warn' }, state.notice) : null,
       state.conn === 'unpaired' ? h('p', { class: 'empty' }, t('请在 Mac 上打开 Hivetty → 设置 → 远程访问 → 添加设备，然后用这部手机扫码。')) : null,
+      state.conn === 'unpaired' ? pairBox() : null,
       // 这台配不上了、但还配对着别的 Mac：可以把它从列表里拿掉，上面的下拉框可以切到别的。
       state.conn === 'unpaired' && cur && others
         ? h('p', null, h('button', { onclick: forgetMac }, t('从列表里移除「{name}」').replace('{name}', macs.label(cur)))) : null));
@@ -590,8 +701,40 @@
       }
     }
     if (!state.list.length) body.push(h('p', { class: 'empty' }, state.conn === 'online' ? t('还没有工作区，点右上角新建任务。') : t('正在连接…')));
-    return page(macTitle(), null, h('main', null, body), null,
-      h('button', { class: 'primary', onclick: () => { location.hash = '#/new'; } }, t('新建任务')));
+    return page(macTitle(), null, h('main', null, body), null, [
+      h('a', { class: 'icon', href: '#/settings', 'aria-label': t('设置') }, '⚙'),
+      h('button', { class: 'primary', onclick: () => { location.hash = '#/new'; } }, t('新建任务'))]);
+  }
+
+  // pairBox 是「粘贴配对链接」的输入框：未配对页和设置页都有。
+  function pairBox() {
+    const input = h('textarea', { id: 'f-pair', name: 'pair', rows: '2', placeholder: t('粘贴配对链接'), 'aria-label': t('粘贴配对链接'), autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false' });
+    return h('div', { class: 'pairbox' },
+      h('p', { class: 'meta' }, t('在 Mac 的「添加设备」里复制链接，粘贴到这里。')),
+      input,
+      h('button', { onclick: () => pairFromLink(input.value) }, t('配对')));
+  }
+
+  const PUSH_HINT = {
+    insecure: t('经中继访问时才能开启通知'),
+    unsupported: t('这个浏览器或 Mac 上的 Hivetty 不支持通知'),
+    'ios-install': t('先把这个页面添加到主屏幕：点分享按钮 → 添加到主屏幕，然后从主屏幕打开'),
+    denied: t('通知被关掉了，到系统设置里允许 Hivetty 的通知'),
+  };
+
+  function viewSettings() {
+    const st = pushStatus(), on = st === 'ready' && pushOn();
+    const body = [h('h2', { class: 'group' }, t('通知'))];
+    if (st !== 'ready') {
+      body.push(h('p', { class: 'meta' }, PUSH_HINT[st]));
+    } else {
+      body.push(h('label', { class: 'check' },
+        h('input', { type: 'checkbox', checked: on || pushBusy, disabled: pushBusy, onchange: (e) => { if (e.target.checked) enablePush(); else disablePush(); } }),
+        t('agent 等你确认或做完时通知这部手机')));
+      if (on) body.push(h('button', { onclick: () => act(rpc('push.test'), t('已发送，几秒内应收到通知')) }, t('发送测试通知')));
+    }
+    body.push(h('h2', { class: 'group' }, t('添加 Mac')), pairBox());
+    return page(t('设置'), '#/', h('main', null, body));
   }
 
   function detailBody() {
@@ -715,7 +858,7 @@
     let where;
     if (canBrowse()) {
       // 「目录」一栏点开是选择器：最近仓库，或者浏览 Mac 上的文件夹。
-      where = h('a', { id: 'f-dir', class: 'field', href: '#/new/pick' }, d.sel
+      where = h('a', { id: 'f-dir', class: 'field', href: '#/new/pick', 'aria-labelledby': 'l-dir f-dir' }, d.sel
         ? [h('strong', null, d.sel.name), d.sel.git ? h('span', { class: 'tag' }, 'git') : null, d.sel.display ? h('span', { class: 'meta' }, d.sel.display) : null]
         : h('span', { class: 'meta' }, t('请选择目录')));
     } else {
@@ -762,7 +905,8 @@
         });
     } }, t('开始'));
     return page(t('新建任务'), '#/', h('main', null,
-      h('label', { for: 'f-dir' }, canBrowse() ? t('目录') : t('仓库')), where,
+      // 「目录」一栏是个链接，label 只能配表单控件，所以它的标题用普通元素，链接自己用 aria-labelledby 带上标题。
+      canBrowse() ? h('div', { class: 'label', id: 'l-dir' }, t('目录')) : h('label', { for: 'f-dir' }, t('仓库')), where,
       h('label', { for: 'f-agent' }, 'Agent'), agent,
       h('div', { class: 'check' }, worktree, h('label', { for: 'f-wt' }, t('在独立的 worktree 分支里做（推荐）'))),
       h('label', { for: 'f-prompt' }, t('任务描述')), prompt,
@@ -823,6 +967,7 @@
     else if (state.route.name === 'new') view = viewNew();
     else if (state.route.name === 'pick') view = viewPick();
     else if (state.route.name === 'browse') view = viewBrowse();
+    else if (state.route.name === 'settings') view = viewSettings();
     else view = viewList();
     // 事件或定时刷新会重绘当前页面：同一页面内保留滚动位置。
     const key = state.conn === 'online' ? location.hash || '#/' : state.conn;
@@ -834,7 +979,17 @@
     if (next && top) next.scrollTop = top;
   }
 
+  window.HVPush.start(window);
+
+  // takeOpen 处理点通知打开的地址（#open=<Mac>:<工作区>）：读完立刻从地址栏拿掉，切到那台 Mac，把地址换成那个工作区的。
+  function takeOpen() {
+    const open = window.HVPush.parseOpen(location.hash);
+    if (!open) return;
+    const known = macs.select(open.mac);
+    history.replaceState(null, '', location.pathname + (known && open.wid ? widHash(open.wid) : ''));
+  }
+
   pairIfNeeded()
     .catch(() => { state.notice = t('配对失败，请检查网络后在 Mac 上重新生成二维码。'); })
-    .then(() => { state.route = parseRoute(); connect(); });
+    .then(() => { takeOpen(); state.route = parseRoute(); connect(); });
 })();

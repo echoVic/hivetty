@@ -81,6 +81,9 @@ type ImageUploadResult struct {
 // FeatureImages 在握手时告诉手机：可以上传图片、随消息和新任务发给 agent。
 const FeatureImages = "images"
 
+// FeaturePush 在握手时告诉手机：可以注册推送通知（push.register 等）。
+const FeaturePush = "push"
+
 // FeatureFolders 在握手时告诉手机：新建任务时可以浏览这台 Mac 家目录下的文件夹（fs.list）。
 const FeatureFolders = "fs"
 
@@ -133,13 +136,16 @@ type Backend interface {
 	Options() Options
 	ListFolders(path string) (FolderList, error)
 	Subscribe() (<-chan Event, func())
+	// Notifications 给出要推到手机的工作区通知（只在 Mac 上显示的那些不在其中）；用完调用返回的函数停止。
+	Notifications() (<-chan Notification, func())
 }
 
 // Handlers 把协议方法映射到 Backend，并在调用后端之前做完参数校验。
-// Images 为 nil 时不接受图片（image.upload 是未知方法）。
+// Images 为 nil 时不接受图片（image.upload 是未知方法）；Push 为 nil 时不接受推送相关的方法。
 type Handlers struct {
 	Backend Backend
 	Images  *ImageStore
+	Push    PushService
 }
 
 // Features 是握手时告诉手机的功能列表。
@@ -147,6 +153,9 @@ func (h *Handlers) Features() []string {
 	features := []string{FeatureFolders}
 	if h.Images != nil {
 		features = append(features, FeatureImages)
+	}
+	if h.Push != nil {
+		features = append(features, FeaturePush)
 	}
 	return features
 }
@@ -191,7 +200,8 @@ func mapBackendError(err error) *Error {
 		return &Error{Code: CodeTerminalExited, Message: "终端已退出，请在 Mac 上重启工作区"}
 	case errors.Is(err, ErrStale):
 		return &Error{Code: CodeStale, Message: "权限请求已变化，请刷新后再试"}
-	case errors.Is(err, ErrBadParams):
+	case errors.Is(err, ErrBadParams), errors.Is(err, errBadSubscription), errors.Is(err, errNoSubscription),
+		errors.Is(err, errPushUnavailable), errors.Is(err, errPushGone):
 		return &Error{Code: CodeBadParams, Message: err.Error()}
 	case errors.Is(err, ErrFolderNotFound):
 		return &Error{Code: CodeNotFound, Message: err.Error()}
@@ -206,9 +216,57 @@ func mapBackendError(err error) *Error {
 	}
 }
 
-// Dispatch 实现 Dispatcher。
-func (h *Handlers) Dispatch(_ context.Context, method string, params json.RawMessage) (any, *Error) {
+// dispatchPush 处理推送相关的方法。设备取自这条连接握手时校验过的 token，不取自参数。
+func (h *Handlers) dispatchPush(ctx context.Context, method string, params json.RawMessage) (any, *Error) {
+	sess := sessionFrom(ctx)
+	if sess == nil {
+		return nil, &Error{Code: CodeInternal, Message: "这条连接没有设备信息"}
+	}
 	switch method {
+	case "push.register":
+		var p struct {
+			Endpoint     string `json:"endpoint"`
+			P256dh       string `json:"p256dh"`
+			Auth         string `json:"auth"`
+			VAPIDPublic  string `json:"vapid_public"`
+			VAPIDPrivate string `json:"vapid_private"`
+		}
+		if perr := decodeParams(params, &p); perr != nil {
+			return nil, perr
+		}
+		sub := PushSubscription{Endpoint: p.Endpoint, P256dh: p.P256dh, Auth: p.Auth, VAPIDPublic: p.VAPIDPublic, VAPIDPrivate: p.VAPIDPrivate}
+		if err := validatePushSubscription(sub); err != nil {
+			return nil, mapBackendError(err)
+		}
+		return nil, mapBackendError(h.Push.Register(sess.Device.ID, sub))
+	case "push.unregister":
+		return nil, mapBackendError(h.Push.Unregister(sess.Device.ID))
+	case "push.test":
+		return nil, mapBackendError(h.Push.Test(ctx, sess.Device.ID))
+	default: // client.visibility
+		var p struct {
+			Visible *bool `json:"visible"`
+		}
+		if perr := decodeParams(params, &p); perr != nil {
+			return nil, perr
+		}
+		if p.Visible == nil {
+			return nil, bad("参数格式错误")
+		}
+		sess.SetVisible(*p.Visible)
+		return nil, nil
+	}
+}
+
+// Dispatch 实现 Dispatcher。
+func (h *Handlers) Dispatch(ctx context.Context, method string, params json.RawMessage) (any, *Error) {
+	switch method {
+	case "push.register", "push.unregister", "push.test", "client.visibility":
+		if h.Push != nil {
+			return h.dispatchPush(ctx, method, params)
+		}
+		return nil, &Error{Code: CodeUnknownMethod, Message: "未知方法 " + method}
+
 	case "workspaces.list":
 		return h.Backend.List(), nil
 

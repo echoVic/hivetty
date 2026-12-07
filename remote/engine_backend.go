@@ -465,3 +465,47 @@ func (b *EngineBackend) Subscribe() (<-chan Event, func()) {
 		})
 	}
 }
+
+// Notifications 实现 Backend：把 engine 里标了「推到手机」的工作区通知转出来。
+// 手机来不及收时丢弃最旧以外的新通知不合适，这里直接丢新的：通道有 64 条的余量，推送本身也有限速。
+func (b *EngineBackend) Notifications() (<-chan Notification, func()) {
+	src, unsub := b.wm.SubscribeEvents()
+	out := make(chan Notification, 64)
+	done := make(chan struct{})
+	go func() {
+		defer close(out)
+		for {
+			select {
+			case <-done:
+				return
+			case ev, ok := <-src:
+				if !ok {
+					return
+				}
+				if ev.Type != engine.EventNotification || ev.Data["push"] != true {
+					continue
+				}
+				ws, err := b.wm.Get(ev.WorkspaceID)
+				if err != nil {
+					continue
+				}
+				sum, _, _, _ := b.summarize(ws)
+				text, _ := ev.Data["body"].(string)
+				if text == "" {
+					text, _ = ev.Data["title"].(string)
+				}
+				select {
+				case out <- Notification{WID: sum.WID, Name: sum.Name, AgentLabel: sum.AgentLabel, State: sum.State, Text: text, At: ev.At}:
+				default:
+				}
+			}
+		}
+	}()
+	var once sync.Once
+	return out, func() {
+		once.Do(func() {
+			close(done)
+			unsub()
+		})
+	}
+}

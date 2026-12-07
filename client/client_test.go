@@ -73,3 +73,23 @@ func TestListAndCreateWorkspace(t *testing.T) {
 		t.Fatalf("CreateWorkspace 结果异常: %+v", ws)
 	}
 }
+
+// NotifyWorkspace 是 Mac 上的界面在转述它已经显示过的通知，带 push:false，daemon 不再推到手机。
+func TestNotifyWorkspaceDoesNotPushToPhones(t *testing.T) {
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/workspaces/ws-1/notify" {
+			t.Errorf("请求不对: %s %s", r.Method, r.URL.Path)
+		}
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"ws-1"}`))
+	}))
+	defer srv.Close()
+	if _, err := New(srv.URL).NotifyWorkspace("ws-1", "修复登录", "等待确认"); err != nil {
+		t.Fatal(err)
+	}
+	if got["title"] != "修复登录" || got["body"] != "等待确认" || got["push"] != false {
+		t.Fatalf("请求体应带 push:false: %v", got)
+	}
+}

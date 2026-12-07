@@ -69,7 +69,7 @@ textarea, select { font: inherit; width: 100%; padding: 9px 10px; border-radius:
 .composer > textarea { margin-bottom: 8px; }
 .composer .row > button { flex: 1; }
 .composer .row > textarea + button { flex: none; }
-label { display: block; margin: 14px 0 6px; font-size: 13px; color: var(--muted); }
+label, .label { display: block; margin: 14px 0 6px; font-size: 13px; color: var(--muted); }
 .check { display: flex; align-items: center; gap: 8px; margin: 14px 0; }
 .check input { width: 18px; height: 18px; }
 .empty, .warn { padding: 24px 8px; text-align: center; color: var(--muted); }
@@ -97,4 +97,7 @@ button.card { width: 100%; text-align: left; font: inherit; color: inherit; }
 .crumb { padding: 4px 6px; border: 0; background: none; color: var(--accent); }
 .crumbs .sep { color: var(--muted); }
 main.loading { opacity: .5; pointer-events: none; }
+/* 设置页：通知开关、粘贴配对链接 */
+.icon { flex: none; padding: 0 4px; font-size: 20px; line-height: 1; color: var(--muted); text-decoration: none; }
+.pairbox textarea { margin: 6px 0 8px; font-size: 13px; overflow-wrap: anywhere; }
 [hidden] { display: none !important; }

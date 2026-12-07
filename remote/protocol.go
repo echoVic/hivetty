@@ -78,7 +78,8 @@ type ServeOptions struct {
 	// 配对码就在加密隧道里换成设备 token，随后照常发 hello。为 nil 时不接受配对（直连走 POST /pair）。
 	Pair func(code, deviceName string) (Device, string, *Error)
 	// OnAuthed 在握手通过后调用，closeConn 用于从外部断开这条连接（设备被吊销时）；可为 nil。
-	OnAuthed func(dev Device, closeConn func()) (unregister func())
+	// sess 与 Dispatch 的 ctx 里的是同一个（见 sessionFrom）。
+	OnAuthed func(sess *Session, closeConn func()) (unregister func())
 }
 
 type inbound struct {
@@ -207,10 +208,11 @@ func Serve(ctx context.Context, c Conn, o ServeOptions) error {
 		return reject(ctx, c, rejectMsg{Type: "error", Code: CodeUnauthorized})
 	}
 
-	ctx, cancel := context.WithCancel(ctx)
+	sess := newSession(dev)
+	ctx, cancel := context.WithCancel(withSession(ctx, sess))
 	defer cancel()
 	if o.OnAuthed != nil {
-		unregister := o.OnAuthed(dev, cancel)
+		unregister := o.OnAuthed(sess, cancel)
 		defer unregister()
 	}
 
@@ -271,6 +273,7 @@ func Serve(ctx context.Context, c Conn, o ServeOptions) error {
 		if in.Method == "" {
 			continue
 		}
+		sess.touch(time.Now())
 		var (
 			result any
 			perr   *Error

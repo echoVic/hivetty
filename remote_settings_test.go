@@ -409,3 +409,28 @@ func TestRemoteSettingsRelayUpdateError(t *testing.T) {
 		t.Fatalf("重试后应显示正在更新: %d %v", api.retries, tt.Texts())
 	}
 }
+
+// 开了推送通知的设备，名字旁边标「通知」；没开的不标。
+func TestRemoteSettingsMarksDevicesThatGetNotifications(t *testing.T) {
+	count := func(push bool) int {
+		api := &fakeRemoteAPI{status: client.RemoteStatus{
+			Enabled: true, BindAddr: "100.64.0.1", Port: 18090, Listening: true, ListenAddr: "100.64.0.1:18090",
+			Addresses: []client.RemoteAddress{{IP: "100.64.0.1", Kind: "tailscale"}},
+			Devices: []client.RemoteDevice{
+				{ID: "dev-1", Name: "我的 iPhone", CreatedAt: time.Now(), Push: push},
+				{ID: "dev-2", Name: "平板", CreatedAt: time.Now()},
+			},
+		}}
+		_, tt := newRemoteSettingsTester(t, api)
+		n := 0
+		for _, s := range tt.Texts() {
+			if s == "通知" {
+				n++
+			}
+		}
+		return n
+	}
+	if without, with := count(false), count(true); with != without+1 {
+		t.Fatalf("只有开了通知的那台设备应多出一个「通知」标签: 没开 %d 个，开了 %d 个", without, with)
+	}
+}

@@ -165,3 +165,45 @@ func (s *Store) Revoke(id string) error {
 	}
 	return nil
 }
+
+// SetPush 保存一台设备的推送订阅（覆盖旧的）；sub 为 nil 时删除。
+func (s *Store) SetPush(deviceID string, sub *PushSubscription) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.updateLocked(func(c *Config) error {
+		for i := range c.Devices {
+			if c.Devices[i].ID != deviceID {
+				continue
+			}
+			if sub == nil {
+				c.Devices[i].Push = nil
+				return nil
+			}
+			cp := *sub
+			cp.UpdatedAt = s.now()
+			c.Devices[i].Push = &cp
+			return nil
+		}
+		return ErrDeviceNotFound
+	})
+}
+
+// dropPush 删掉一台设备已经失效的订阅。只在端点还是 endpoint 时删：
+// 推送服务回应之前手机可能已经换了新订阅，不能把新的删掉。设备不在了不算错。
+func (s *Store) dropPush(deviceID, endpoint string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, d := range s.cfg.Devices {
+		if d.ID == deviceID && d.Push != nil && d.Push.Endpoint == endpoint {
+			return s.updateLocked(func(c *Config) error {
+				for i := range c.Devices {
+					if c.Devices[i].ID == deviceID {
+						c.Devices[i].Push = nil
+					}
+				}
+				return nil
+			})
+		}
+	}
+	return nil
+}

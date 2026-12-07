@@ -89,42 +89,60 @@ func (l *hitLimiter) reset(key string) {
 	delete(l.hits, key)
 }
 
-// connRegistry 记录每台设备的现有连接，吊销设备时用来立即断开。
+// connRegistry 记录每台设备的现有连接：吊销设备时用来立即断开，推送通知时用来判断手机是不是正开着控制台。
 type connRegistry struct {
 	mu    sync.Mutex
 	next  int
-	byDev map[string]map[int]func()
+	byDev map[string]map[int]regConn
 }
 
-func (r *connRegistry) add(dev Device, closeConn func()) func() {
+type regConn struct {
+	sess  *Session
+	close func()
+}
+
+func (r *connRegistry) add(sess *Session, closeConn func()) func() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	dev := sess.Device.ID
 	if r.byDev == nil {
-		r.byDev = map[string]map[int]func(){}
+		r.byDev = map[string]map[int]regConn{}
 	}
-	if r.byDev[dev.ID] == nil {
-		r.byDev[dev.ID] = map[int]func(){}
+	if r.byDev[dev] == nil {
+		r.byDev[dev] = map[int]regConn{}
 	}
 	r.next++
 	id := r.next
-	r.byDev[dev.ID][id] = closeConn
+	r.byDev[dev][id] = regConn{sess: sess, close: closeConn}
 	return func() {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		delete(r.byDev[dev.ID], id)
+		delete(r.byDev[dev], id)
 	}
 }
 
 func (r *connRegistry) closeDevice(deviceID string) {
 	r.mu.Lock()
 	closers := make([]func(), 0, len(r.byDev[deviceID]))
-	for _, fn := range r.byDev[deviceID] {
-		closers = append(closers, fn)
+	for _, c := range r.byDev[deviceID] {
+		closers = append(closers, c.close)
 	}
 	r.mu.Unlock()
 	for _, fn := range closers {
 		fn()
 	}
+}
+
+// foreground 报告这台设备是否有一条连接的页面在前台。
+func (r *connRegistry) foreground(deviceID string, now time.Time) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, c := range r.byDev[deviceID] {
+		if c.sess.foreground(now) {
+			return true
+		}
+	}
+	return false
 }
 
 // wsConn 把 WebSocket 适配成协议层的 Conn。
@@ -145,6 +163,7 @@ type Gateway struct {
 	version    string
 	name       string // 这台 Mac 给人看的名字，握手时告诉手机
 	reg        *connRegistry
+	push       *Notifier // 把工作区通知推到配对的手机
 	pairLimit  *hitLimiter
 	authLimit  *hitLimiter
 	retryEvery time.Duration
@@ -185,12 +204,13 @@ func newGateway(store *Store, backend Backend, version string) *Gateway {
 		updateChecked: make(map[string]bool),
 		secrets:       defaultSecretStore(),
 	}
+	g.push = newNotifier(store, g.reg, backend)
 	store.OnRevoke(g.reg.closeDevice)
 	return g
 }
 
 func (g *Gateway) handlers() *Handlers {
-	return &Handlers{Backend: g.backend, Images: g.images}
+	return &Handlers{Backend: g.backend, Images: g.images, Push: g.push}
 }
 
 // Start 创建网关并在后台按配置维持监听，ctx 取消时关闭。
@@ -199,6 +219,7 @@ func Start(ctx context.Context, store *Store, backend Backend, version string) *
 	g.ctx = ctx
 	go g.run(ctx)
 	go g.runRelay(ctx)
+	go g.push.run(ctx)
 	return g
 }
 
