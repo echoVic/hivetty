@@ -2,7 +2,7 @@
 
 All notable changes to Hivetty will be documented in this file.
 
-## [Unreleased]
+## [0.4.6] - 2026-12-07
 
 ### Added
 
