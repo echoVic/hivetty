@@ -183,6 +183,7 @@ func TestRemoteSettingsRelayOnly(t *testing.T) {
 	}
 
 	a.remoteRelayURL, a.remoteRelayKey = " https://relay.example.dev ", "k1"
+	a.publish()
 	tt.Frame()
 	mustClick(t, tt, "保存中继设置")
 	if len(api.updates) != 1 {
@@ -228,6 +229,7 @@ func TestRemoteSettingsRelayOnly(t *testing.T) {
 
 	// 清空中继地址：它是唯一的通路，远程访问随之关闭，密钥一并清掉。
 	a.remoteRelayURL = ""
+	a.publish()
 	tt.Frame()
 	mustClick(t, tt, "保存中继设置")
 	up = api.updates[len(api.updates)-1]
@@ -280,6 +282,7 @@ func TestRemoteSettingsDropsPairingWhenItsAddressChanges(t *testing.T) {
 
 	// 只改访问密钥：链接里没有密钥，二维码照样能用。
 	a.remoteRelayKey = "k2"
+	a.publish()
 	tt.Frame()
 	mustClick(t, tt, "保存中继设置")
 	if a.remotePairing == nil || !tt.HasText("https://old-relay.example.dev/#pair=CODE&pk=PK&room=ROOM") {
@@ -287,6 +290,7 @@ func TestRemoteSettingsDropsPairingWhenItsAddressChanges(t *testing.T) {
 	}
 
 	a.remoteRelayURL = "https://relay.example.dev"
+	a.publish()
 	tt.Frame()
 	mustClick(t, tt, "保存中继设置")
 	if a.remotePairing != nil || a.remoteQR != nil || tt.HasText("https://old-relay.example.dev/#pair=CODE&pk=PK&room=ROOM") {
@@ -337,6 +341,7 @@ func TestRemoteSettingsRelayDeploy(t *testing.T) {
 	}
 	token := strings.Repeat("t", 24)
 	a.remoteDeployToken, a.remoteDeployDomain = " "+token+" ", " relay.example.com "
+	a.publish()
 	tt.Frame()
 	mustClick(t, tt, "部署")
 	if len(api.deploys) != 1 || api.deploys[0].Token != token || api.deploys[0].Domain != "relay.example.com" || api.deploys[0].ResetKey {
@@ -366,6 +371,7 @@ func TestRemoteSettingsRelayDeployChoicesAndErrors(t *testing.T) {
 	a, tt := newRemoteSettingsTester(t, api)
 	mustClick(t, tt, "一键部署中继…")
 	a.remoteDeployToken = strings.Repeat("t", 24)
+	a.publish()
 	tt.Frame()
 	mustClick(t, tt, "部署")
 	if !tt.HasText("Work") || !tt.HasText("Home") {

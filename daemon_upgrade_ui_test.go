@@ -95,12 +95,14 @@ func TestOutdatedDaemonOffersUpgradeWithoutInterruptingSessions(t *testing.T) {
 
 	// 版本一致时不出现升级入口。
 	a.setDaemonInfo(client.HealthInfo{Version: applicationVersion(), Handoff: 1})
+	a.publish()
 	tt.Frame()
 	if tt.HasText("升级 daemon") {
 		t.Fatalf("daemon 和应用同版本时不应提示升级")
 	}
 
 	a.setDaemonInfo(client.HealthInfo{Version: "0.0.1", Handoff: 1})
+	a.publish()
 	tt.Frame()
 	oldView := a.termViews[termKey("s-1", "agent")]
 	if err := tt.Click("升级 daemon"); err != nil {
@@ -138,6 +140,7 @@ func TestDaemonUpgradeFailureKeepsOfferAndReportsReason(t *testing.T) {
 	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
 	tt := ui.NewTester(a.view, 1100, 700)
 	a.setDaemonInfo(client.HealthInfo{Version: "0.0.1", Handoff: 1})
+	a.publish()
 	tt.Frame()
 
 	a.upgradeDaemon()
@@ -166,6 +169,7 @@ func TestOldDaemonWithoutHandoffExplainsRestart(t *testing.T) {
 	tt := ui.NewTester(a.view, 1100, 700)
 	// 0.4.2 及更早的 daemon：不报版本，也不支持交接。
 	a.setDaemonInfo(client.HealthInfo{})
+	a.publish()
 	tt.Frame()
 	if err := tt.Click("升级 daemon"); err != nil {
 		t.Fatal(err)
@@ -257,6 +261,7 @@ func TestConnectingToOutdatedDaemonUpgradesOrAsks(t *testing.T) {
 		tt := ui.NewTester(a.view, 1100, 700)
 
 		a.daemonConnected(client.HealthInfo{})
+		a.publish()
 		tt.Frame()
 		if a.daemonUpgrading || fd.upgrades != 0 || !a.daemonUpgradeOpen {
 			t.Fatalf("需要重启的升级不能自动做：升级中=%v 请求=%d 弹窗=%v", a.daemonUpgrading, fd.upgrades, a.daemonUpgradeOpen)

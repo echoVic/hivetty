@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 )
@@ -145,8 +146,8 @@ func TestTerminalOnPasteImageEndToEnd(t *testing.T) {
 	}
 	defer term.Close()
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		terminal.View(c, term).Fill().AutoFocus()
+	tt := ui.NewTester(func() {
+		terminal.View(term).Style(style.Width(style.Fill), style.Height(style.Fill)).AutoFocus()
 	}, 400, 200)
 	tt.Frame()
 

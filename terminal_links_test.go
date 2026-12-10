@@ -159,8 +159,37 @@ func TestPaneReviewPillAndSidebarMRBadge(t *testing.T) {
 
 	// 验证 diff Tab 模式切换不 panic
 	a.openDiffTab("s-1")
+	a.publish()
 	tt.Frame()
+	if !a.isDiffTabActive("s-1") {
+		t.Fatal("应切换到 Diff 标签页")
+	}
 	if !tt.HasText(fmt.Sprintf("MR !%d", 1711)) {
 		t.Fatalf("展开 Diff 抽屉后应仍展示 MR !1711，当前文本: %q", tt.Texts())
+	}
+}
+
+func TestTerminalHoverPreviewClearedOnUnmount(t *testing.T) {
+	a := newTestWorkbench()
+	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+	attachFakeTerm(t, a, "s-2", "agent", "ready\n")
+	hover := ui.NewSignal(terminalHover{})
+	a.termViews[termKey("s-1", "agent")].hover = hover
+	tt := ui.NewTester(a.view, 1280, 760)
+	t.Cleanup(tt.Close)
+
+	const link = "https://example.com/hover-preview"
+	hover.Set(terminalHover{link: link})
+	tt.Frame()
+	if !tt.HasText(link) {
+		t.Fatal("悬停时应显示终端链接预览")
+	}
+	tt.Key(ui.Cmd, ui.Key2)
+	if a.selID != "s-2" || hover.Peek() != (terminalHover{}) {
+		t.Fatalf("离开工作区时应卸载终端并清除悬停状态：%q, %+v", a.selID, hover.Peek())
+	}
+	tt.Key(ui.Cmd, ui.Key1)
+	if a.selID != "s-1" || tt.HasText(link) {
+		t.Fatal("返回终端时不应恢复旧链接预览")
 	}
 }

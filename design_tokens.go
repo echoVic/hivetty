@@ -6,6 +6,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -355,22 +356,22 @@ func uiThemeForPalette(pal themePalette) *ui.Theme {
 		t = ui.LightTheme()
 	}
 	t.Dark = pal.Dark
-	t.Background = ui.Hex(pal.Bg)
-	t.Surface = ui.Hex(pal.Surface)
-	t.SurfaceHover = ui.Hex(pal.SurfaceHov)
-	t.SurfacePressed = ui.Hex(pal.Border)
-	t.Border = ui.Hex(pal.Border)
-	t.Text = ui.Hex(pal.Text)
-	t.TextMuted = ui.Hex(pal.Muted)
-	t.Accent = ui.Hex(pal.Accent)
-	t.AccentHover = ui.Hex(pal.AccentHover)
-	t.AccentPressed = ui.Hex(pal.AccentPress)
-	t.AccentText = ui.Hex(pal.AccentText)
-	t.Danger = ui.Hex(pal.Danger)
-	t.Warning = ui.Hex(pal.Warn)
-	t.Success = ui.Hex(pal.Success)
-	t.Selection = ui.Hex(pal.Accent).Alpha(0.16)
-	t.Focus = ui.Hex(pal.Accent)
+	t.Background = s.Hex(pal.Bg)
+	t.Surface = s.Hex(pal.Surface)
+	t.SurfaceHover = s.Hex(pal.SurfaceHov)
+	t.SurfacePressed = s.Hex(pal.Border)
+	t.Border = s.Hex(pal.Border)
+	t.Text = s.Hex(pal.Text)
+	t.TextMuted = s.Hex(pal.Muted)
+	t.Accent = s.Hex(pal.Accent)
+	t.AccentHover = s.Hex(pal.AccentHover)
+	t.AccentPressed = s.Hex(pal.AccentPress)
+	t.AccentText = s.Hex(pal.AccentText)
+	t.Danger = s.Hex(pal.Danger)
+	t.Warning = s.Hex(pal.Warn)
+	t.Success = s.Hex(pal.Success)
+	t.Selection = s.Hex(pal.Accent).Alpha(0.16)
+	t.Focus = s.Hex(pal.Accent)
 	t.Radius = radiusMd
 	t.FontSize = fontSizeEmphasis
 	return t
@@ -386,36 +387,36 @@ func terminalThemeForPalette(pal themePalette) *terminal.Theme {
 	if !pal.Dark {
 		tt = terminal.LightTheme()
 	}
-	tt.Background = ui.Hex(pal.TerminalBg)
-	tt.Foreground = ui.Hex(pal.Text)
-	tt.Cursor = ui.Hex(pal.Accent)
-	tt.CursorText = ui.Hex(pal.AccentText)
-	tt.Selection = ui.Hex(pal.Accent).Alpha(0.24)
+	tt.Background = s.Hex(pal.TerminalBg)
+	tt.Foreground = s.Hex(pal.Text)
+	tt.Cursor = s.Hex(pal.Accent)
+	tt.CursorText = s.Hex(pal.AccentText)
+	tt.Selection = s.Hex(pal.Accent).Alpha(0.24)
 	for i := range pal.ANSI {
-		tt.Palette[i] = ui.Hex(pal.ANSI[i])
+		tt.Palette[i] = s.Hex(pal.ANSI[i])
 	}
 	return tt
 }
 
-func stateColorFor(pal themePalette, st string) ui.Color {
+func stateColorFor(pal themePalette, st string) s.Color {
 	switch st {
 	case "working":
-		return ui.Hex(pal.Accent)
+		return s.Hex(pal.Accent)
 	case "blocked":
-		return ui.Hex(pal.Warn)
+		return s.Hex(pal.Warn)
 	case "done":
-		return ui.Hex(pal.Success)
+		return s.Hex(pal.Success)
 	case "error":
-		return ui.Hex(pal.Danger)
+		return s.Hex(pal.Danger)
 	default:
-		return ui.Hex(pal.Muted)
+		return s.Hex(pal.Muted)
 	}
 }
 
-func agentStateMetaFor(pal themePalette, st, kind string, progress *int) (sym, label string, col ui.Color) {
+func agentStateMetaFor(pal themePalette, st, kind string, progress *int) (sym, label string, col s.Color) {
 	switch st {
 	case "blocked":
-		col = ui.Hex(pal.Warn)
+		col = s.Hex(pal.Warn)
 		switch kind {
 		case "permission":
 			return "🔐", "Permission", col
@@ -427,46 +428,46 @@ func agentStateMetaFor(pal themePalette, st, kind string, progress *int) (sym, l
 			return "⏳", "Waiting", col
 		}
 	case "error":
-		return "✕", "Error", ui.Hex(pal.Danger)
+		return "✕", "Error", s.Hex(pal.Danger)
 	case "working":
-		col = ui.Hex(pal.Accent)
+		col = s.Hex(pal.Accent)
 		if progress != nil {
 			return "✳", fmt.Sprintf("Working %d%%", *progress), col
 		}
 		return "✳", "Working", col
 	case "done":
-		return "✓", "Done", ui.Hex(pal.Success)
+		return "✓", "Done", s.Hex(pal.Success)
 	case "exited":
-		return "○", "Exited", ui.Hex(pal.Muted)
+		return "○", "Exited", s.Hex(pal.Muted)
 	default:
-		return "●", "Idle", ui.Hex(pal.Muted)
+		return "●", "Idle", s.Hex(pal.Muted)
 	}
 }
 
-func agentBadgeColorFor(pal themePalette, name string) ui.Color {
+func agentBadgeColorFor(pal themePalette, name string) s.Color {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "claude":
-		return ui.Hex(pal.AgentClaude)
+		return s.Hex(pal.AgentClaude)
 	case "codex":
-		return ui.Hex(pal.AgentCodex)
+		return s.Hex(pal.AgentCodex)
 	case "opencode":
-		return ui.Hex(pal.AgentOpenCode)
+		return s.Hex(pal.AgentOpenCode)
 	case "shell":
-		return ui.Hex(pal.AgentShell)
+		return s.Hex(pal.AgentShell)
 	default:
-		return ui.Hex(pal.AgentDefault)
+		return s.Hex(pal.AgentDefault)
 	}
 }
 
-func reviewMiniFor(pal themePalette, v string) (string, ui.Color) {
+func reviewMiniFor(pal themePalette, v string) (string, s.Color) {
 	switch v {
 	case "approved":
-		return "✔", ui.Hex(pal.Success)
+		return "✔", s.Hex(pal.Success)
 	case "rejected":
-		return "✘", ui.Hex(pal.Danger)
+		return "✘", s.Hex(pal.Danger)
 	case "merged":
-		return "⇥", ui.Hex(pal.Text)
+		return "⇥", s.Hex(pal.Text)
 	default:
-		return "", ui.Hex(pal.Muted)
+		return "", s.Hex(pal.Muted)
 	}
 }

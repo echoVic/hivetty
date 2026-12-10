@@ -23,14 +23,15 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// useEnglish 让这个测试在英文界面下运行，结束后恢复成中文（其它测试断言的都是中文文字）。
+// useEnglish 让这个测试在英文界面下运行，结束后恢复原来的界面语言。
 func useEnglish(t *testing.T) {
 	t.Helper()
+	previous := currentLang()
 	setUILang("en")
-	t.Cleanup(func() { setUILang("zh-Hans") })
+	t.Cleanup(func() { setUILang(previous) })
 }
 
-// trSources 找出代码里所有以字面量调用 tr / trf 的原文。
+// trSources 找出代码里所有以字面量调用翻译函数的原文。
 func trSources(t *testing.T) map[string]string {
 	t.Helper()
 	fset := token.NewFileSet()
@@ -49,24 +50,75 @@ func trSources(t *testing.T) map[string]string {
 		}
 		ast.Inspect(f, func(n ast.Node) bool {
 			c, ok := n.(*ast.CallExpr)
-			if !ok || len(c.Args) == 0 {
+			if !ok {
 				return true
 			}
-			id, ok := c.Fun.(*ast.Ident)
-			if !ok || (id.Name != "tr" && id.Name != "trf") {
-				return true
-			}
-			if lit, ok := c.Args[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
-				if s, err := strconv.Unquote(lit.Value); err == nil {
-					if _, seen := out[s]; !seen {
-						out[s] = fset.Position(lit.Pos()).String()
-					}
+			for _, i := range translatedArgs(path, c.Fun) {
+				if i >= len(c.Args) {
+					continue
+				}
+				lit, ok := c.Args[i].(*ast.BasicLit)
+				if !ok || lit.Kind != token.STRING {
+					continue
+				}
+				s, err := strconv.Unquote(lit.Value)
+				if err != nil {
+					t.Fatalf("%s: %v", fset.Position(lit.Pos()), err)
+				}
+				if _, seen := out[s]; !seen {
+					out[s] = fset.Position(lit.Pos()).String()
 				}
 			}
 			return true
 		})
 	}
 	return out
+}
+
+// translatedArgs includes helpers that translate their label and tooltip arguments.
+func translatedArgs(path string, fn ast.Expr) []int {
+	switch f := fn.(type) {
+	case *ast.SelectorExpr:
+		switch f.Sel.Name {
+		case "localeText":
+			return []int{0}
+		case "formCloseButton":
+			return []int{1, 2}
+		case "terminalPaneIcon":
+			return []int{5, 6}
+		case "diffIconButton":
+			return []int{5, 6}
+		}
+	case *ast.Ident:
+		switch f.Name {
+		case "tr", "trf":
+			return []int{0}
+		case "text":
+			if path == "font.go" {
+				return []int{0} // Alias for a.localeText.
+			}
+		case "button":
+			if path == "main.go" {
+				return []int{2, 3}
+			}
+			if path == "diff_drawer.go" {
+				return []int{1, 2, 3}
+			}
+		case "reviewAction":
+			if path == "diff_drawer.go" {
+				return []int{2}
+			}
+		case "nav":
+			if path == "web_preview.go" {
+				return []int{2, 3}
+			}
+		case "pair":
+			if path == "remote_settings.go" {
+				return []int{1}
+			}
+		}
+	}
+	return nil
 }
 
 var formatVerbRE = regexp.MustCompile(`%(?:\[(\d+)\])?[-+# 0]*\d*(?:\.\d+)?([a-zA-Z%])`)
@@ -93,7 +145,7 @@ func formatVerbs(s string) []string {
 func TestEveryUIStringHasEnglish(t *testing.T) {
 	sources := trSources(t)
 	if len(sources) < 400 {
-		t.Fatalf("只找到 %d 处 tr / trf，扫描可能出了问题", len(sources))
+		t.Fatalf("只找到 %d 条界面翻译原文，扫描可能出了问题", len(sources))
 	}
 	// 定义成常量、显示时用 tr(常量) 翻译的那几条。
 	viaConst := []string{fontOptionAuto, fontOptionSystemMono, termSchemeFollowLabel, remoteLANWarning}
@@ -198,6 +250,7 @@ func TestEnglishUIHasNoChineseLeft(t *testing.T) {
 
 	check := func(screen string) {
 		t.Helper()
+		a.publish()
 		tt.Frame()
 		if left := hanTexts(tt, allow...); len(left) > 0 {
 			t.Errorf("%s 还有没翻译的文字：%q", screen, left)
@@ -237,11 +290,14 @@ func TestEnglishUIHasNoChineseLeft(t *testing.T) {
 }
 
 func TestLanguageSettingSwitchesUI(t *testing.T) {
-	t.Cleanup(func() { setUILang("zh-Hans") })
+	previous := currentLang()
+	setUILang("zh-Hans")
+	t.Cleanup(func() { setUILang(previous) })
 	a := newTestWorkbench()
 	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
 	tt := ui.NewTester(a.view, 1100, 760)
 	a.openFontModal()
+	a.publish()
 	tt.Frame()
 	if !tt.HasText("语言 / Language") || !tt.HasText("字体与排版设置") {
 		t.Fatalf("设置里应有语言选项，文本: %q", tt.Texts())

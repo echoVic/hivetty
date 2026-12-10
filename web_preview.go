@@ -2,10 +2,13 @@ package main
 
 import (
 	"fmt"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/echoVic/hivetty/client"
@@ -52,9 +55,10 @@ func (a *app) openNewWebTab(rawURL string) {
 
 // openNewWebTabInPane 在指定窗格内新建独立 WebView 预览 Tab。
 func (a *app) openNewWebTabInPane(wid, paneID, rawURL string) {
-	if s := a.findWorkspace(wid); s != nil {
-		a.selID = s.ID
+	if a.findWorkspace(wid) == nil {
+		return
 	}
+	a.selID = wid
 	a.openWebTabInternal(paneID, rawURL, true)
 }
 
@@ -74,10 +78,11 @@ func (a *app) openWebTabInternal(targetPaneID, rawURL string, forceNew bool) {
 	u := normalizePreviewURL(rawURL)
 	if u == "" && strings.TrimSpace(rawURL) != "" {
 		pt := &panelTab{
-			ID:     a.nextPanelTabID(panelTabWeb),
-			Kind:   panelTabWeb,
-			Title:  "Web",
-			WebErr: tr("仅支持 http:// 或 https:// 本地/网页地址"),
+			ID:          a.nextPanelTabID(panelTabWeb),
+			Kind:        panelTabWeb,
+			Title:       "Web",
+			WebURLInput: rawURL,
+			WebErr:      tr("仅支持 http:// 或 https:// 本地/网页地址"),
 		}
 		attach(pt)
 		return
@@ -108,16 +113,13 @@ func (a *app) openWebTabInternal(targetPaneID, rawURL string, forceNew bool) {
 }
 
 func (a *app) ensureWebTabView(wid string, pt *panelTab) {
-	if pt == nil || pt.Kind != panelTabWeb || pt.WebURL == "" || pt.WebErr != "" || a.skipDial || a.win == nil {
+	if pt == nil || a.panelTab(wid, pt.ID) != pt || pt.Kind != panelTabWeb || pt.WebURL == "" || pt.WebErr != "" || a.skipDial || a.win == nil {
 		return
 	}
 	if pt.WebView != nil && !pt.WebView.IsDestroyed() {
 		return
 	}
-	tabID := pt.ID
-	u := pt.WebURL
 	wv, err := a.win.NewWebView(mygo.WebViewOptions{
-		URL:             u,
 		BackgroundColor: a.palette().TerminalBg,
 		Page:            mygo.PageOptions{Untrusted: true},
 	})
@@ -125,21 +127,42 @@ func (a *app) ensureWebTabView(wid string, pt *panelTab) {
 		pt.WebErr = tr("创建内嵌 WebView 失败：") + err.Error()
 		return
 	}
-	wv.Page().OnDidNavigate(func(navURL string) {
+	pt.WebView = wv
+	post := func(fn func()) {
 		a.update(func() {
-			cur := a.panelTab(wid, tabID)
-			if cur == nil {
+			if a.panelTab(wid, pt.ID) == pt && pt.WebView == wv && !wv.IsDestroyed() {
+				fn()
+			}
+		})
+	}
+	page := wv.Page()
+	page.OnDidNavigate(func(navURL string) {
+		post(func() {
+			pt.WebLoading = page.IsLoading()
+			if navURL == "" || strings.HasPrefix(navURL, "about:") || navURL != page.URL() {
 				return
 			}
-			if navURL != "" && !strings.HasPrefix(navURL, "about:") {
-				cur.WebURL = navURL
-				cur.WebURLInput = navURL
-				cur.Title = webTabTitle(navURL)
-				a.saveLayoutIfChanged()
+			if pt.WebURLInput == pt.WebURL {
+				pt.WebURLInput = navURL
+			}
+			pt.WebURL = navURL
+			pt.Title = webTabTitle(navURL)
+			pt.WebErr = ""
+			a.saveLayoutIfChanged()
+		})
+	})
+	page.OnDidFinishLoad(func() {
+		post(func() { pt.WebLoading = page.IsLoading() })
+	})
+	page.OnDidFailLoad(func(err *mygo.LoadError) {
+		post(func() {
+			pt.WebLoading = page.IsLoading()
+			if !pt.WebLoading {
+				pt.WebErr = tr("加载页面失败：") + err.Error()
 			}
 		})
 	})
-	pt.WebView = wv
+	pt.loadWebURL(page, pt.WebURL)
 }
 
 func (a *app) navigateWebTab(wid string, pt *panelTab, rawURL string) {
@@ -148,6 +171,7 @@ func (a *app) navigateWebTab(wid string, pt *panelTab, rawURL string) {
 	}
 	u := normalizePreviewURL(rawURL)
 	if u == "" {
+		pt.WebURLInput = rawURL
 		pt.WebErr = tr("仅支持 http:// 或 https:// 本地/网页地址")
 		return
 	}
@@ -164,112 +188,173 @@ func (a *app) navigateWebTab(wid string, pt *panelTab, rawURL string) {
 		a.ensureWebTabView(wid, pt)
 		return
 	}
-	if err := pt.WebView.Page().LoadURL(u); err != nil {
+	pt.loadWebURL(pt.WebView.Page(), u)
+}
+
+func (pt *panelTab) loadWebURL(page *mygo.Page, u string) {
+	pt.WebLoading = true
+	if err := page.LoadURL(u); err != nil {
 		pt.WebErr = tr("加载页面失败：") + err.Error()
+		pt.WebLoading = false
 	}
 }
 
-func (a *app) webPanelBody(c *ui.Context, t *ui.Theme, s *client.Workspace, pt *panelTab) {
+func (a *app) webPanelBody(_ *ui.Theme, s *client.Workspace, pt *panelTab) {
 	if pt == nil {
 		return
 	}
-	a.ensureWebTabView(s.ID, pt)
-
-	pal := a.palette()
-	hasPage := pt.WebView != nil && !pt.WebView.IsDestroyed()
-	canBack, canFwd := false, false
-	if hasPage {
-		canBack = pt.WebView.Page().CanGoBack()
-		canFwd = pt.WebView.Page().CanGoForward()
+	wid := s.ID
+	c := ui.Current()
+	draft := ui.NewSignal(pt.WebURLInput)
+	ui.Watch(func() string {
+		a.observe()
+		return pt.WebURLInput
+	}, func(value, _ string) { draft.Set(value) })
+	currentView := func() *mygo.WebView {
+		if pt.WebView != nil && !pt.WebView.IsDestroyed() {
+			return pt.WebView
+		}
+		return nil
 	}
-
-	ui.Column(c).Grow(1).FillWidth().Background(ui.Hex(pal.Surface)).Children(func() {
-		// 导航与端口快捷栏
-		ui.Row(c).FillWidth().Padding(5, 8, 5, 8).Gap(4).AlignItems(ui.Center).
-			BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
-			iconButton(c, "wv-back-"+pt.ID, iconChevronLeft, 12, 24, 24, tr("后退"), tr("后退"),
-				t.TextMuted, ui.Transparent, !canBack, func() {
-					if hasPage {
-						pt.WebView.Page().GoBack()
-					}
-				})
-			iconButton(c, "wv-fwd-"+pt.ID, iconChevronRight, 12, 24, 24, tr("前进"), tr("前进"),
-				t.TextMuted, ui.Transparent, !canFwd, func() {
-					if hasPage {
-						pt.WebView.Page().GoForward()
-					}
-				})
-			iconButton(c, "wv-reload-"+pt.ID, iconRefresh, 12, 24, 24, tr("刷新页面"), tr("重新加载页面"),
-				t.TextMuted, ui.Transparent, !hasPage && pt.WebURL == "", func() {
-					if hasPage {
-						pt.WebView.Page().Reload()
-					} else {
-						a.navigateWebTab(s.ID, pt, pt.WebURL)
-					}
-				})
-
-			if len(s.Ports) > 0 {
-				limit := min(3, len(s.Ports))
-				for i := 0; i < limit; i++ {
-					port := s.Ports[i]
-					lbl := fmt.Sprintf(":%d", port)
-					portURL := fmt.Sprintf("http://127.0.0.1:%d", port)
-					active := strings.Contains(pt.WebURL, lbl)
-					pBg := ui.Transparent
-					pFg := t.TextMuted
-					if active {
-						pBg = ui.Hex(pal.Accent).Alpha(0.18)
-						pFg = ui.Hex(pal.Accent)
-					}
-					ui.Button(c.Key(fmt.Sprintf("wv-port-%s-%d", pt.ID, port)), lbl).Height(22).Radius(radiusXs).
-						FontSize(11).Font(uiMonoFontFamily).FontFeatures("tnum").
-						Background(pBg).TextColor(pFg).Tooltip(tr("在当前 Tab 打开 ") + portURL).
-						OnClick(func() { a.navigateWebTab(s.ID, pt, portURL) })
-				}
+	page := func() *mygo.Page {
+		if wv := currentView(); wv != nil {
+			return wv.Page()
+		}
+		return nil
+	}
+	alive := func() bool { return a.panelTab(wid, pt.ID) == pt && a.findWorkspace(wid) != nil }
+	action := func(fn func()) func() {
+		return onUI(a, func() {
+			if alive() {
+				fn()
 			}
-
-			in := ui.TextInput(c.Key("wv-url-"+pt.ID), &pt.WebURLInput).
-				Placeholder(tr("输入端口（如 5173）或 http://127.0.0.1:3000…")).Grow(1)
-			if in.Submitted() {
-				a.navigateWebTab(s.ID, pt, pt.WebURLInput)
-			}
-
-			ui.Button(c.Key("wv-devtools-"+pt.ID), tr("检查")).Height(24).Radius(radiusSm).FontSize(11).
-				Disabled(!hasPage).Tooltip(tr("打开 / 关闭 WebView 开发者工具")).
-				OnClick(func() {
-					if hasPage {
-						pt.WebView.Page().ToggleDevTools()
-					}
-				})
-			iconButton(c, "wv-external-"+pt.ID, iconExternal, 12, 24, 24, tr("在浏览器打开"), tr("在系统默认浏览器中打开当前页面"),
-				t.TextMuted, ui.Transparent, pt.WebURL == "", func() {
-					if !a.skipDial && pt.WebURL != "" {
-						_ = mygo.Shell.OpenExternal(pt.WebURL)
-					}
-				})
 		})
+	}
+	ui.Watch(func() bool {
+		a.observe()
+		return alive() && !a.skipDial && a.win != nil && pt.WebURL != "" && pt.WebErr == "" && currentView() == nil
+	}, func(ready, _ bool) {
+		if ready {
+			// A restored tab has a URL but no native view until it is shown.
+			c.Post(action(func() { a.ensureWebTabView(wid, pt) }))
+		}
+	})
+	color := func(pick func(themePalette) string) func() style.Color {
+		return func() style.Color { a.observe(); return style.Hex(pick(a.palette())) }
+	}
+	surface := color(func(p themePalette) string { return p.Surface })
+	terminalBg := color(func(p themePalette) string { return p.TerminalBg })
+	danger := color(func(p themePalette) string { return p.Danger })
+	hasError := func() bool { a.observe(); return pt.WebErr != "" }
+	view := func() *mygo.WebView {
+		a.observe()
+		return currentView()
+	}
+	openExternal := action(func() {
+		if !a.skipDial && pt.WebURL != "" {
+			_ = mygo.Shell.OpenExternal(pt.WebURL)
+		}
+	})
+	navigate := action(func() { a.navigateWebTab(wid, pt, draft.Peek()) })
 
-		// 主页面区域
-		if pt.WebErr != "" {
-			ui.Column(c).Grow(1).FillWidth().Center().Gap(10).Padding(24).Children(func() {
-				ui.Text(c, pt.WebErr).FontSize(12).TextColor(ui.Hex(pal.Danger))
-				ui.PrimaryButton(c.Key("wv-retry-"+pt.ID), tr("重新加载")).OnClick(func() {
-					a.navigateWebTab(s.ID, pt, pt.WebURLInput)
-				})
-			})
-			return
-		}
-		if hasPage {
-			ui.WebView(c.Key("wv-surface-"+pt.ID), pt.WebView).Grow(1).FillWidth()
-			return
-		}
-		ui.Column(c).Grow(1).FillWidth().Center().Gap(8).Padding(24).Background(ui.Hex(pal.TerminalBg)).Children(func() {
-			renderUIIcon(c, iconGlobe, 24, t.TextMuted)
-			ui.Text(c, pt.WebURL).FontSize(12).Font(uiMonoFontFamily).TextColor(t.TextMuted)
-			ui.Button(c.Key("wv-open-ext-empty-"+pt.ID), tr("在浏览器打开")).Disabled(a.skipDial).OnClick(func() {
-				if !a.skipDial && pt.WebURL != "" {
-					_ = mygo.Shell.OpenExternal(pt.WebURL)
+	ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Background(surface)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Padding(5, 8, 5, 8), style.Gap(4), style.Align(style.Center), style.BorderColor(style.Palette.Border), style.BorderWidth(0, 0, 1, 0)).Children(func() {
+			nav := func(key string, icon uiIcon, label, tip string, disabled func() bool, fn func()) {
+				iconButton(key+pt.ID, icon, 12, 24, 24, label, tip, style.Palette.TextMuted, style.Transparent, false, action(fn)).
+					Label(a.localeText(label)).Tooltip(a.localeText(tip)).Disabled(func() bool { a.observe(); return disabled() })
+			}
+			nav("wv-back-", iconChevronLeft, "后退", "后退", func() bool {
+				p := page()
+				return p == nil || !p.CanGoBack()
+			}, func() {
+				if p := page(); p != nil && p.CanGoBack() {
+					pt.WebLoading = true
+					p.GoBack()
 				}
+			})
+			nav("wv-fwd-", iconChevronRight, "前进", "前进", func() bool {
+				p := page()
+				return p == nil || !p.CanGoForward()
+			}, func() {
+				if p := page(); p != nil && p.CanGoForward() {
+					pt.WebLoading = true
+					p.GoForward()
+				}
+			})
+			nav("wv-reload-", iconRefresh, "刷新页面", "重新加载页面", func() bool {
+				return page() == nil && pt.WebURL == ""
+			}, func() {
+				if p := page(); p != nil && pt.WebErr == "" {
+					pt.WebLoading = true
+					p.Reload()
+				} else {
+					a.navigateWebTab(wid, pt, pt.WebURL)
+				}
+			})
+			ui.Show(func() bool { a.observe(); return pt.WebLoading && pt.WebErr == "" }, func() { ui.Spinner() })
+			activePort := ui.NewMemo(func() string {
+				a.observe()
+				if address, err := url.Parse(pt.WebURL); err == nil {
+					return address.Port()
+				}
+				return ""
+			})
+			ui.For(func() []int {
+				a.observe()
+				if ws := a.findWorkspace(wid); ws != nil {
+					return slices.Clone(ws.Ports[:min(3, len(ws.Ports))])
+				}
+				return nil
+			}, func(port int) int { return port }, func(port int) {
+				label := fmt.Sprintf(":%d", port)
+				portURL := fmt.Sprintf("http://127.0.0.1:%d", port)
+				ui.Button(label).Key(fmt.Sprintf("wv-port-%s-%d", pt.ID, port)).
+					Style(style.Height(22), style.Radius(radiusXs), style.FontSize(11), style.Font(uiMonoFontFamily), style.FontFeatures("tnum"), style.Dynamic(func() style.Attr {
+						if activePort.Get() != label[1:] {
+							return style.Of(style.Background(style.Transparent), style.TextColor(style.Palette.TextMuted))
+						}
+						return style.Of(style.Background(style.Palette.Accent.Alpha(0.18)), style.TextColor(style.Palette.Accent))
+					})).
+					Tooltip(func() string { return a.localeText("在当前 Tab 打开 ")() + portURL }).
+					OnClick(action(func() { a.navigateWebTab(wid, pt, portURL) }))
+			})
+			ui.TextInput(draft).Placeholder(a.localeText("输入端口（如 5173）或 http://127.0.0.1:3000…")).
+				OnChange(action(func() { pt.WebURLInput = draft.Peek() })).OnSubmit(navigate).
+				Key("wv-url-" + pt.ID).Style(style.Grow(1))
+			ui.Button(a.localeText("检查")).Key("wv-devtools-"+pt.ID).
+				Style(style.Height(24), style.Radius(radiusSm), style.FontSize(11)).
+				Disabled(func() bool { return view() == nil }).Tooltip(a.localeText("打开 / 关闭 WebView 开发者工具")).
+				OnClick(action(func() {
+					if p := page(); p != nil {
+						p.ToggleDevTools()
+					}
+				}))
+			iconButton("wv-external-"+pt.ID, iconExternal, 12, 24, 24, "", "", style.Palette.TextMuted, style.Transparent, false, openExternal).
+				Label(a.localeText("在浏览器打开")).Tooltip(a.localeText("在系统默认浏览器中打开当前页面")).
+				Disabled(func() bool { a.observe(); return pt.WebURL == "" })
+		})
+		ui.DynamicOn(view, func(wv *mygo.WebView) {
+			if wv != nil {
+				ui.Watch(func() string { a.observe(); return a.palette().TerminalBg }, func(bg, _ string) {
+					if currentView() == wv {
+						_ = wv.SetBackgroundColor(bg)
+					}
+				})
+				ui.WebView(wv).Key("wv-surface-"+pt.ID).Style(style.Grow(1), style.Width(style.Fill)).Hidden(hasError)
+			}
+		})
+		ui.Show(hasError, func() {
+			ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(10), style.Padding(24)).Children(func() {
+				ui.Text(func() string { a.observe(); return pt.WebErr }).Style(style.FontSize(12), style.TextColor(danger))
+				ui.PrimaryButton(a.localeText("重新加载")).Key("wv-retry-" + pt.ID).OnClick(navigate)
+			})
+		})
+		ui.Show(func() bool { return view() == nil && !hasError() }, func() {
+			ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8), style.Padding(24), style.Background(terminalBg)).Children(func() {
+				renderUIIcon(iconGlobe, 24, style.Palette.TextMuted)
+				ui.Text(func() string { a.observe(); return pt.WebURL }).Style(style.FontSize(12), style.Font(uiMonoFontFamily), style.TextColor(style.Palette.TextMuted))
+				ui.Button(a.localeText("在浏览器打开")).Key("wv-open-ext-empty-" + pt.ID).
+					Disabled(func() bool { a.observe(); return a.skipDial || pt.WebURL == "" }).OnClick(openExternal)
 			})
 		})
 	})

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
+	s "github.com/egoist/mygo/style"
 )
 
 var rawColorRE = regexp.MustCompile(`#[0-9A-Fa-f]{6}\b`)
@@ -66,17 +66,17 @@ func TestStateColorSemantics(t *testing.T) {
 		{"error", tkDanger},
 	}
 	for _, tc := range cases {
-		if got, want := stateColor(tc.state), ui.Hex(tc.want); got != want {
+		if got, want := stateColor(tc.state), s.Hex(tc.want); got != want {
 			t.Errorf("stateColor(%q) = %v，期望 %v", tc.state, got, want)
 		}
 	}
-	if _, _, got := agentStateMeta("working", "", nil); got != ui.Hex(tkAccent) {
+	if _, _, got := agentStateMeta("working", "", nil); got != s.Hex(tkAccent) {
 		t.Errorf("agentStateMeta working 应使用品牌薄荷，得到 %v", got)
 	}
-	if _, _, got := agentStateMeta("done", "", nil); got != ui.Hex(tkSuccess) {
+	if _, _, got := agentStateMeta("done", "", nil); got != s.Hex(tkSuccess) {
 		t.Errorf("agentStateMeta done 应使用完成绿，得到 %v", got)
 	}
-	if _, _, got := agentStateMeta("blocked", "permission", nil); got != ui.Hex(tkWarn) {
+	if _, _, got := agentStateMeta("blocked", "permission", nil); got != s.Hex(tkWarn) {
 		t.Errorf("agentStateMeta blocked 应使用品牌蜂蜜，得到 %v", got)
 	}
 }

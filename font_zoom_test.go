@@ -12,8 +12,13 @@ import (
 func TestCmdScrollDoesNotChangeFontSize(t *testing.T) {
 	a := newTestWorkbench()
 	attachFakeTerm(t, a, "s-1", "agent", "zoom\n")
-	tt := ui.NewTester(a.view, 1100, 700)
 	a.termFontSize = 15
+	tt := ui.NewTester(a.view, 1100, 700)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+	if info, ok := tt.AccessNamed("Terminal"); !ok || !info.Focused {
+		t.Fatalf("终端应获得键盘焦点: %+v", info)
+	}
 
 	// 终端组件把「按住 ⌘ 滚动」换算成缩放交给应用（触控板每 40 像素一级）。
 	for _, z := range []terminal.Zoom{{Steps: -1}, {Steps: -4}, {Steps: 2}, {Reset: true}} {

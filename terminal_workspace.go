@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
@@ -37,6 +38,13 @@ type termEntry struct {
 	autoClosed      bool
 	liveTitle       string
 	notifyRingUntil time.Time
+	hover           *ui.Signal[terminalHover]
+}
+
+type terminalHover struct {
+	link string
+	path bool
+	at   ui.Rect
 }
 
 type splitDir int
@@ -58,6 +66,7 @@ type paneNode struct {
 	id        string
 	dir       splitDir
 	pct       float32
+	splitPct  *ui.Signal[float32]
 	first     *paneNode
 	second    *paneNode
 	tabs      []string
@@ -508,14 +517,14 @@ func (a *app) workspaceViewState(s *client.Workspace) *workspaceUI {
 
 func termKey(sid, tid string) string { return sid + "/" + tid }
 
-func (a *app) findTerminal(s *client.Workspace, tid string) *client.WorkspaceTerminal {
+func terminalByID(s *client.Workspace, tid string) *client.WorkspaceTerminal {
+	if s == nil {
+		return nil
+	}
 	for i := range s.Terminals {
 		if s.Terminals[i].ID == tid {
 			return &s.Terminals[i]
 		}
-	}
-	if len(s.Terminals) > 0 {
-		return &s.Terminals[0]
 	}
 	return nil
 }
@@ -539,7 +548,7 @@ func (a *app) ensureTermEntry(s *client.Workspace, tm *client.WorkspaceTerminal)
 		e = &termEntry{key: key, sid: s.ID, tid: tm.ID, gen: tm.Gen}
 		a.termViews[key] = e
 	}
-	if e.term == nil && !e.connecting && e.err == "" && !a.skipDial && a.connOK {
+	if e.term == nil && !e.connecting && e.err == "" && !a.skipDial && a.connOK && a.cli != nil {
 		a.dialTermEntry(e, s.Dir)
 	}
 	return e
@@ -554,6 +563,9 @@ func (a *app) dialTermEntry(e *termEntry, wsDir string) {
 	}
 	base := a.cli.Base
 	sid, tid, key, gen := e.sid, e.tid, e.key, e.gen
+	font, theme := a.terminalFont(), a.terminalTheme()
+	hover := ui.NewSignal(terminalHover{})
+	e.hover = hover
 
 	go func() {
 		conn, err := newWSConnContextWithLinks(parent, base, sid, tid, func(ref reviewLink) {
@@ -563,12 +575,11 @@ func (a *app) dialTermEntry(e *termEntry, wsDir string) {
 		})
 		if err != nil {
 			a.update(func() {
-				cur, ok := a.termViews[key]
-				if !ok || cur.gen != gen {
+				if a.termViews[key] != e {
 					return
 				}
-				cur.connecting = false
-				cur.err = trErr(err)
+				e.connecting = false
+				e.err = trErr(err)
 			})
 			return
 		}
@@ -577,11 +588,11 @@ func (a *app) dialTermEntry(e *termEntry, wsDir string) {
 			ResizeByConn:     true,
 			NoExitMessage:    true,
 			ShellIntegration: false,
-			Font:             a.terminalFont(),
+			Font:             font,
 			Padding:          terminal.Padding{X: 10, Y: 8},
 			PaddingColor:     terminal.PaddingExtend,
-			Theme:            a.terminalTheme(),
-			DarkTheme:        a.terminalTheme(),
+			Theme:            theme,
+			DarkTheme:        theme,
 			OnClear: func(c terminal.Clear) bool {
 				if c == terminal.ClearScreen {
 					go func() { _ = conn.ClearScreen() }()
@@ -591,16 +602,16 @@ func (a *app) dialTermEntry(e *termEntry, wsDir string) {
 			},
 			OnPaste: func(d transfer.Data) bool {
 				return handleTerminalPaste(d, func(s string) {
-					if cur := a.termViews[key]; cur != nil && cur.term != nil {
-						cur.term.Paste(s)
+					if a.termViews[key] == e && e.term != nil {
+						e.term.Paste(s)
 					}
 				})
 			},
 			OnTitle: func(title string) {
 				title = strings.TrimSpace(title)
 				a.update(func() {
-					if cur, ok := a.termViews[key]; ok && cur.gen == gen {
-						cur.liveTitle = title
+					if a.termViews[key] == e {
+						e.liveTitle = title
 					}
 				})
 			},
@@ -610,14 +621,22 @@ func (a *app) dialTermEntry(e *termEntry, wsDir string) {
 			OnBell: func() {
 				a.handleTerminalAlert(sid, tid, "", tr("终端提醒"), false)
 			},
-			OnZoom: a.onTerminalZoom,
+			Keybinds: workbenchTerminalKeybinds(),
+			OnZoom:   a.onTerminalZoom,
 			OnExit: func(code int) {
-				a.update(func() { a.terminalConnEnded(key, gen, sid, tid, code) })
+				a.update(func() {
+					if a.termViews[key] == e {
+						a.terminalConnEnded(key, gen, sid, tid, code)
+					}
+				})
 			},
 			OnSearch: func(st terminal.SearchStatus) {
-				if cur := a.activeTerminal(); cur != nil && a.termViews[key] != nil && a.termViews[key].term == cur {
+				if a.termViews[key] == e && e.term != nil && a.termFinding && a.activeTerminal() == e.term {
 					a.onTerminalSearch(st)
 				}
+			},
+			OnHoverLink: func(link string, path bool, at ui.Rect) {
+				hover.Set(terminalHover{link, path, at})
 			},
 			OpenLink: func(link string) bool {
 				dir := wsDir
@@ -632,26 +651,27 @@ func (a *app) dialTermEntry(e *termEntry, wsDir string) {
 		if err != nil {
 			_ = conn.Close()
 			a.update(func() {
-				cur, ok := a.termViews[key]
-				if !ok || cur.gen != gen {
+				if a.termViews[key] != e {
 					return
 				}
-				cur.connecting = false
-				cur.err = trErr(err)
+				e.connecting = false
+				e.err = trErr(err)
 			})
 			return
 		}
 		conn.Attach(term)
 		a.update(func() {
-			cur, ok := a.termViews[key]
-			if !ok || cur.gen != gen {
+			if a.termViews[key] != e {
 				term.Close()
 				_ = conn.Close()
 				return
 			}
-			cur.connecting = false
-			cur.conn = conn
-			cur.term = term
+			term.SetFont(a.terminalFont())
+			theme := a.terminalTheme()
+			term.SetTheme(theme, theme)
+			e.connecting = false
+			e.conn = conn
+			e.term = term
 		})
 	}()
 }
@@ -1134,7 +1154,11 @@ func (a *app) handleTerminalAlert(sid, tid, title, body string, showToast bool) 
 			activePaneTID := su.activeTID()
 			if su.isSplit() && tid != activePaneTID {
 				if entry := a.termViews[termKey(sid, tid)]; entry != nil {
-					entry.notifyRingUntil = time.Now().Add(4 * time.Second)
+					now := time.Now()
+					if a.uiCtx != nil {
+						now = a.uiCtx.Now()
+					}
+					entry.notifyRingUntil = now.Add(4 * time.Second)
 				}
 				a.recordNotification(sid, tid, title, body, time.Now())
 				a.sendDesktopNotification(sid, title, body)
@@ -1501,564 +1525,791 @@ func compactTailPath(p string) string {
 	return base
 }
 
-func (a *app) terminalWorkspace(c *ui.Context, t *ui.Theme, s *client.Workspace) {
-	pal := a.palette()
-	su := a.workspaceViewState(s)
-
-	ui.Column(c).Fill().Background(ui.Hex(pal.TerminalBg)).Children(func() {
-		if len(s.Terminals) == 0 && len(a.panelTabs[s.ID]) == 0 {
-			ui.Column(c).Grow(1).FillWidth().Center().Children(func() {
-				ui.Text(c, tr("工作区暂无终端")).TextColor(t.TextMuted)
-			})
-			return
-		}
-		if su.zoomedPaneID != "" && su.isSplit() {
-			if leaf := su.findLeaf(su.zoomedPaneID); leaf != nil {
-				a.renderTermPane(c, t, s, su, leaf, leaf.activeTID, false, true, true, true)
-				return
+func (a *app) terminalWorkspace(t *ui.Theme, s *client.Workspace) {
+	wid := s.ID
+	layoutRevision := ui.NewSignal(uint64(0))
+	var su *workspaceUI
+	ui.Watch(a.uiRevision.Get, func(_, _ uint64) {
+		if ws := a.findWorkspace(wid); ws != nil {
+			su = a.workspaceViewState(ws)
+			for _, leaf := range su.leaves() {
+				if isPanelTabID(leaf.activeTID) || (su.zoomedPaneID != "" && leaf.id != su.zoomedPaneID) {
+					continue
+				}
+				a.ensureTermEntry(ws, terminalByID(ws, leaf.activeTID))
 			}
-			su.zoomedPaneID = ""
+		} else {
+			su = nil
 		}
-		a.renderPaneTree(c, t, s, su, su.root, su.isSplit(), true, true, true)
+		layoutRevision.Set(layoutRevision.Peek() + 1)
+	})
+	readLayout := func() *workspaceUI { layoutRevision.Get(); return su }
+	a.trackTerminalSearch(func() *terminal.Terminal {
+		if su := readLayout(); su != nil {
+			if leaf := su.findLeaf(su.focusedPaneID); leaf != nil {
+				if entry := a.termViews[termKey(wid, leaf.activeTID)]; entry != nil {
+					return entry.term
+				}
+			}
+		}
+		return nil
+	})
+
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(a.terminalPaneColor(func(p themePalette) string { return p.TerminalBg }))).Children(func() {
+		empty := func() bool {
+			current := readLayout()
+			return current == nil || (current.root.dir == splitNone && len(current.root.tabs) == 0)
+		}
+		ui.Show(empty, func() {
+			ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+				ui.Text(a.localeText("工作区暂无终端")).Style(style.TextColor(t.TextMuted))
+			})
+		}, func() {
+			a.renderPaneTree(t, wid, readLayout, func() paneMount {
+				current := readLayout()
+				if current == nil {
+					return paneMount{}
+				}
+				if current.zoomedPaneID != "" {
+					if leaf := current.findLeaf(current.zoomedPaneID); leaf != nil {
+						return paneMount{node: leaf}
+					}
+				}
+				return paneMount{node: current.root, dir: current.root.dir}
+			}, false, true, true, true)
+		})
 	})
 }
 
-func (a *app) renderPaneTree(c *ui.Context, t *ui.Theme, s *client.Workspace, su *workspaceUI, node *paneNode, multiPane, atTop, atLeft, atRight bool) {
-	if node == nil {
-		return
-	}
-	if node.dir == splitNone {
-		a.renderTermPane(c, t, s, su, node, node.activeTID, multiPane, atTop, atLeft, atRight)
-		return
-	}
-	var first, second func()
-	if node.dir == splitVertical {
-		node.pct = clampPanePct(node.pct)
-		first = func() { a.renderPaneTree(c, t, s, su, node.first, true, atTop, atLeft, atRight) }
-		second = func() { a.renderPaneTree(c, t, s, su, node.second, true, false, atLeft, atRight) }
-		sp := ui.SplitVerticalPercent(c.Key("sp-v-"+s.ID+"-"+node.id), &node.pct, first, second).
-			SplitReset(50).Grow(1).Fill()
-		if sp.Changed() {
-			node.pct = clampPanePct(node.pct)
-			a.saveLayoutIfChanged()
-		}
-		return
-	}
-	node.pct = clampPanePct(node.pct)
-	first = func() { a.renderPaneTree(c, t, s, su, node.first, true, atTop, atLeft, false) }
-	second = func() { a.renderPaneTree(c, t, s, su, node.second, true, atTop, false, atRight) }
-	sp := ui.SplitPercent(c.Key("sp-h-"+s.ID+"-"+node.id), &node.pct, first, second).
-		SplitReset(50).Grow(1).Fill()
-	if sp.Changed() {
-		node.pct = clampPanePct(node.pct)
-		a.saveLayoutIfChanged()
-	}
+// A slot changes only when a split is inserted or removed there, or zoom
+// switches the root. Other slots keep their widgets and native views.
+type paneMount struct {
+	node *paneNode
+	dir  splitDir
 }
 
-func (a *app) renderPaneTabBar(c *ui.Context, t *ui.Theme, s *client.Workspace, su *workspaceUI, leaf *paneNode, multiPane, atTop, atLeft, atRight, hasTopAccent bool) {
-	pal := a.palette()
+func (a *app) renderPaneTree(t *ui.Theme, wid string, layout func() *workspaceUI, slot func() paneMount, multiPane, atTop, atLeft, atRight bool) {
+	ui.DynamicOn(slot, func(mount paneMount) {
+		node := mount.node
+		if node == nil {
+			return
+		}
+		if mount.dir == splitNone {
+			a.renderTermPane(t, wid, layout, node, multiPane, atTop, atLeft, atRight)
+			return
+		}
+		child := func(first bool) func() paneMount {
+			return func() paneMount {
+				layout()
+				if slot() != mount {
+					return paneMount{}
+				}
+				n := node.second
+				if first {
+					n = node.first
+				}
+				if n == nil {
+					return paneMount{}
+				}
+				return paneMount{node: n, dir: n.dir}
+			}
+		}
+		if node.splitPct == nil {
+			node.splitPct = ui.NewSignal(clampPanePct(node.pct))
+		}
+		pct := node.splitPct
+		ui.Watch(func() float32 { layout(); return clampPanePct(node.pct) }, func(value, _ float32) { pct.Set(value) })
+		var split *ui.SplitElement
+		axis := "h"
+		if mount.dir == splitVertical {
+			axis = "v"
+			split = ui.SplitVerticalPercent(pct,
+				func() { a.renderPaneTree(t, wid, layout, child(true), true, atTop, atLeft, atRight) },
+				func() { a.renderPaneTree(t, wid, layout, child(false), true, false, atLeft, atRight) })
+		} else {
+			split = ui.SplitPercent(pct,
+				func() { a.renderPaneTree(t, wid, layout, child(true), true, atTop, atLeft, false) },
+				func() { a.renderPaneTree(t, wid, layout, child(false), true, atTop, false, atRight) })
+		}
+		split.Reset(50).Key("sp-"+axis+"-"+wid+"-"+node.id).Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill)).
+			OnChange(onUI(a, func() {
+				node.pct = clampPanePct(pct.Peek())
+				pct.Set(node.pct)
+				a.saveLayoutIfChanged()
+			}))
+	})
+}
+
+func (a *app) terminalPaneColor(pick func(themePalette) string) func() style.Color {
+	return func() style.Color { a.observe(); return style.Hex(pick(a.palette())) }
+}
+
+func (a *app) renderPaneTabBar(t *ui.Theme, wid string, layout func() *workspaceUI, leaf *paneNode, multiPane, atTop, atLeft, atRight bool, hasTopAccent func() bool) func() bool {
+	c := ui.Current()
 	barH := float32(30)
 	if atTop {
 		barH = titleBarHeight
 	}
-	if hasTopAccent {
-		barH -= 2
-	}
-	leftPad := float32(8)
-	collapsedTopLeft := atTop && atLeft && !a.sidebarOpen
-	if collapsedTopLeft {
-		if bar := c.TitleBar(); bar.Left > 0 {
-			leftPad = bar.Left + 8
+	open := binding(a, &a.sidebarOpen)
+	collapsedTopLeft := func() bool { return atTop && atLeft && !open.Get() }
+	dragOver := ui.NewSignal(false)
+	accent := a.terminalPaneColor(func(p themePalette) string { return p.Accent })
+	row := ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Height(func() float32 {
+		if hasTopAccent() {
+			return barH - 2
 		}
-	}
-
-	row := ui.Row(c).FillWidth().Height(barH).Padding(0, 8, 0, leftPad).Gap(4).AlignItems(ui.Center).
-		Background(ui.Hex(pal.SidebarBg)).BorderWidth(0, 0, 1, 0).BorderColor(t.Border)
+		return barH
+	}), style.Padding(0, 8, 0, 8), style.PaddingLeft(func() float32 {
+		if collapsedTopLeft() {
+			return 8 + max(c.TitleBar().Get().Left, 0)
+		}
+		return 8
+	}), style.Gap(4), style.Align(style.Center), style.Background(a.terminalPaneColor(func(p themePalette) string { return p.SidebarBg })),
+		style.Dynamic(func() style.Attr {
+			if dragOver.Get() {
+				return style.Of(style.BorderWidth(0, 0, 2, 0), style.BorderColor(accent()))
+			}
+			return style.Of(style.BorderWidth(0, 0, 1, 0), style.BorderColor(t.Border))
+		}))
 	if atTop {
-		row = row.DragWindow()
+		row.DragWindow()
 	}
-	if p, over := ui.DragOver[draggedTermTab](row); over && p.wid == s.ID && p.paneID != leaf.id {
-		row.BorderWidth(0, 0, 2, 0).BorderColor(ui.Hex(pal.Accent))
-	}
+	a.paneTabDrop(row, wid, leaf, "", dragOver)
+	var tabElements map[string]ui.Element
 	row.Children(func() {
-		if collapsedTopLeft {
-			a.titleBarQuickControls(c, t)
-			ui.Box(c).Size(1, 16).Background(t.Border)
+		if atTop && atLeft {
+			ui.Show(collapsedTopLeft, func() {
+				a.titleBarQuickControls(t)
+				ui.Box().Style(style.Width(1), style.Height(16), style.Background(t.Border))
+			})
 		}
 
-		activeIdx := slices.Index(leaf.tabs, leaf.activeTID)
-		if activeIdx < 0 {
-			activeIdx = 0
-		}
-		prevIdx := activeIdx
-		tabs := ui.TabsBase(c.Key("pane-tabs-"+s.ID+"-"+leaf.id), &activeIdx, len(leaf.tabs))
-		tabs.List.Gap(4).AlignItems(ui.Center).Children(func() {
-			for i, tid := range leaf.tabs {
-				if pt := a.panelTab(s.ID, tid); pt != nil {
-					label := a.panelTabLabel(s, pt)
-					tip := a.panelTabTooltip(s, pt)
-					tab := tabs.Tab(i).Padding(2, 8, 2, 8).Radius(radiusSm).Gap(5).AlignItems(ui.Center)
-					if tip != "" && tip != label {
-						tab.Tooltip(tip)
-					}
-					if i == prevIdx {
-						tab.Background(ui.Hex(pal.SurfaceSel))
-					}
-					tab.Drag(draggedTermTab{wid: s.ID, paneID: leaf.id, tid: pt.ID})
-					if tab.Dragging() {
-						tab.Opacity(0.55)
-					}
-					if p, over := ui.DragOver[draggedTermTab](tab); over && p.wid == s.ID && p.tid != pt.ID {
-						tab.BorderWidth(0, 0, 0, 2).BorderColor(ui.Hex(pal.Accent))
-					}
-					tab.Children(func() {
-						icCol := t.TextMuted
-						fg := t.TextMuted
-						tabW := uiWeightRegular
-						if i == prevIdx {
-							icCol = ui.Hex(pal.Accent)
-							fg = ui.Hex(pal.Text)
-							tabW = uiWeightMedium
+		// TabsBase assigns indexes once. Recreate just its list on reorder so
+		// keyboard navigation follows the new order and the pane body stays put.
+		ui.DynamicOn(func() string { layout(); return strings.Join(leaf.tabs, "\x00") }, func(_ string) {
+			ids := slices.Clone(leaf.tabs)
+			tabElements = make(map[string]ui.Element, len(ids))
+			index := ui.NewSignal(max(0, slices.Index(ids, leaf.activeTID)))
+			ui.Watch(func() int { layout(); return max(0, slices.Index(ids, leaf.activeTID)) }, func(i, _ int) { index.Set(i) })
+			tabs := ui.TabsBase(index)
+			tabs.List.Key("pane-tabs-"+wid+"-"+leaf.id).Style(style.Gap(4), style.Align(style.Center)).
+				OnChange(onUI(a, func() {
+					if i := index.Peek(); i >= 0 && i < len(ids) && slices.Contains(leaf.tabs, ids[i]) {
+						leaf.activeTID = ids[i]
+						if su := a.workspaceUIs[wid]; su != nil {
+							su.focusedPaneID = leaf.id
 						}
-						a.renderPanelTabBarIcon(c, pt, icCol)
-						ui.Text(c, label).FontSize(12).FontWeight(tabW).TextColor(fg).SingleLine()
-						ui.Button(c.Key("close-tab-"+leaf.id+"-"+pt.ID), "×").Size(16, 16).Radius(radiusXs).FontSize(11).
-							Background(ui.Transparent).TextColor(t.TextMuted).
-							Label(tr("关闭标签页 ") + label).
-							OnClick(func() { a.closePanelTab(s.ID, pt.ID) })
-					})
-					if p, ok := ui.Drop[draggedTermTab](tab); ok && p.wid == s.ID {
-						if p.paneID == leaf.id {
-							if su.moveTabInPane(leaf.id, p.tid, i) {
-								a.saveLayoutIfChanged()
-							}
-						} else if su.moveTabToPane(p.paneID, p.tid, leaf.id, i) {
-							a.saveLayoutIfChanged()
-						}
-					}
-					continue
-				}
-				item := a.findTerminal(s, tid)
-				if item == nil {
-					continue
-				}
-				label := a.termTabLabel(s, item)
-				alive := item.Alive
-				tip := item.LiveTitle
-				if entry := a.termViews[termKey(s.ID, item.ID)]; entry != nil {
-					if entry.exited {
-						alive = false
-					}
-					if entry.liveTitle != "" {
-						tip = entry.liveTitle
-					}
-				}
-				if tip == "" {
-					tip = item.Cwd
-				}
-				if item.StateReason.Detail != "" {
-					if tip != "" {
-						tip = trDaemon(item.StateReason.Detail) + " · " + tip
-					} else {
-						tip = trDaemon(item.StateReason.Detail)
-					}
-				}
-				if item.StatusProgress != nil {
-					tip = fmt.Sprintf("%d%% · %s", *item.StatusProgress, tip)
-				}
-				tab := tabs.Tab(i).Padding(2, 8, 2, 8).Radius(radiusSm).Gap(5).AlignItems(ui.Center)
-				if tip != "" && tip != label {
-					tab.Tooltip(tip)
-				}
-				if i == prevIdx {
-					tab.Background(ui.Hex(pal.SurfaceSel))
-				}
-				tab.Drag(draggedTermTab{wid: s.ID, paneID: leaf.id, tid: item.ID})
-				if tab.Dragging() {
-					tab.Opacity(0.55)
-				}
-				if p, over := ui.DragOver[draggedTermTab](tab); over && p.wid == s.ID && p.tid != item.ID {
-					tab.BorderWidth(0, 0, 0, 2).BorderColor(ui.Hex(pal.Accent))
-				}
-				tab.Children(func() {
-					dotCol := ui.Hex(pal.TextFaint)
-					switch {
-					case !alive || item.AgentState == "exited":
-						dotCol = ui.Hex(pal.Muted)
-					case item.AgentState == "blocked":
-						dotCol = ui.Hex(pal.Warn)
-					case item.AgentState == "error":
-						dotCol = ui.Hex(pal.Danger)
-					case item.AgentState == "working":
-						dotCol = ui.Hex(pal.Accent) // 进行中 = 薄荷
-					case item.AgentState == "done":
-						dotCol = ui.Hex(pal.Success) // 完成 = 绿
-					}
-					ui.Text(c, "●").FontSize(8).TextColor(dotCol)
-					fg := t.TextMuted
-					tabW := uiWeightRegular
-					if i == prevIdx {
-						fg = ui.Hex(pal.Text)
-						tabW = uiWeightMedium
-					}
-					dispLabel := label
-					if item.AgentState == "working" && item.StatusProgress != nil {
-						dispLabel = fmt.Sprintf("%s %d%%", label, *item.StatusProgress)
-					}
-					ui.Text(c, dispLabel).FontSize(12).FontWeight(tabW).TextColor(fg).SingleLine()
-					if item.ID != "agent" {
-						ui.Button(c.Key("close-tab-"+leaf.id+"-"+item.ID), "×").Size(16, 16).Radius(radiusXs).FontSize(11).
-							Background(ui.Transparent).TextColor(t.TextMuted).
-							Label(tr("关闭终端 ") + label).
-							OnClick(func() { a.closeTerminalTab(s.ID, item.ID) })
-					}
-				})
-				if p, ok := ui.Drop[draggedTermTab](tab); ok && p.wid == s.ID {
-					if p.paneID == leaf.id {
-						if su.moveTabInPane(leaf.id, p.tid, i) {
-							a.saveLayoutIfChanged()
-						}
-					} else if su.moveTabToPane(p.paneID, p.tid, leaf.id, i) {
 						a.saveLayoutIfChanged()
 					}
+				})).Children(func() {
+				for _, tid := range ids {
+					tab := tabs.Tab()
+					tabElements[tid] = tab
+					a.renderPaneTab(t, wid, leaf, tid, tab, func() bool { layout(); return leaf.activeTID == tid })
 				}
-			}
+			})
 		})
-		if tabs.List.Changed() && activeIdx >= 0 && activeIdx < len(leaf.tabs) {
-			leaf.activeTID = leaf.tabs[activeIdx]
+
+		focusPane := func() {
+			if su := a.workspaceUIs[wid]; su != nil && su.focusedPaneID != leaf.id {
+				su.focusedPaneID = leaf.id
+				a.saveLayoutIfChanged()
+			}
+		}
+		addShell := onUI(a, func() { focusPane(); a.addShellTabInPane(wid, leaf.id) })
+		a.terminalPaneIcon(t, "pane-add-"+leaf.id, iconPlus, 13, 22, "新建终端标签页", "在此窗格新建终端 ⌘T（右键可新建 Web / Diff / 文件 Tab）", addShell).
+			ContextMenu(func(m *ui.Menu) {
+				m.Item(tr("新建终端标签页 (⌘T)")).OnClick(addShell)
+				m.Item(tr("打开 Diff 评审 (⇧⌘G)")).OnClick(onUI(a, func() { a.openDiffTabInPane(wid, leaf.id) }))
+				m.Item(tr("新建 Web 预览 Tab")).OnClick(onUI(a, func() { a.openNewWebTabInPane(wid, leaf.id, a.defaultWebPreviewURL()) }))
+				m.Item(tr("打开文件 / Markdown…")).OnClick(onUI(a, func() { focusPane(); a.openFileDialogForPreview() }))
+			})
+		ui.Spacer()
+
+		ui.Show(func() bool {
+			su := layout()
+			return su != nil && su.zoomedPaneID == leaf.id && su.isSplit()
+		}, func() {
+			ui.Button(a.localeText("缩放中 ⇧⌘↩")).Key("pane-unzoom-"+leaf.id).
+				Style(style.Height(22), style.Radius(radiusSm), style.FontSize(11), style.FontWeight(style.Weight(uiWeightMedium)),
+					style.Background(func() style.Color { return accent().Alpha(0.18) }), style.TextColor(accent)).
+				Tooltip(a.localeText("还原分屏布局 ⇧⌘Enter")).OnClick(onUI(a, a.togglePaneZoom))
+		})
+		ui.Show(func() bool {
+			layout()
+			ws := a.findWorkspace(wid)
+			return ws != nil && !ws.Alive && slices.Contains(leaf.tabs, "agent")
+		}, func() {
+			ui.Button(a.localeText("↻ 重启")).Key("pane-restart-main-"+leaf.id).
+				Style(style.Height(22), style.Radius(radiusSm), style.FontSize(11), style.FontWeight(style.Weight(uiWeightMedium))).
+				Tooltip(a.localeText("主终端已退出，重新拉起（epoch +1）")).OnClick(onUI(a, func() { a.restartWorkspaceMain(wid) }))
+		})
+
+		disconnected := func() bool { a.observe(); return !a.connOK }
+		a.terminalPaneIcon(t, "pane-split-h-"+leaf.id, iconSplitRight, 14, 24, "左右分屏", "左右分屏 ⌘D",
+			onUI(a, func() { a.splitPane(wid, leaf.id, splitHorizontal) })).Disabled(disconnected)
+		a.terminalPaneIcon(t, "pane-split-v-"+leaf.id, iconSplitDown, 14, 24, "上下分屏", "上下分屏 ⇧⌘D",
+			onUI(a, func() { a.splitPane(wid, leaf.id, splitVertical) })).Disabled(disconnected)
+		if multiPane {
+			a.terminalPaneIcon(t, "pane-close-"+leaf.id, iconClose, 12, 22, "关闭窗格", "关闭当前窗格 ⌘W",
+				onUI(a, func() { a.closeSpecificPane(wid, leaf.id) }))
+		}
+		if atTop && atRight {
+			a.renderPaneReviewControls(t, wid, layout, disconnected)
+		}
+	})
+	return func() bool { return tabElements[leaf.activeTID].Focused() }
+}
+
+func (a *app) terminalPaneIcon(t *ui.Theme, key string, icon uiIcon, size, width float32, label, tip string, click func()) ui.Element {
+	return iconButton(key, icon, size, width, 22, "", "", t.TextMuted, style.Transparent, false, click).
+		Label(a.localeText(label)).Tooltip(a.localeText(tip))
+}
+
+func (a *app) renderPaneReviewControls(t *ui.Theme, wid string, layout func() *workspaceUI, disconnected func() bool) {
+	a.paneReviewPill(t, wid, nil)
+	activePanel := func() *panelTab {
+		if su := layout(); su != nil {
+			if leaf := su.findLeaf(su.focusedPaneID); leaf != nil {
+				return a.panelTab(wid, leaf.activeTID)
+			}
+		}
+		return nil
+	}
+	toggleStyle := func(kind panelTabKind) style.Attr {
+		return style.Dynamic(func() style.Attr {
+			if panel := activePanel(); panel != nil && panel.Kind == kind {
+				accent := style.Hex(a.palette().Accent)
+				return style.Of(style.Background(accent.Alpha(0.18)), style.TextColor(accent))
+			}
+			return style.Of(style.Background(style.Transparent), style.TextColor(t.TextMuted))
+		})
+	}
+	buttonStyle := style.Of(style.Height(24), style.Radius(radiusSm), style.FontSize(11), style.FontWeight(style.Weight(uiWeightMedium)))
+	ui.Button(func() string {
+		a.observe()
+		if ws := a.findWorkspace(wid); ws != nil && len(ws.Ports) > 0 {
+			return fmt.Sprintf(":%d", ws.Ports[0])
+		}
+		return "Web"
+	}).Key("pane-web").Style(buttonStyle, toggleStyle(panelTabWeb)).Disabled(disconnected).
+		Label(a.localeText("Web 预览")).Tooltip(a.localeText("分屏打开 WebView 预览 Tab（右键再开一个）")).
+		ContextMenu(func(m *ui.Menu) {
+			m.Item(tr("新建独立 Web 预览 Tab")).OnClick(onUI(a, func() { a.openNewWebTab(a.defaultWebPreviewURL()) }))
+		}).OnClick(onUI(a, func() { a.openWebPreview(a.defaultWebPreviewURL()) }))
+	ui.Button("Diff").Key("pane-diff").Style(buttonStyle, toggleStyle(panelTabDiff)).Disabled(disconnected).
+		Tooltip(a.localeText("分屏打开/切换 Diff 评审 Tab ⇧⌘G")).OnClick(onUI(a, a.toggleDiffTab))
+}
+
+func (a *app) paneTabDrop(el ui.Element, wid string, leaf *paneNode, before string, hovered *ui.Signal[bool]) {
+	accept := func(p draggedTermTab) bool {
+		return p.wid == wid && (before != "" && p.tid != before || before == "" && p.paneID != leaf.id)
+	}
+	el.OnDragOver(func(p draggedTermTab, over bool) { hovered.Set(over && accept(p)) }).
+		OnDrop(func(p draggedTermTab, _ ui.Point) {
+			if !accept(p) {
+				return
+			}
+			onUI(a, func() {
+				su := a.workspaceUIs[wid]
+				if su == nil || su.findLeaf(leaf.id) != leaf {
+					return
+				}
+				idx := slices.Index(leaf.tabs, before)
+				var moved bool
+				if p.paneID == leaf.id {
+					moved = idx >= 0 && su.moveTabInPane(leaf.id, p.tid, idx)
+				} else {
+					moved = su.moveTabToPane(p.paneID, p.tid, leaf.id, idx)
+				}
+				if moved {
+					a.saveLayoutIfChanged()
+				}
+			})()
+		})
+}
+
+func (a *app) renderPaneTab(t *ui.Theme, wid string, leaf *paneNode, tid string, tab ui.Element, selected func() bool) {
+	type presentation struct {
+		label, display, tip string
+		dot                 style.Color
+	}
+	p := ui.NewMemo(func() presentation {
+		a.observe()
+		a.uiLocale.Get()
+		ws := a.findWorkspace(wid)
+		if ws == nil {
+			return presentation{}
+		}
+		if pt := a.panelTab(wid, tid); pt != nil {
+			label := a.panelTabLabel(ws, pt)
+			return presentation{label: label, display: label, tip: a.panelTabTooltip(ws, pt)}
+		}
+		tm := terminalByID(ws, tid)
+		if tm == nil {
+			return presentation{}
+		}
+		label := a.termTabLabel(ws, tm)
+		tip, alive := tm.LiveTitle, tm.Alive
+		if entry := a.termViews[termKey(wid, tid)]; entry != nil {
+			alive = alive && !entry.exited
+			if entry.liveTitle != "" {
+				tip = entry.liveTitle
+			}
+		}
+		if tip == "" {
+			tip = tm.Cwd
+		}
+		if detail := tm.StateReason.Detail; detail != "" {
+			if tip == "" {
+				tip = trDaemon(detail)
+			} else {
+				tip = trDaemon(detail) + " · " + tip
+			}
+		}
+		display := label
+		if tm.StatusProgress != nil {
+			tip = fmt.Sprintf("%d%% · %s", *tm.StatusProgress, tip)
+			if tm.AgentState == "working" {
+				display = fmt.Sprintf("%s %d%%", label, *tm.StatusProgress)
+			}
+		}
+		pal := a.palette()
+		dot := pal.TextFaint
+		switch {
+		case !alive || tm.AgentState == "exited":
+			dot = pal.Muted
+		case tm.AgentState == "blocked":
+			dot = pal.Warn
+		case tm.AgentState == "error":
+			dot = pal.Danger
+		case tm.AgentState == "working":
+			dot = pal.Accent
+		case tm.AgentState == "done":
+			dot = pal.Success
+		}
+		return presentation{label: label, display: display, tip: tip, dot: style.Hex(dot)}
+	})
+	dragging, hovered := ui.NewSignal(false), ui.NewSignal(false)
+	tab.Key("pane-tab-"+leaf.id+"-"+tid).Label(func() string { return p.Get().display }).Tooltip(func() string {
+		current := p.Get()
+		if current.tip == current.label {
+			return ""
+		}
+		return current.tip
+	}).Style(style.Padding(2, 8), style.Radius(radiusSm), style.Gap(5), style.Align(style.Center),
+		style.Background(func() style.Color {
+			a.observe()
+			if selected() {
+				return style.Hex(a.palette().SurfaceSel)
+			}
+			return style.Transparent
+		}), style.Opacity(func() float32 {
+			if dragging.Get() {
+				return 0.55
+			}
+			return 1
+		}), style.Dynamic(func() style.Attr {
+			if hovered.Get() {
+				a.observe()
+				return style.Of(style.BorderWidth(0, 0, 0, 2), style.BorderColor(style.Hex(a.palette().Accent)))
+			}
+			return style.BorderWidth(0)
+		})).Drag(draggedTermTab{wid: wid, paneID: leaf.id, tid: tid}).OnDragging(dragging.Set)
+	a.paneTabDrop(tab, wid, leaf, tid, hovered)
+	tab.Children(func() {
+		panel := isPanelTabID(tid)
+		if panel {
+			icon := a.panelTabIcon(a.panelTab(wid, tid))
+			ui.Show(selected, func() { renderUIIcon(icon, 12, t.Accent) }, func() { renderUIIcon(icon, 12, t.TextMuted) })
+		} else {
+			ui.Text("●").Style(style.FontSize(8), style.TextColor(func() style.Color { return p.Get().dot }))
+		}
+		ui.Text(func() string { return p.Get().display }).Style(style.FontSize(12), style.SingleLine(true),
+			style.Dynamic(func() style.Attr {
+				if selected() {
+					return style.Of(style.FontWeight(style.Weight(uiWeightMedium)), style.TextColor(t.Text))
+				}
+				return style.Of(style.FontWeight(style.Weight(uiWeightRegular)), style.TextColor(t.TextMuted))
+			}))
+		if tid != "agent" {
+			closeLabel := a.localeText("关闭终端 ")
+			if panel {
+				closeLabel = a.localeText("关闭标签页 ")
+			}
+			ui.Button("×").Key("close-tab-"+leaf.id+"-"+tid).
+				Style(style.Width(16), style.Height(16), style.Radius(radiusXs), style.FontSize(11), style.Background(style.Transparent), style.TextColor(t.TextMuted)).
+				Label(func() string { return closeLabel() + p.Get().label }).OnClick(onUI(a, func() { a.closeTab(wid, tid) }))
+		}
+	})
+}
+
+func (a *app) renderTermPane(t *ui.Theme, wid string, layout func() *workspaceUI, leaf *paneNode, multiPane, atTop, atLeft, atRight bool) {
+	c := ui.Current()
+	focused := func() bool { su := layout(); return su != nil && su.focusedPaneID == leaf.id }
+	entry := func() *termEntry { layout(); return a.termViews[termKey(wid, leaf.activeTID)] }
+	type notificationRing struct {
+		entry *termEntry
+		until time.Time
+	}
+	ring := ui.NewSignal(false)
+	ui.Watch(func() notificationRing {
+		if e := entry(); e != nil {
+			return notificationRing{e, e.notifyRingUntil}
+		}
+		return notificationRing{}
+	}, func(notify, _ notificationRing) {
+		remaining := notify.until.Sub(c.Now())
+		ring.Set(remaining > 0)
+		if remaining > 0 {
+			ui.OnCleanup(c.After(remaining, func() {
+				if notify.entry.notifyRingUntil == notify.until {
+					notify.entry.notifyRingUntil = time.Time{}
+					ring.Set(false)
+				}
+			}))
+		}
+	})
+	accented := func() bool { return ring.Get() || multiPane && focused() }
+	dragOver := ui.NewSignal(false)
+	col := ui.Column().Key("pane-"+wid+"-"+leaf.id).Style(style.Width(style.Fill), style.Height(style.Fill),
+		style.Background(func() style.Color {
+			layout()
+			if a.panelTab(wid, leaf.activeTID) != nil {
+				return style.Hex(a.palette().Surface)
+			}
+			return style.Hex(a.palette().TerminalBg)
+		}), style.Dynamic(func() style.Attr {
+			a.observe()
+			pal := a.palette()
+			switch {
+			case dragOver.Get():
+				return style.Of(style.BorderWidth(2), style.BorderColor(style.Hex(pal.Accent)))
+			case ring.Get():
+				return style.Of(style.BorderWidth(2, 0, 0, 0), style.BorderColor(style.Hex(pal.Notify)))
+			case multiPane && focused():
+				return style.Of(style.BorderWidth(2, 0, 0, 0), style.BorderColor(style.Hex(pal.Accent)))
+			default:
+				return style.BorderWidth(0)
+			}
+		})).OnPressInside(func() {
+		su := a.workspaceUIs[wid]
+		if su == nil || su.findLeaf(leaf.id) != leaf {
+			return
+		}
+		entry := a.termViews[termKey(wid, leaf.activeTID)]
+		clearRing := entry != nil && !entry.notifyRingUntil.IsZero()
+		if clearRing {
+			entry.notifyRingUntil = time.Time{}
+		}
+		changeFocus := su.focusedPaneID != leaf.id
+		if changeFocus {
 			su.focusedPaneID = leaf.id
 			a.saveLayoutIfChanged()
 		}
-
-		addBtn := iconButton(c, "pane-add-"+leaf.id, iconPlus, 13, 22, 22, tr("新建终端标签页"), tr("在此窗格新建终端 ⌘T（右键可新建 Web / Diff / 文件 Tab）"),
-			t.TextMuted, ui.Transparent, false, func() {
-				su.focusedPaneID = leaf.id
-				a.addShellTabInPane(s.ID, leaf.id)
-			})
-		addBtn.ContextMenu(func(m *ui.Menu) {
-			if m.Item(tr("新建终端标签页 (⌘T)")).Chosen() {
-				su.focusedPaneID = leaf.id
-				a.addShellTabInPane(s.ID, leaf.id)
-			}
-			if m.Item(tr("打开 Diff 评审 (⇧⌘G)")).Chosen() {
-				a.openDiffTabInPane(s.ID, leaf.id)
-			}
-			if m.Item(tr("新建 Web 预览 Tab")).Chosen() {
-				a.openNewWebTabInPane(s.ID, leaf.id, a.defaultWebPreviewURL())
-			}
-			if m.Item(tr("打开文件 / Markdown…")).Chosen() {
-				su.focusedPaneID = leaf.id
-				a.openFileDialogForPreview()
-			}
-		})
-
-		ui.Spacer(c)
-
-		if su.zoomedPaneID == leaf.id && su.isSplit() {
-			ui.Button(c.Key("pane-unzoom-"+leaf.id), tr("缩放中 ⇧⌘↩")).Height(22).Radius(radiusSm).FontSize(11).FontWeight(uiWeightMedium).
-				Background(ui.Hex(pal.Accent).Alpha(0.18)).TextColor(ui.Hex(pal.Accent)).
-				Tooltip(tr("还原分屏布局 ⇧⌘Enter")).
-				OnClick(func() { a.togglePaneZoom() })
-		}
-
-		if !s.Alive && slices.Contains(leaf.tabs, "agent") {
-			ui.Button(c.Key("pane-restart-main-"+leaf.id), tr("↻ 重启")).Height(22).Radius(radiusSm).FontSize(11).FontWeight(uiWeightMedium).
-				Tooltip(tr("主终端已退出，重新拉起（epoch +1）")).
-				OnClick(func() { a.restartWorkspaceMain(s.ID) })
-		}
-
-		iconButton(c, "pane-split-h-"+leaf.id, iconSplitRight, 14, 24, 22, tr("左右分屏"), tr("左右分屏 ⌘D"),
-			t.TextMuted, ui.Transparent, !a.connOK, func() {
-				a.splitPane(s.ID, leaf.id, splitHorizontal)
-			})
-		iconButton(c, "pane-split-v-"+leaf.id, iconSplitDown, 14, 24, 22, tr("上下分屏"), tr("上下分屏 ⇧⌘D"),
-			t.TextMuted, ui.Transparent, !a.connOK, func() {
-				a.splitPane(s.ID, leaf.id, splitVertical)
-			})
-
-		if multiPane {
-			iconButton(c, "pane-close-"+leaf.id, iconClose, 12, 22, 22, tr("关闭窗格"), tr("关闭当前窗格 ⌘W"),
-				t.TextMuted, ui.Transparent, false, func() {
-					a.closeSpecificPane(s.ID, leaf.id)
-				})
-		}
-
-		if atTop && atRight {
-			if links := a.workspaceReviewLinks(s.ID); len(links) > 0 {
-				a.paneReviewPill(c, t, s.ID, links)
-			}
-			webActive := a.isWebTabActive(s.ID)
-			webBg := ui.Transparent
-			webFg := t.TextMuted
-			if webActive {
-				webBg = ui.Hex(pal.Accent).Alpha(0.18)
-				webFg = ui.Hex(pal.Accent)
-			}
-			webLbl := "Web"
-			if len(s.Ports) > 0 {
-				webLbl = fmt.Sprintf(":%d", s.Ports[0])
-			}
-			ui.Button(c.Key("pane-web"), webLbl).Height(24).Radius(radiusSm).FontSize(11).FontWeight(uiWeightMedium).
-				Background(webBg).TextColor(webFg).
-				Disabled(!a.connOK).
-				Label(tr("Web 预览")).Tooltip(tr("分屏打开 WebView 预览 Tab（右键再开一个）")).
-				ContextMenu(func(m *ui.Menu) {
-					if m.Item(tr("新建独立 Web 预览 Tab")).Chosen() {
-						a.openNewWebTab(a.defaultWebPreviewURL())
-					}
-				}).
-				OnClick(func() {
-					a.openWebPreview(a.defaultWebPreviewURL())
-				})
-
-			diffBg := ui.Transparent
-			diffFg := t.TextMuted
-			if a.isDiffTabActive(s.ID) {
-				diffBg = ui.Hex(pal.Accent).Alpha(0.18)
-				diffFg = ui.Hex(pal.Accent)
-			}
-			ui.Button(c.Key("pane-diff"), "Diff").Height(24).Radius(radiusSm).FontSize(11).FontWeight(uiWeightMedium).
-				Background(diffBg).TextColor(diffFg).
-				Disabled(!a.connOK).
-				Tooltip(tr("分屏打开/切换 Diff 评审 Tab ⇧⌘G")).
-				OnClick(func() {
-					a.toggleDiffTab()
-				})
+		if clearRing || changeFocus {
+			a.publish()
 		}
 	})
-	if p, ok := ui.Drop[draggedTermTab](row); ok && p.wid == s.ID && p.paneID != leaf.id {
-		if su.moveTabToPane(p.paneID, p.tid, leaf.id, -1) {
-			a.saveLayoutIfChanged()
-		}
-	}
-}
-
-func (a *app) renderTermPane(c *ui.Context, t *ui.Theme, s *client.Workspace, su *workspaceUI, leaf *paneNode, activeTabID string, multiPane, atTop, atLeft, atRight bool) {
-	pal := a.palette()
-	pt := a.panelTab(s.ID, activeTabID)
-	var tm *client.WorkspaceTerminal
-	var entry *termEntry
-	if pt == nil {
-		tm = a.findTerminal(s, activeTabID)
-		if tm == nil {
-			return
-		}
-		entry = a.ensureTermEntry(s, tm)
-	}
-	focused := su.focusedPaneID == leaf.id
-
-	hasNotifyRing := entry != nil && !entry.notifyRingUntil.IsZero() && c.Now().Before(entry.notifyRingUntil)
-	if hasNotifyRing {
-		c.After(entry.notifyRingUntil.Sub(c.Now()))
-	} else if entry != nil && !entry.notifyRingUntil.IsZero() {
-		entry.notifyRingUntil = time.Time{}
-	}
-
-	hasTopAccent := hasNotifyRing || (multiPane && focused)
-	paneBg := ui.Hex(pal.TerminalBg)
-	if pt != nil {
-		paneBg = ui.Hex(pal.Surface)
-	}
-	col := ui.Column(c.Key(fmt.Sprintf("pane-%s-%s", s.ID, leaf.id))).Fill().Background(paneBg)
-	if hasNotifyRing {
-		col.BorderWidth(2, 0, 0, 0).BorderColor(ui.Hex(pal.Notify))
-	} else if multiPane && focused {
-		col.BorderWidth(2, 0, 0, 0).BorderColor(ui.Hex(pal.Accent))
-	}
-	if p, over := ui.DragOver[draggedTermTab](col); over && p.wid == s.ID && p.paneID != leaf.id {
-		col.Border(2, ui.Hex(pal.Accent))
-	}
-	if col.PressedInside() {
-		prevFocused := su.focusedPaneID
-		su.focusedPaneID = leaf.id
-		if entry != nil {
-			entry.notifyRingUntil = time.Time{}
-		}
-		if prevFocused != leaf.id {
-			a.saveLayoutIfChanged()
-		}
-	}
-
+	a.paneTabDrop(col, wid, leaf, "", dragOver)
 	col.Children(func() {
-		a.renderPaneTabBar(c, t, s, su, leaf, multiPane, atTop, atLeft, atRight, hasTopAccent)
-
-		if pt != nil {
-			switch pt.Kind {
-			case panelTabDiff:
-				a.diffPanelBody(c, t, s)
-			case panelTabWeb:
-				a.webPanelBody(c, t, s, pt)
-			case panelTabFile:
-				a.filePanelBody(c, t, s, pt)
+		tabFocused := a.renderPaneTabBar(t, wid, layout, leaf, multiPane, atTop, atLeft, atRight, accented)
+		type activeTab struct {
+			id    string
+			panel *panelTab
+		}
+		ui.DynamicOn(func() activeTab {
+			layout()
+			return activeTab{leaf.activeTID, a.panelTab(wid, leaf.activeTID)}
+		}, func(active activeTab) {
+			ws := a.findWorkspace(wid)
+			if ws == nil || active.id == "" {
+				return
 			}
-			return
-		}
-
-		if entry != nil && entry.term != nil && a.termFinding && (!multiPane || focused) {
-			a.terminalFindBar(c, entry.term)
-		}
-
-		if entry == nil {
-			ui.Column(c).Grow(1).FillWidth().Center().Children(func() {
-				ui.Text(c, tr("终端未初始化")).TextColor(t.TextMuted)
-			})
-			return
-		}
-		if entry.connecting {
-			ui.Column(c).Grow(1).FillWidth().Center().Gap(8).Children(func() {
-				ui.Spinner(c)
-				ui.Text(c, tr("正在连接终端…")).FontSize(12).TextColor(t.TextMuted)
-			})
-			return
-		}
-		if entry.err != "" {
-			ui.Column(c).Grow(1).FillWidth().Center().Gap(8).Children(func() {
-				ui.Text(c, tr("终端连接失败: ")+entry.err).FontSize(12).TextColor(ui.Hex(pal.Danger))
-				ui.PrimaryButton(c.Key("pane-retry-"+entry.key), tr("重试连接")).Height(28).
-					OnClick(func() {
-						entry.err = ""
-						a.dialTermEntry(entry, s.Dir)
-					})
-			})
-			return
-		}
-		if entry.term == nil {
-			ui.Column(c).Grow(1).FillWidth().Center().Children(func() {
-				ui.Text(c, tr("终端未就绪")).FontSize(12).TextColor(t.TextMuted)
-			})
-			return
-		}
-
-		ui.Box(c.Key("tv-wrap-" + entry.key)).Grow(1).FillWidth().Children(func() {
-			view := terminal.View(c.Key("tv-"+entry.key), entry.term).Fill()
-			if !multiPane || focused {
-				view.AutoFocus()
-			}
-			if link, isPath, at := entry.term.HoveredLink(); link != "" {
-				dir := liveWorkspaceDir(s)
-				if d := entry.term.Dir(); d != "" {
-					dir = d
+			if pt := active.panel; pt != nil {
+				switch pt.Kind {
+				case panelTabDiff:
+					a.diffPanelBody(t, ws)
+				case panelTabWeb:
+					a.webPanelBody(t, ws, pt)
+				case panelTabFile:
+					a.filePanelBody(t, ws, pt)
 				}
-				a.renderHoveredLinkPreview(c, t, dir, link, isPath, at, view.Bounds())
+				return
+			}
+			a.renderActiveTerminal(t, wid, active.id, layout, focused, tabFocused)
+		})
+	})
+}
+
+func (a *app) renderActiveTerminal(t *ui.Theme, wid, tid string, layout func() *workspaceUI, focused, tabFocused func() bool) {
+	c := ui.Current()
+	key := termKey(wid, tid)
+	type terminalMount struct {
+		entry *termEntry
+		term  *terminal.Terminal
+	}
+	mount := ui.NewMemo(func() terminalMount {
+		layout()
+		if e := a.termViews[key]; e != nil {
+			return terminalMount{e, e.term}
+		}
+		return terminalMount{}
+	})
+	ui.DynamicOn(mount.Get, func(active terminalMount) {
+		if active.term == nil {
+			return
+		}
+		ui.Show(focused, a.terminalFindBar)
+		ui.Box().Key("tv-wrap-"+key).Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).Children(func() {
+			view := terminal.View(active.term).Key("tv-"+key).Style(style.Width(style.Fill), style.Height(style.Fill))
+			finding := binding(a, &a.termFinding)
+			wantsFocus := func() bool {
+				a.observe()
+				return a.connOK && focused() && !finding.Get()
+			}
+			ui.Watch(wantsFocus, func(focus, _ bool) {
+				if focus {
+					ui.OnCleanup(c.After(0, func() {
+						// A click or arrow key can select this terminal while leaving
+						// keyboard focus on its tab for further navigation.
+						if wantsFocus() && mount.Peek() == active && !tabFocused() {
+							view.Focus(ui.FocusOptions{PreventScroll: true})
+						}
+					}))
+				}
+			})
+			if hovered := active.entry.hover; hovered != nil {
+				ui.OnCleanup(func() { hovered.Set(terminalHover{}) })
+				ui.DynamicOn(hovered.Get, func(hover terminalHover) {
+					if hover.link == "" {
+						return
+					}
+					dir := active.term.Dir()
+					if dir == "" {
+						dir = liveWorkspaceDir(a.findWorkspace(wid))
+					}
+					a.renderHoveredLinkPreview(t, dir, hover.link, hover.path, hover.at, view.Bounds())
+				})
 			}
 		})
-
-		isExited := !tm.Alive || entry.exited
-		if isExited {
-			exitCode := tm.ExitCode
-			if entry.exited {
-				exitCode = entry.exitCode
+		type exitState struct {
+			exited bool
+			code   int
+		}
+		exit := ui.NewMemo(func() exitState {
+			layout()
+			if active.entry.exited {
+				return exitState{true, active.entry.exitCode}
 			}
-			a.termExitedBar(c, t, s, tm, entry, exitCode)
-		}
+			if tm := terminalByID(a.findWorkspace(wid), tid); tm != nil && !tm.Alive {
+				return exitState{true, tm.ExitCode}
+			}
+			return exitState{}
+		})
+		ui.Show(func() bool { return exit.Get().exited }, func() {
+			a.termExitedBar(t, wid, active.entry, func() int { return exit.Get().code })
+		})
 	})
-	if p, ok := ui.Drop[draggedTermTab](col); ok && p.wid == s.ID && p.paneID != leaf.id {
-		if su.moveTabToPane(p.paneID, p.tid, leaf.id, -1) {
-			a.saveLayoutIfChanged()
+	ui.Show(func() bool { return mount.Get().term == nil }, func() {
+		type connectionStatus struct {
+			entry      *termEntry
+			connecting bool
+			failed     bool
 		}
-	}
+		ui.DynamicOn(func() connectionStatus {
+			layout()
+			if e := mount.Get().entry; e != nil {
+				return connectionStatus{e, e.connecting, e.err != ""}
+			}
+			return connectionStatus{}
+		}, func(status connectionStatus) {
+			ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {
+				switch {
+				case status.connecting:
+					ui.Spinner()
+					ui.Text(a.localeText("正在连接终端…")).Style(style.FontSize(12), style.TextColor(t.TextMuted))
+				case status.failed:
+					prefix := a.localeText("终端连接失败: ")
+					ui.Text(func() string { a.observe(); return prefix() + status.entry.err }).Style(style.FontSize(12), style.TextColor(t.Danger))
+					ui.PrimaryButton(a.localeText("重试连接")).Key("pane-retry-" + key).Style(style.Height(28)).
+						OnClick(onUI(a, func() {
+							if ws := a.findWorkspace(wid); ws != nil && a.termViews[key] == status.entry && a.cli != nil && a.connOK {
+								a.dialTermEntry(status.entry, ws.Dir)
+							}
+						}))
+				case status.entry == nil:
+					ui.Text(a.localeText("终端未初始化")).Style(style.TextColor(t.TextMuted))
+				default:
+					ui.Text(a.localeText("终端未就绪")).Style(style.FontSize(12), style.TextColor(t.TextMuted))
+				}
+			})
+		})
+	})
 }
 
-func (a *app) termExitedBar(c *ui.Context, t *ui.Theme, s *client.Workspace, tm *client.WorkspaceTerminal, entry *termEntry, exitCode int) {
-	pal := a.palette()
-	statusCol := t.TextMuted
-	if exitCode != 0 {
-		statusCol = ui.Hex(pal.Danger)
+func (a *app) termExitedBar(t *ui.Theme, wid string, entry *termEntry, exitCode func() int) {
+	c := ui.Current()
+	statusColor := func() style.Color {
+		if exitCode() != 0 {
+			return t.Danger
+		}
+		return t.TextMuted
 	}
-	ui.Row(c.Key("term-exited-"+entry.key)).FillWidth().Height(36).Padding(0, 10, 0, 10).Gap(8).
-		AlignItems(ui.Center).Background(ui.Hex(pal.Surface)).
-		BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
-		ui.Text(c, "○").FontSize(11).TextColor(statusCol)
-		ui.Textf(c, tr("进程已退出 (code=%d)"), exitCode).FontSize(12).TextColor(statusCol)
-		ui.Spacer(c)
-
-		if tm.ID == "agent" {
-			var resumeCmd string
-			if entry.term != nil {
-				resumeCmd = extractClaudeResumeCmd(entry.term.Text())
-				if resumeCmd != "" {
-					if ui.Button(c.Key("term-copy-resume-"+entry.key), tr("复制 resume 命令")).Height(24).Radius(radiusSm).FontSize(11).
-						Tooltip(resumeCmd).Clicked() {
-						c.WriteClipboardThen(resumeCmd, func(err error) {
-							if err != nil {
-								a.notifyErr(tr("复制失败"), err)
-							} else {
-								a.notify(tr("已复制: ") + resumeCmd)
-							}
-						})
-					}
-				}
-			}
-			if s.AgentSessionID != "" || resumeCmd != "" {
-				tip := tr("使用原生 session ID 续接上次对话")
-				if s.AgentSessionID != "" {
-					tip = tr("续接会话 ") + s.AgentSessionID
-				}
-				ui.PrimaryButton(c.Key("term-exit-resume-"+entry.key), tr("↻ 续接对话")).Height(24).Radius(radiusSm).FontSize(11).
-					Tooltip(tip).OnClick(func() { a.resumeWorkspaceMain(s.ID) })
-				ui.Button(c.Key("term-exit-restart-"+entry.key), tr("↻ 重启")).Height(24).Radius(radiusSm).FontSize(11).
-					OnClick(func() { a.restartWorkspaceMain(s.ID) })
-			} else {
-				ui.PrimaryButton(c.Key("term-exit-restart-"+entry.key), tr("↻ 重启")).Height(24).Radius(radiusSm).FontSize(11).
-					OnClick(func() { a.restartWorkspaceMain(s.ID) })
-			}
-			if s.Agent != "shell" {
-				ui.Button(c.Key("term-exit-shell-"+entry.key), tr("❯ 新开 Shell")).Height(24).Radius(radiusSm).FontSize(11).
-					OnClick(func() { a.addShellTab(s.ID) })
-			}
-			archLabel := tr("关闭工作区")
-			if s.Kind == "worktree" {
-				archLabel = tr("归档 Worktree")
-			}
-			ui.Button(c.Key("term-exit-arch-"+entry.key), archLabel).Height(24).Radius(radiusSm).FontSize(11).
-				TextColor(ui.Hex(a.palette().Danger)).
-				OnClick(func() { a.archiveWorkspace(s.ID) })
+	ui.Row().Key("term-exited-"+entry.key).Style(style.Width(style.Fill), style.Height(36), style.Padding(0, 10), style.Gap(8), style.Align(style.Center),
+		style.Background(t.Surface), style.BorderColor(t.Border), style.BorderWidth(1, 0, 0, 0)).Children(func() {
+		ui.Text("○").Style(style.FontSize(11), style.TextColor(statusColor))
+		format := a.localeText("进程已退出 (code=%d)")
+		ui.Text(func() string { return fmt.Sprintf(format(), exitCode()) }).Style(style.FontSize(12), style.TextColor(statusColor))
+		ui.Spacer()
+		buttonStyle := style.Of(style.Height(24), style.Radius(radiusSm), style.FontSize(11))
+		if entry.tid != "agent" {
+			ui.PrimaryButton(a.localeText("↻ 重新打开")).Key("term-exit-reopen-" + entry.key).Style(buttonStyle).
+				OnClick(onUI(a, func() { a.reopenShellTab(wid, entry.tid) }))
+			ui.Button(a.localeText("✕ 关闭标签页")).Key("term-exit-close-" + entry.key).Style(buttonStyle).
+				OnClick(onUI(a, func() { a.closeTerminalTab(wid, entry.tid) }))
 			return
 		}
-
-		ui.PrimaryButton(c.Key("term-exit-reopen-"+entry.key), tr("↻ 重新打开")).Height(24).Radius(radiusSm).FontSize(11).
-			OnClick(func() { a.reopenShellTab(s.ID, tm.ID) })
-		ui.Button(c.Key("term-exit-close-"+entry.key), tr("✕ 关闭标签页")).Height(24).Radius(radiusSm).FontSize(11).
-			OnClick(func() { a.closeTerminalTab(s.ID, tm.ID) })
+		resumeCmd := extractClaudeResumeCmd(entry.term.Text())
+		if resumeCmd != "" {
+			ui.Button(a.localeText("复制 resume 命令")).Key("term-copy-resume-" + entry.key).Style(buttonStyle).Tooltip(resumeCmd).
+				OnClick(func() {
+					c.WriteClipboardThen(resumeCmd, func(err error) {
+						if err != nil {
+							a.notifyErr(tr("复制失败"), err)
+						} else {
+							a.notify(tr("已复制: ") + resumeCmd)
+						}
+					})
+				})
+		}
+		session := func() string {
+			a.observe()
+			if ws := a.findWorkspace(wid); ws != nil {
+				return ws.AgentSessionID
+			}
+			return ""
+		}
+		restart := onUI(a, func() { a.restartWorkspaceMain(wid) })
+		ui.Show(func() bool { return session() != "" || resumeCmd != "" }, func() {
+			ui.PrimaryButton(a.localeText("↻ 续接对话")).Key("term-exit-resume-" + entry.key).Style(buttonStyle).
+				Tooltip(func() string {
+					if id := session(); id != "" {
+						return a.localeText("续接会话 ")() + id
+					}
+					return a.localeText("使用原生 session ID 续接上次对话")()
+				}).OnClick(onUI(a, func() { a.resumeWorkspaceMain(wid) }))
+			ui.Button(a.localeText("↻ 重启")).Key("term-exit-restart-" + entry.key).Style(buttonStyle).OnClick(restart)
+		}, func() {
+			ui.PrimaryButton(a.localeText("↻ 重启")).Key("term-exit-restart-" + entry.key).Style(buttonStyle).OnClick(restart)
+		})
+		ui.Show(func() bool { a.observe(); ws := a.findWorkspace(wid); return ws != nil && ws.Agent != "shell" }, func() {
+			ui.Button(a.localeText("❯ 新开 Shell")).Key("term-exit-shell-" + entry.key).Style(buttonStyle).
+				OnClick(onUI(a, func() { a.addShellTab(wid) }))
+		})
+		ui.Button(func() string {
+			a.observe()
+			if ws := a.findWorkspace(wid); ws != nil && ws.Kind == "worktree" {
+				return a.localeText("归档 Worktree")()
+			}
+			return a.localeText("关闭工作区")()
+		}).Key("term-exit-arch-"+entry.key).Style(buttonStyle, style.TextColor(t.Danger)).
+			OnClick(onUI(a, func() { a.archiveWorkspace(wid) }))
 	})
 }
 
-func (a *app) terminalFindBar(c *ui.Context, term *terminal.Terminal) {
-	if term == nil {
-		return
+func (a *app) trackTerminalSearch(focusedTerminal func() *terminal.Terminal) {
+	open := binding(a, &a.termFinding)
+	query := binding(a, &a.termQuery)
+	index := binding(a, &a.termMatchIdx)
+	type searchRequest struct {
+		term  *terminal.Terminal
+		open  bool
+		query string
 	}
-	prevIdx := a.termMatchIdx
-	bar := ui.FindBar(c.Key("term-find-bar"), &a.termFinding, &a.termQuery, a.termSearch.Total, &a.termMatchIdx)
-	if a.termFinding {
-		bar.Material(glass.Glass{Style: glass.Regular, Tint: ui.Hex(a.palette().Surface).Alpha(0.82)})
-	}
-	if !a.termFinding {
-		if a.termLastQuery != "" {
-			term.EndSearch()
+	var searching *terminal.Terminal
+	ui.OnCleanup(func() {
+		if searching != nil {
+			searching.EndSearch()
+		}
+	})
+	ui.Watch(func() searchRequest {
+		return searchRequest{focusedTerminal(), open.Get(), query.Get()}
+	}, func(request, prev searchRequest) {
+		if searching != nil && (!request.open || request.term != searching) {
+			searching.EndSearch()
+			searching = nil
+		}
+		if request.open {
+			if request.term != prev.term || request.query != prev.query {
+				a.termSearch = terminal.SearchStatus{}
+				a.termMatchIdx = 0
+				index.Set(0)
+			}
+			a.termQuery = request.query
+			a.termLastQuery = request.query
+			searching = request.term
+			if searching != nil {
+				searching.Search(request.query)
+			}
+		} else if prev.open {
 			a.resetTermSearch()
+			a.publish()
 		}
-		return
-	}
-	if a.termQuery != a.termLastQuery {
-		a.termLastQuery = a.termQuery
-		term.Search(a.termQuery)
-		return
-	}
-	if bar.Changed() && a.termSearch.Total > 0 {
-		if a.termMatchIdx == (prevIdx+1)%a.termSearch.Total {
-			term.SearchNext()
-		} else {
-			term.SearchPrevious()
+	})
+	ui.Watch(index.Get, func(value, _ int) {
+		if !open.Peek() || searching == nil || searching != ui.Untrack(focusedTerminal) {
+			return
 		}
-	}
+		status := searching.SearchStatus()
+		if current := status.Selected - 1; status.Text == query.Peek() && status.Total > 1 && current >= 0 && value != current {
+			if value == (current+1)%status.Total {
+				searching.SearchNext()
+			} else {
+				searching.SearchPrevious()
+			}
+		}
+	})
+}
+
+func (a *app) terminalFindBar() {
+	open := binding(a, &a.termFinding)
+	query := binding(a, &a.termQuery)
+	index := binding(a, &a.termMatchIdx)
+
+	ui.Show(open, func() {
+		ui.Box().Key("term-find-bar").Style(style.Width(style.Fill), style.NoShrink(true)).MaterialFunc(func() ui.Material {
+			a.observe()
+			return glass.Glass{Style: glass.Regular, Tint: style.Hex(a.palette().Surface).Alpha(0.82)}
+		}).Children(func() {
+			// FindBar itself has an opaque Surface background. Scope a
+			// transparent Surface to its controls so the glass shows through.
+			ui.Themed(func() *ui.Theme {
+				a.observe()
+				theme := *a.mainTheme(ui.Current().Theme())
+				theme.Surface = style.Transparent
+				return &theme
+			}).Style(style.Background(style.Transparent)).Children(func() {
+				ui.FindBar(open, query, func() int {
+					a.observe()
+					if a.termSearch.Text == query.Get() {
+						return a.termSearch.Total
+					}
+					return 0
+				}, index)
+			})
+		})
+	})
 }
 
 func (a *app) onTerminalSearch(st terminal.SearchStatus) {
+	if st.Text != a.termLastQuery || a.termSearch == st {
+		return
+	}
 	a.termSearch = st
-	if st.Selected > 0 {
-		a.termMatchIdx = st.Selected - 1
-	} else {
-		a.termMatchIdx = 0
+	a.termMatchIdx = max(0, st.Selected-1)
+	if c := a.uiCtx; c != nil {
+		c.Post(a.publish)
 	}
 }
 
@@ -2068,4 +2319,7 @@ func (a *app) resetTermSearch() {
 	a.termLastQuery = ""
 	a.termSearch = terminal.SearchStatus{}
 	a.termMatchIdx = 0
+	binding(a, &a.termFinding).Set(false)
+	binding(a, &a.termQuery).Set("")
+	binding(a, &a.termMatchIdx).Set(0)
 }

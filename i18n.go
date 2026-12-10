@@ -11,6 +11,7 @@ import (
 	"github.com/echoVic/hivetty/daemontext"
 	"github.com/echoVic/hivetty/engine"
 	"github.com/egoist/mygo"
+	_ "github.com/egoist/mygo/locales/zh-Hans"
 )
 
 // ── 界面语言 ──
@@ -119,7 +120,7 @@ func (a *app) setLanguageIndex(idx int) {
 	a.langChoice = choice
 	if a.skipDial {
 		if tag != "" {
-			setUILang(tag)
+			a.syncUILocale(tag)
 		}
 		return
 	}
@@ -166,4 +167,20 @@ func (t uiLangTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	r = r.Clone(r.Context())
 	r.Header.Set(engine.UILanguageHeader, currentLang())
 	return t.base.RoundTrip(r)
+}
+
+func (a *app) syncUILocale(tag string) {
+	a.ensureSignals()
+	setUILang(tag)
+	a.uiLocale.Set(langForTag(tag))
+}
+
+func (a *app) localeText(text string) func() string {
+	a.ensureSignals()
+	return func() string {
+		if a.uiLocale.Get() == langEN {
+			return englishText(text)
+		}
+		return text
+	}
 }

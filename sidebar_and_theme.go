@@ -11,7 +11,8 @@ import (
 	"github.com/echoVic/hivetty/client"
 )
 
-func (a *app) resolveDarkMode(c *ui.Context) bool {
+func (a *app) resolveDarkMode() bool {
+	c := ui.Current()
 	mode := normalizeThemeMode(a.themeMode)
 	var isDark bool
 	switch mode {

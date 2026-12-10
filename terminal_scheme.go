@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -214,7 +215,7 @@ func paletteFromScheme(th *terminal.Theme) themePalette {
 	dark := 299*int(bg.R)+587*int(bg.G)+114*int(bg.B) < 128*1000
 	pal := paletteFor(dark)
 	// 往「更亮」和「更暗」两头混色时的目标。
-	lift, sink := ui.RGB(255, 255, 255), ui.RGB(0, 0, 0)
+	lift, sink := style.RGB(255, 255, 255), style.RGB(0, 0, 0)
 	if !dark {
 		lift, sink = sink, lift
 	}
@@ -230,14 +231,14 @@ func paletteFromScheme(th *terminal.Theme) themePalette {
 	}
 	// ansi 取 ANSI 色里第一个能用的，都不行就用自带配色里的 fallback。
 	// 能用指对背景够清楚，而且确实是个彩色：有的方案（比如 Solarized）把亮色那 8 个做成了灰。
-	ansi := func(fallback string, idx ...int) ui.Color {
+	ansi := func(fallback string, idx ...int) style.Color {
 		for _, i := range idx {
 			c := th.Palette[i]
 			if contrastRatio(c, bg) >= 2.5 && int(max(c.R, c.G, c.B))-int(min(c.R, c.G, c.B)) >= 40 {
 				return c
 			}
 		}
-		return ui.Hex(fallback)
+		return style.Hex(fallback)
 	}
 
 	accent := ansi(pal.Accent, 6, 4, 14, 12)
@@ -287,9 +288,9 @@ func paletteFromScheme(th *terminal.Theme) themePalette {
 
 // readableOn 返回压在 c 这个底色上读得清的文字颜色：偏深或偏浅的同色调，
 // 同色调不够清楚时用纯黑或纯白。
-func readableOn(c ui.Color) ui.Color {
-	black, white := ui.RGB(0, 0, 0), ui.RGB(255, 255, 255)
-	best := func(x, y ui.Color) ui.Color {
+func readableOn(c style.Color) style.Color {
+	black, white := style.RGB(0, 0, 0), style.RGB(255, 255, 255)
+	best := func(x, y style.Color) style.Color {
 		if contrastRatio(x, c) >= contrastRatio(y, c) {
 			return x
 		}
@@ -302,7 +303,7 @@ func readableOn(c ui.Color) ui.Color {
 }
 
 // contrastRatio 是 WCAG 的对比度，1（一样）到 21（黑对白）。
-func contrastRatio(a, b ui.Color) float64 {
+func contrastRatio(a, b style.Color) float64 {
 	la, lb := relLuminance(a), relLuminance(b)
 	if la < lb {
 		la, lb = lb, la
@@ -310,7 +311,7 @@ func contrastRatio(a, b ui.Color) float64 {
 	return (la + 0.05) / (lb + 0.05)
 }
 
-func relLuminance(c ui.Color) float64 {
+func relLuminance(c style.Color) float64 {
 	lin := func(v uint8) float64 {
 		s := float64(v) / 255
 		if s <= 0.03928 {
@@ -322,6 +323,6 @@ func relLuminance(c ui.Color) float64 {
 }
 
 // colorHex 把颜色写成 themePalette 里用的十六进制字符串（不带透明度）。
-func colorHex(c ui.Color) string {
+func colorHex(c style.Color) string {
 	return fmt.Sprintf("#%02X%02X%02X", c.R, c.G, c.B)
 }

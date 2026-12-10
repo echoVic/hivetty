@@ -81,9 +81,11 @@ func newTestWorkbench() *app {
 func attachFakeTerm(t *testing.T, a *app, sid, tid, text string) *terminal.Terminal {
 	t.Helper()
 	term, err := terminal.New(terminal.Options{
-		Conn:  &daemonConn{closed: make(chan struct{})},
-		Font:  terminal.Font{Size: 13},
-		Theme: parallelTerminalTheme(),
+		Conn:     &daemonConn{closed: make(chan struct{})},
+		Font:     terminal.Font{Size: 13},
+		Theme:    parallelTerminalTheme(),
+		Keybinds: workbenchTerminalKeybinds(),
+		OnZoom:   a.onTerminalZoom,
 		OnSearch: func(st terminal.SearchStatus) {
 			if cur := a.activeTerminal(); cur != nil {
 				a.onTerminalSearch(st)
@@ -136,9 +138,13 @@ func TestWorkbenchRenderAndWorkspaceSwitch(t *testing.T) {
 	}
 
 	// ⌘B 收起再展开左侧工作区栏；收起后顶部终端标签栏左侧仍保留展开按钮
+	terminalID := mountedViewID(t, tt, ui.RoleGroup, "Terminal")
 	tt.Key(ui.Cmd, ui.KeyB)
 	if a.sidebarOpen {
 		t.Fatalf("⌘B 应收起工作区栏")
+	}
+	if id := mountedViewID(t, tt, ui.RoleGroup, "Terminal"); id != terminalID {
+		t.Fatalf("收起侧栏不应重建终端视图：%d → %d", terminalID, id)
 	}
 	if tt.HasText("＋ Worktree") {
 		t.Errorf("收起后不应渲染侧栏底部 Worktree 入口")
@@ -159,7 +165,7 @@ func TestWorkbenchRenderAndWorkspaceSwitch(t *testing.T) {
 	}
 }
 
-func countRoleName(tt *ui.Tester, role ui.Role, name string) int {
+func countRoleName(tt *ui.Tester, role ui.AccessRole, name string) int {
 	n := 0
 	for _, info := range tt.AccessAll() {
 		if info.Role == role && info.Name == name {
@@ -167,6 +173,114 @@ func countRoleName(tt *ui.Tester, role ui.Role, name string) int {
 		}
 	}
 	return n
+}
+
+func mountedViewID(t *testing.T, tt *ui.Tester, role ui.AccessRole, label string) uint64 {
+	t.Helper()
+	var id uint64
+	for _, node := range tt.Access().Nodes {
+		if node.Role == role && node.Label == label {
+			if id != 0 {
+				t.Fatalf("multiple mounted views named %q", label)
+			}
+			id = node.ID
+		}
+	}
+	if id == 0 {
+		t.Fatalf("no mounted view named %q", label)
+	}
+	return id
+}
+
+func TestTerminalPaneTabFocus(t *testing.T) {
+	a := newTestWorkbench()
+	a.workspaces[0].Terminals[0].Title = "Main shell"
+	a.workspaces[0].Terminals = append(a.workspaces[0].Terminals,
+		client.WorkspaceTerminal{ID: "t-3", Role: "shell", Title: "Tests", Alive: true})
+	for _, tid := range []string{"agent", "t-2", "t-3"} {
+		attachFakeTerm(t, a, "s-1", tid, tid+"\n")
+	}
+	attachFakeTerm(t, a, "s-2", "agent", "other workspace\n")
+	tt := ui.NewTester(a.view, 1200, 760)
+	focusedTerminal := func() ui.AccessInfo {
+		t.Helper()
+		tt.Frame()
+		for _, node := range tt.AccessAll() {
+			if node.Name == "Terminal" && node.Focused {
+				return node
+			}
+		}
+		t.Fatal("expected keyboard focus in a terminal")
+		return ui.AccessInfo{}
+	}
+
+	focusedTerminal()
+	tt.Key(ui.Cmd, ui.KeyD)
+	su := a.workspaceViewState(&a.workspaces[0])
+	if !su.isSplit() || su.activeTID() != "t-2" {
+		t.Fatalf("expected split with build active, got %q", su.activeTID())
+	}
+	build := focusedTerminal()
+	if err := tt.Click("Main shell"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if su.activeTID() != "agent" || !tt.Focused("Main shell") {
+		t.Fatalf("clicking the selected tab in an inactive pane should activate the pane and focus its tab, active=%q", su.activeTID())
+	}
+	for _, step := range []struct {
+		key       ui.Key
+		id, label string
+	}{
+		{ui.KeyRight, "t-3", "Tests"},
+		{ui.KeyLeft, "agent", "Main shell"},
+		{ui.KeyEnd, "t-3", "Tests"},
+		{ui.KeyHome, "agent", "Main shell"},
+	} {
+		tt.Key(0, step.key)
+		tt.Frame()
+		if su.activeTID() != step.id || !tt.Focused(step.label) {
+			t.Fatalf("expected tab navigation to select and focus %q, active=%q", step.label, su.activeTID())
+		}
+	}
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyBracketRight)
+	if got := focusedTerminal(); su.activeTID() != "t-3" || got.Bounds.X >= build.Bounds.X {
+		t.Fatalf("terminal tab shortcut should focus the Tests terminal, active=%q", su.activeTID())
+	}
+	if err := tt.Click("Main shell"); err != nil {
+		t.Fatal(err)
+	}
+
+	tt.Key(ui.Cmd, ui.KeyBracketRight)
+	if got := focusedTerminal(); su.activeTID() != "t-2" || got.Bounds != build.Bounds {
+		t.Fatalf("pane shortcut should focus the build terminal, active=%q, bounds=%+v", su.activeTID(), got.Bounds)
+	}
+	for _, node := range tt.AccessAll() {
+		if node.Name == "Terminal" && node.Bounds.X < build.Bounds.X {
+			r := node.Bounds
+			tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
+			break
+		}
+	}
+	if got := focusedTerminal(); su.activeTID() != "agent" || got.Bounds.X >= build.Bounds.X {
+		t.Fatalf("clicking the left terminal body focused the wrong pane: %+v", got.Bounds)
+	}
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyR)
+	if !a.renameOpen || tt.Focused("Terminal") {
+		t.Fatal("rename dialog should take keyboard focus")
+	}
+	tt.Key(0, ui.KeyEscape)
+	if got := focusedTerminal(); a.renameOpen || got.Bounds.X >= build.Bounds.X {
+		t.Fatal("closing the dialog should restore focus to the left terminal")
+	}
+	if err := tt.Click("Main shell"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(ui.Cmd, ui.Key2)
+	if a.selID != "s-2" {
+		t.Fatalf("workspace shortcut selected %q", a.selID)
+	}
+	focusedTerminal()
 }
 
 // TestTerminalTabsAndSplitPane 验证多终端 Tab 切换、递归左右/上下分屏（⌘D / ⇧⌘D）、无重复按钮与 ⌘F 终端查找栏。
@@ -220,6 +334,7 @@ func TestTerminalTabsAndSplitPane(t *testing.T) {
 	if leaf := su.findLeafByTID("agent"); leaf != nil {
 		su.focusedPaneID = leaf.id
 	}
+	a.publish()
 	tt.Frame()
 
 	// ⌘F 打开终端查找栏，输入关键词后 Escape 关闭
@@ -288,6 +403,16 @@ func TestDiffDrawerAndInlineAnnotations(t *testing.T) {
 	if !tt.HasText("Diff 评审") || !tt.HasText("1 文件 · +2 −0") {
 		t.Errorf("缺少 Diff 面板标题或统计，文本: %q", tt.Texts())
 	}
+	diffID := mountedViewID(t, tt, ui.RoleTextField, "New text")
+	sidebarWasOpen := a.sidebarOpen
+	tt.Key(ui.Cmd, ui.KeyB)
+	if a.sidebarOpen == sidebarWasOpen {
+		t.Fatal("⌘B 应在 Diff 面板中切换侧栏")
+	}
+	if id := mountedViewID(t, tt, ui.RoleTextField, "New text"); id != diffID {
+		t.Fatalf("切换侧栏不应重建 Diff 视图：%d → %d", diffID, id)
+	}
+	tt.Key(ui.Cmd, ui.KeyB)
 
 	pd := a.diffStates["s-2\x00main.go"]
 	if pd == nil || pd.state == nil {
@@ -334,6 +459,7 @@ func TestDiffDrawerAndInlineAnnotations(t *testing.T) {
 
 	// 未批准时合并按钮应 Disabled；已批准时点击进入 3s 二次确认并自动过期
 	a.workspaces[1].ReviewState = "none"
+	a.publish()
 	tt.Frame()
 	mergeBtn, ok := tt.AccessByRole(ui.RoleButton, "⇥ 合并回 main")
 	if !ok || !mergeBtn.Disabled {
@@ -341,6 +467,7 @@ func TestDiffDrawerAndInlineAnnotations(t *testing.T) {
 	}
 
 	a.workspaces[1].ReviewState = "approved"
+	a.publish()
 	tt.Frame()
 	if err := tt.Click("⇥ 合并回 main"); err != nil {
 		t.Fatalf("首次点击合并失败: %v", err)
@@ -452,6 +579,7 @@ func TestExitedTerminalActionBarAndResumeExtract(t *testing.T) {
 		entry.exited = true
 		entry.exitCode = 1
 	}
+	a.publish()
 	tt.Frame()
 	for _, want := range []string{"进程已退出 (code=1)", "↻ 重新打开", "✕ 关闭标签页"} {
 		if !tt.HasText(want) {
@@ -543,10 +671,14 @@ func TestSidebarMetadataAndUnreadJump(t *testing.T) {
 	attachFakeTerm(t, a, "s-2", "agent", "waiting\n")
 
 	tt := ui.NewTester(a.view, 1200, 700)
-	for _, want := range []string{"/tmp/web-app", "dev*", "/tmp/api-srv", "main", ":3000 :5173", "· vite dev server", "● 2", "🔔 1", "Claude: 请确认文件写入"} {
+	for _, want := range []string{"/tmp/web-app", "dev*", "/tmp/api-srv", "main", ":3000", ":5173", "· vite dev server", "● 2", "🔔 1", "Claude: 请确认文件写入"} {
 		if !tt.HasText(want) {
 			t.Errorf("侧栏/顶栏缺少 %q，实际: %q", want, tt.Texts())
 		}
+	}
+
+	if _, ok := tt.Find(":3000 :5173"); !ok {
+		t.Error("侧栏缺少完整的端口行标签 :3000 :5173")
 	}
 
 	// ⇧⌘U 跳转到最新未读工作区并清零未读计数
@@ -586,6 +718,7 @@ func TestQuickNewAndRenameModal(t *testing.T) {
 	tt.Key(ui.Cmd|ui.Shift, ui.KeyR)
 	a.renameName = "我的核心工作区"
 	a.submitRename()
+	a.publish()
 	tt.Frame()
 	if a.renameOpen {
 		t.Fatalf("提交后重命名弹窗应关闭")
@@ -783,6 +916,7 @@ func TestCommandPaletteAndNotifyPopover(t *testing.T) {
 	a.selID = "s-1"
 	a.workspaces[1].UnreadCount = 1
 	a.recordNotification("s-2", "agent", "Claude", "请审阅代码", time.Now())
+	a.publish()
 	tt.Frame()
 
 	if err := tt.Click("🔔 1"); err != nil {
@@ -796,6 +930,39 @@ func TestCommandPaletteAndNotifyPopover(t *testing.T) {
 	}
 	if a.notifyOpen || a.selID != "s-2" {
 		t.Fatalf("点击通知条目应跳转工作区 s-2 并关闭弹窗，open=%v selID=%q", a.notifyOpen, a.selID)
+	}
+}
+
+func TestNotifyPopoverLocale(t *testing.T) {
+	previous := currentLang()
+	t.Cleanup(func() { setUILang(previous) })
+	a := newTestWorkbench()
+	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+	tt := ui.NewTester(a.view, 1200, 760)
+	t.Cleanup(func() { tt.SetLocale("") })
+	tt.SetLocale("en")
+	if err := tt.Click("Notifications"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText("No notifications") {
+		t.Fatal("empty notification popover should use English")
+	}
+	tt.SetLocale("zh-Hans")
+	if !a.notifyOpen || !tt.HasText("暂无通知") {
+		t.Fatal("open empty notification popover should switch to Chinese")
+	}
+
+	tt.SetLocale("en")
+	a.recordNotification("s-1", "agent", "demo-repo", "等待输入", time.Now())
+	a.publish()
+	tt.Frame()
+	if !tt.HasText("waiting for input") || !tt.HasText("Mark all read") {
+		t.Fatal("notification message and action should use English")
+	}
+	tt.SetDark(!a.activeDark)
+	tt.SetLocale("zh-Hans")
+	if !a.notifyOpen || !tt.HasText("等待输入") || !tt.HasText("全部已读") {
+		t.Fatal("open notification popover should retain the message and update its language")
 	}
 }
 
@@ -880,6 +1047,7 @@ func TestDiffDrawerMergedArchiveClosure(t *testing.T) {
 	// 模拟合并完成后 diff 变为空：仍应显示已合并提示与一键归档清理按钮
 	a.workspaces[1].ReviewState = "merged"
 	a.diffMap["s-2"] = &client.Diff{TaskID: "s-2", Branch: "feat/login", BaseBranch: "master"}
+	a.publish()
 	tt.Frame()
 	for _, want := range []string{"✔ 已合并回 master", "归档并清理 Worktree"} {
 		if !tt.HasText(want) {
@@ -930,6 +1098,7 @@ func TestNewWorkspaceModalMultiRepoDir(t *testing.T) {
 
 	// 验证提交按钮在当前非 git 目录下切换到 Worktree 模式时禁用
 	a.fKind = 0
+	a.publish()
 	tt.Frame()
 	btn, ok := tt.AccessByRole(ui.RoleButton, "创建并进入终端")
 	if !ok || !btn.Disabled {
@@ -940,6 +1109,7 @@ func TestNewWorkspaceModalMultiRepoDir(t *testing.T) {
 	a.fDir = repo
 	a.fDirChecked = ""
 	a.probeModalDir(repo)
+	a.publish()
 	tt.Frame()
 	if !a.fDirIsGit || a.fDirBaseBranch != "master" {
 		t.Fatalf("期望探测到 Git 仓库 master，实际 isGit=%v base=%q", a.fDirIsGit, a.fDirBaseBranch)
@@ -1172,6 +1342,7 @@ func TestDoneStatePerPaneDotsAndResumeButton(t *testing.T) {
 
 	// 切换到已退出且带有 AgentSessionID 的工作区，应展示「↻ 续接对话」按钮
 	a.selectWorkspace("s-2")
+	a.publish()
 	tt.Frame()
 	if !tt.HasText("↻ 续接对话") {
 		t.Fatalf("已退出且带 AgentSessionID 的主终端底部应展示「↻ 续接对话」，实际: %q", tt.Texts())
@@ -1193,11 +1364,11 @@ func TestCommandPaletteKeyboardScroll(t *testing.T) {
 		t.Fatalf("命令面板空查询应展示全部命令与工作区（>10），实际: %d", len(items))
 	}
 	tt.Frame()
-	if a.paletteScroll.MaxY <= 0 {
-		t.Fatalf("命令面板列表应超出可视高度，实际 MaxY=%v", a.paletteScroll.MaxY)
+	if a.paletteScroll.MaxY() <= 0 {
+		t.Fatalf("命令面板列表应超出可视高度，实际 MaxY=%v", a.paletteScroll.MaxY())
 	}
-	if a.paletteScroll.Y != 0 {
-		t.Fatalf("打开命令面板后初始滚动位置应为 0，实际 Y=%v", a.paletteScroll.Y)
+	if a.paletteScroll.Y() != 0 {
+		t.Fatalf("打开命令面板后初始滚动位置应为 0，实际 Y=%v", a.paletteScroll.Y())
 	}
 
 	// 连续按向下箭头 10 次，列表应自动向下滚动保持选中项可见
@@ -1208,8 +1379,8 @@ func TestCommandPaletteKeyboardScroll(t *testing.T) {
 	if a.paletteIdx != 10 {
 		t.Fatalf("按 10 次 Down 后索引应为 10，实际: %d", a.paletteIdx)
 	}
-	if a.paletteScroll.Y <= 0 {
-		t.Fatalf("向下导航至第 11 项后滚动条应向下移动，实际 Y=%v MaxY=%v", a.paletteScroll.Y, a.paletteScroll.MaxY)
+	if a.paletteScroll.Y() <= 0 {
+		t.Fatalf("向下导航至第 11 项后滚动条应向下移动，实际 Y=%v MaxY=%v", a.paletteScroll.Y(), a.paletteScroll.MaxY())
 	}
 
 	// 继续按 Down 环绕回第 0 项，滚动条应回到顶部
@@ -1220,8 +1391,8 @@ func TestCommandPaletteKeyboardScroll(t *testing.T) {
 	if a.paletteIdx != 0 {
 		t.Fatalf("继续按 Down 环绕后索引应回到 0，实际: %d", a.paletteIdx)
 	}
-	if a.paletteScroll.Y != 0 {
-		t.Fatalf("环绕回第 0 项后滚动条应回到顶部，实际 Y=%v", a.paletteScroll.Y)
+	if a.paletteScroll.Y() != 0 {
+		t.Fatalf("环绕回第 0 项后滚动条应回到顶部，实际 Y=%v", a.paletteScroll.Y())
 	}
 
 	// 从第 0 项按 Up 环绕到最后一项，滚动条应滚到底部附近
@@ -1230,15 +1401,15 @@ func TestCommandPaletteKeyboardScroll(t *testing.T) {
 	if a.paletteIdx != len(items)-1 {
 		t.Fatalf("从顶部按 Up 应环绕至最后一项 %d，实际: %d", len(items)-1, a.paletteIdx)
 	}
-	if a.paletteScroll.Y <= 0 {
-		t.Fatalf("环绕至最后一项后滚动条应向下滚动，实际 Y=%v MaxY=%v", a.paletteScroll.Y, a.paletteScroll.MaxY)
+	if a.paletteScroll.Y() <= 0 {
+		t.Fatalf("环绕至最后一项后滚动条应向下滚动，实际 Y=%v MaxY=%v", a.paletteScroll.Y(), a.paletteScroll.MaxY())
 	}
 
 	// 输入过滤词应重置索引与滚动位置
 	tt.Type("字体")
 	tt.Frame()
-	if a.paletteIdx != 0 || a.paletteScroll.Y != 0 {
-		t.Fatalf("输入搜索词后应重置索引和滚动位置，实际 idx=%d Y=%v", a.paletteIdx, a.paletteScroll.Y)
+	if a.paletteIdx != 0 || a.paletteScroll.Y() != 0 {
+		t.Fatalf("输入搜索词后应重置索引和滚动位置，实际 idx=%d Y=%v", a.paletteIdx, a.paletteScroll.Y())
 	}
 }
 
@@ -1360,6 +1531,7 @@ func TestSidebarAndSplitMinWidthClamp(t *testing.T) {
 
 	a.leftSize = 900
 	su.root.pct = 95
+	a.publish()
 	tt.Frame()
 	if a.leftSize != sidebarMaxWidth {
 		t.Fatalf("leftSize=900 应被钳制到 %v，实际 %v", sidebarMaxWidth, a.leftSize)
@@ -1426,6 +1598,7 @@ func TestNewWorkspaceModalBaseBranchSelection(t *testing.T) {
 
 	// 切换基础分支为 release/v2 后说明应联动更新
 	a.fBaseBranch = "release/v2"
+	a.publish()
 	tt.Frame()
 	if !tt.HasText("基于 release/v2 创建独立 git worktree 与分支") {
 		t.Fatalf("切换基础分支后说明未更新为 release/v2，实际 texts=%q", tt.Texts())
@@ -1511,7 +1684,7 @@ func TestDiffFileFilterSearchField(t *testing.T) {
 	a.openDiffTab("s-1")
 
 	tt := ui.NewTester(a.view, 1280, 760)
-	if _, ok := tt.Access("筛选改动文件"); !ok {
+	if _, ok := tt.AccessNamed("筛选改动文件"); !ok {
 		t.Fatalf("超过 3 个改动文件时应渲染 Diff 文件筛选 SearchField，实际: %q", tt.Texts())
 	}
 	if !tt.HasText("auth.go") || !tt.HasText("ui/sidebar.go") {
@@ -1519,12 +1692,14 @@ func TestDiffFileFilterSearchField(t *testing.T) {
 	}
 
 	a.diffFileFilter = "sidebar"
+	a.publish()
 	tt.Frame()
 	if !tt.HasText("ui/sidebar.go") || tt.HasText("auth.go") {
 		t.Fatalf("筛选 sidebar 后应仅保留 ui/sidebar.go 并过滤 auth.go，实际: %q", tt.Texts())
 	}
 
 	a.diffFileFilter = "nonexistent"
+	a.publish()
 	tt.Frame()
 	if !tt.HasText("无匹配文件") {
 		t.Fatalf("无匹配改动文件时应展示 '无匹配文件'，实际: %q", tt.Texts())
@@ -1538,6 +1713,7 @@ func TestDirtyArchiveAlertDialogAndJumpToDiff(t *testing.T) {
 
 	tt := ui.NewTester(a.view, 1200, 760)
 	a.openDirtyArchiveAlert("s-2", "2 modified files")
+	a.publish()
 	tt.Frame()
 
 	if !tt.HasText("Worktree 有未提交改动，无法归档") || !tt.HasText("查看 Diff 评审") {
@@ -1556,6 +1732,7 @@ func TestDirtyArchiveAlertDialogAndJumpToDiff(t *testing.T) {
 
 	// 验证 Escape 可关闭 AlertDialog 并清理待处理状态
 	a.openDirtyArchiveAlert("s-2", "dirty")
+	a.publish()
 	tt.Frame()
 	tt.Key(0, ui.KeyEscape)
 	if a.dirtyArchiveOpen || a.dirtyArchiveWID != "" {
@@ -1579,6 +1756,7 @@ func TestSidebarSplitButtonAndInlineRename(t *testing.T) {
 		t.Fatalf("点击 ＋ Worktree 应打开新建工作区弹窗")
 	}
 	a.createOpen = false
+	a.publish()
 	tt.Frame()
 
 	a.openCreateWithAgent("codex")
@@ -1586,10 +1764,12 @@ func TestSidebarSplitButtonAndInlineRename(t *testing.T) {
 		t.Fatalf("openCreateWithAgent(\"codex\") 应打开弹窗并预选 codex，actual open=%v agent=%q", a.createOpen, a.fAgent)
 	}
 	a.createOpen = false
+	a.publish()
 	tt.Frame()
 
 	// 验证行内重命名逻辑与侧栏 EditableText 渲染同步
 	a.renameWorkspaceInline("s-1", "重命名后的工作区")
+	a.publish()
 	tt.Frame()
 	if a.workspaces[0].Name != "重命名后的工作区" || !tt.HasText("重命名后的工作区") {
 		t.Fatalf("行内重命名后应同步更新工作区名称，actual name=%q texts=%q", a.workspaces[0].Name, tt.Texts())
@@ -1740,6 +1920,55 @@ func TestDiffHunkNavMinimapAndHunkActions(t *testing.T) {
 	}
 }
 
+func TestDiffMinimapScrollSyncAfterPaneZoom(t *testing.T) {
+	a := newTestWorkbench()
+	a.selID = "s-2"
+	attachFakeTerm(t, a, "s-2", "agent", "ready\n")
+	patch := "--- a/main.go\n+++ b/main.go\n@@ -1,2 +1,102 @@\n first\n" +
+		strings.Repeat("+added line\n", 100) + " end of first hunk\n@@ -20,2 +120,3 @@\n second\n+another line\n end\n"
+	a.diffMap["s-2"] = &client.Diff{TaskID: "s-2", Files: []client.DiffFile{{Path: "main.go", Content: patch}}}
+	a.openDiffTab("s-2")
+	tt := ui.NewTester(a.view, 1280, 760)
+	pd := a.diffStates["s-2\x00main.go"]
+	if pd == nil || pd.state.OnView == nil || len(pd.state.Hunks()) != 2 {
+		t.Fatal("expected a mounted two-hunk diff with a minimap callback")
+	}
+	st := pd.state
+	su := a.workspaceViewState(&a.workspaces[1])
+	for _, zoomed := range []bool{true, false} {
+		tt.Key(ui.Cmd|ui.Shift, ui.KeyEnter)
+		if got := su.zoomedPaneID != ""; got != zoomed {
+			t.Fatalf("pane zoomed=%v, want %v", got, zoomed)
+		}
+		if st.OnView == nil {
+			t.Errorf("diff lost its minimap scroll callback with pane zoomed=%v", zoomed)
+			continue
+		}
+
+		st.GoToHunk(0)
+		st.SetScrollY(0)
+		tt.Frame()
+		node, ok := tt.AccessByRole(ui.RoleTextField, "New text")
+		if !ok {
+			t.Fatal("diff editor is missing")
+		}
+		r := node.Bounds
+		onView := st.OnView
+		scrollUpdates := 0
+		st.OnView = func() { scrollUpdates++; onView() }
+		tt.Scroll(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}, 0, 300)
+		st.OnView = onView
+		if st.ScrollY() <= 0 || scrollUpdates == 0 {
+			t.Fatalf("wheel scroll did not notify the minimap with pane zoomed=%v, offset=%g updates=%d", zoomed, st.ScrollY(), scrollUpdates)
+		}
+		st.GoToHunk(1)
+		tt.Frame()
+		if !tt.HasText("2/2") {
+			t.Fatalf("hunk counter did not update with pane zoomed=%v", zoomed)
+		}
+	}
+}
+
 func TestFilePreviewModalMarkdownAndCode(t *testing.T) {
 	tmpDir := t.TempDir()
 	mdPath := filepath.Join(tmpDir, "plan.md")
@@ -1776,6 +2005,7 @@ func TestFilePreviewModalMarkdownAndCode(t *testing.T) {
 
 	// 2. Markdown 渲染模式与源码切换 + ⌘W 关闭标签页（单窗格自动拆出右侧分屏，关闭后自动收拢）
 	a.openFilePreview(mdPath, 0)
+	a.publish()
 	tt.Frame()
 	mdTab := a.activePanelTab()
 	if mdTab == nil || mdTab.Kind != panelTabFile || !mdTab.FileIsMD || mdTab.FileMDMode != 0 {
@@ -1800,6 +2030,7 @@ func TestFilePreviewModalMarkdownAndCode(t *testing.T) {
 
 	// 3. Go 源码预览 + 行号跳转
 	a.openFilePreview(goPath, 3)
+	a.publish()
 	tt.Frame()
 	goTab := a.activePanelTab()
 	if goTab == nil || goTab.Kind != panelTabFile || goTab.FileIsMD || goTab.FileEditor == nil {
@@ -1811,14 +2042,84 @@ func TestFilePreviewModalMarkdownAndCode(t *testing.T) {
 	if pos := goTab.FileEditor.CursorPos(); pos.Line != 2 {
 		t.Fatalf("传入 targetLine=3 应跳转到 0-based 行 2，实际 %d", pos.Line)
 	}
+	editorLabel := filepath.Base(goPath)
+	editorID := mountedViewID(t, tt, ui.RoleTextField, editorLabel)
+	sidebarWasOpen := a.sidebarOpen
+	tt.Key(ui.Cmd, ui.KeyB)
+	if a.sidebarOpen == sidebarWasOpen {
+		t.Fatal("⌘B 应在源码预览中切换侧栏")
+	}
+	if id := mountedViewID(t, tt, ui.RoleTextField, editorLabel); id != editorID {
+		t.Fatalf("切换侧栏不应重建源码预览：%d → %d", editorID, id)
+	}
+	tt.Key(ui.Cmd, ui.KeyB)
+	a.publish()
+	tt.Frame()
+	if id := mountedViewID(t, tt, ui.RoleTextField, editorLabel); id != editorID {
+		t.Fatalf("unrelated update remounted the source preview: %d → %d", editorID, id)
+	}
 
 	// 4. 二进制文件应拒绝文本预览并给出提示
 	a.openFilePreview(binPath, 0)
+	a.publish()
 	tt.Frame()
 	binTab := a.activePanelTab()
 	if binTab == nil || binTab.FileErr == "" || !tt.HasText("二进制文件不支持内嵌文本预览") {
 		t.Fatalf("二进制文件应提示不支持文本预览，tab=%+v texts=%q", binTab, tt.Texts())
 	}
+}
+
+func TestFilePreviewEditorLocale(t *testing.T) {
+	previous := currentLang()
+	t.Cleanup(func() { setUILang(previous) })
+	a := newTestWorkbench()
+	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+	path := filepath.Join(t.TempDir(), "sample.go")
+	if err := os.WriteFile(path, []byte("package foo\n\nfunc Bar() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tt := ui.NewTester(a.view, 1200, 760)
+	t.Cleanup(func() { tt.SetLocale("") })
+	tt.SetLocale("en")
+	a.openFilePreview(path, 3)
+	a.publish()
+	tt.Frame()
+	tab := a.activePanelTab()
+	if tab == nil || tab.FileEditor == nil {
+		t.Fatal("source preview is missing")
+	}
+	ed := tab.FileEditor
+	buf := ed.Buffer
+	ed.Find("Bar")
+	ed.Refresh()
+	tt.Frame()
+	checkControls := func(find, copyLabel string) {
+		t.Helper()
+		if _, ok := tt.AccessByRole(ui.RoleTextField, find); !ok {
+			t.Errorf("editor Find field should be labeled %q", find)
+		}
+		node, ok := tt.AccessByRole(ui.RoleTextField, "sample.go")
+		if !ok {
+			t.Fatal("could not locate source editor")
+		}
+		r := node.Bounds
+		tt.RightClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
+		if menu := tt.Menu(); !slices.Contains(menu, copyLabel) {
+			t.Errorf("editor context menu should contain %q, got %q", copyLabel, menu)
+		}
+		tt.CloseMenu()
+	}
+	checkControls("Find", "Copy")
+	pos := ed.CursorPos()
+	terminalID := mountedViewID(t, tt, ui.RoleGroup, "Terminal")
+	tt.SetLocale("zh-Hans")
+	if tab.FileEditor != ed || ed.Buffer != buf || ed.CursorPos() != pos || ed.FindQuery().Text != "Bar" {
+		t.Fatal("switching locales should preserve editor state, buffer, cursor and search query")
+	}
+	if id := mountedViewID(t, tt, ui.RoleGroup, "Terminal"); id != terminalID {
+		t.Fatalf("switching locales remounted the sibling terminal: %d → %d", terminalID, id)
+	}
+	checkControls("查找", "复制")
 }
 
 func TestWebPreviewDrawerAndPortClick(t *testing.T) {
@@ -1844,7 +2145,7 @@ func TestWebPreviewDrawerAndPortClick(t *testing.T) {
 	attachFakeTerm(t, a, "s-1", "agent", "vite ready\n")
 
 	tt := ui.NewTester(a.view, 1240, 760)
-	if !tt.HasText(":3000 :5173") {
+	if _, ok := tt.Find(":3000 :5173"); !ok {
 		t.Fatalf("侧栏应保留 ':3000 :5173' 端口串文本，实际: %q", tt.Texts())
 	}
 
@@ -1865,6 +2166,7 @@ func TestWebPreviewDrawerAndPortClick(t *testing.T) {
 
 	// 支持同工作区多开第二个 Web Tab（例如 :3000）
 	a.openNewWebTab("http://127.0.0.1:3000")
+	a.publish()
 	tt.Frame()
 	if len(a.panelTabs["s-1"]) != 2 {
 		t.Fatalf("应允许同工作区多开 Web Tab，实际数量=%d", len(a.panelTabs["s-1"]))
@@ -2016,6 +2318,7 @@ func TestDemoAgentHiddenFromGUIAndDefaultAgents(t *testing.T) {
 	}
 
 	a.openCreate()
+	a.publish()
 	tt.Frame()
 	if strings.Contains(a.fAgent, "demo") {
 		t.Fatalf("新建弹窗默认 Agent 不应为 demo: %q", a.fAgent)

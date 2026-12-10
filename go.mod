@@ -8,7 +8,7 @@ require (
 	github.com/coder/websocket v1.8.15
 	github.com/creack/pty v1.1.24
 	github.com/ebitengine/purego v0.11.1
-	github.com/egoist/mygo v0.10.0
+	github.com/egoist/mygo v1.0.0-beta.9
 	github.com/flynn/noise v1.1.0
 	golang.org/x/term v0.47.0
 	rsc.io/qr v0.2.0

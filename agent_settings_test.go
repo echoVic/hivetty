@@ -92,6 +92,7 @@ func TestCommandPaletteAndSidebarGearOpenAgentSettings(t *testing.T) {
 		t.Fatalf("命令面板缺少 Agent 接入设置入口: %+v", items)
 	}
 	found.run()
+	a.publish()
 	tt.Frame()
 	if !a.fontOpen || a.settingsTab != 1 {
 		t.Fatalf("命令面板应打开 Agent 接入设置页，fontOpen=%v tab=%d", a.fontOpen, a.settingsTab)

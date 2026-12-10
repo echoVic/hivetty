@@ -1,4 +1,4 @@
-// Hivetty — 终端优先的轻量并行 agent 工作台（MyGo v0.10.0 native UI）。
+// Hivetty — 终端优先的轻量并行 agent 工作台（MyGo v1.0.0-beta.9 native UI）。
 //
 // 定位：开箱即用的原生工作区终端（多 Tab、递归分屏与统一 Panel Tab 架构），
 // 内置持久化 daemon（托管 PTY、关窗不中断、语义状态检测与会话恢复），
@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -32,6 +33,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/sfsymbols"
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -87,7 +89,7 @@ func parallelTerminalTheme() *terminal.Theme {
 	return parallelTerminalThemeFor(true)
 }
 
-func agentBadgeColor(name string) ui.Color {
+func agentBadgeColor(name string) style.Color {
 	return agentBadgeColorFor(darkPalette, name)
 }
 
@@ -102,8 +104,7 @@ func filterVisibleAgents(ags []client.Agent) []client.Agent {
 	return out
 }
 
-// app 是窗口状态的唯一权威来源。view 是它的纯函数：
-// MyGo 在主线程上每帧调用 view；从其他 goroutine 改状态必须经 a.update / mygo.RunOnMain。
+// app owns the window model. Background work posts mutations through update.
 type app struct {
 	cli        *client.Client
 	listenAddr string
@@ -118,11 +119,8 @@ type app struct {
 	workspaceOrder []string
 	agents         []client.Agent
 	selID          string
-	selRow         int
-	listSt         ui.ListState
-	groupedSelRow  int
-	groupedListSt  ui.ListState
-	openExternal   func(string) error
+
+	openExternal func(string) error
 
 	// 布局状态
 	sidebarOpen bool
@@ -151,39 +149,39 @@ type app struct {
 	termMatchIdx  int
 
 	// Diff 抽屉缓存与批注
-	diffMap        map[string]*client.Diff
-	diffFile       map[string]string
-	diffCwd        map[string]string
-	diffLoad       map[string]bool
-	diffStates     map[string]*parsedFileDiff
-	diffLayout     int
-	diffWrap       bool
-	diffFileList   ui.ListState
-	diffFileRow    int
+	diffMap      map[string]*client.Diff
+	diffFile     map[string]string
+	diffCwd      map[string]string
+	diffLoad     map[string]bool
+	diffRequests map[string]*diffRequest
+	diffStates   map[string]*parsedFileDiff
+	diffLayout   int
+	diffWrap     bool
+
 	diffFileFilter string
 	diffTreeView   bool
-	diffOutline    ui.OutlineState[string]
-	diffOutlineRow int
-	diffTreeSig    string
-	comments       map[string][]*diffComment
-	commentSeq     int
+
+	comments   map[string][]*diffComment
+	commentSeq int
 
 	// 新建 Worktree / Agent 工作区弹窗（⇧⌘N）
-	createOpen     bool
-	fKind          int
-	fName          string
-	fAgent         string
-	fBranch        string
-	fBaseBranch    string
-	fDir           string
-	fPrompt        string
-	fErr           string
-	fDirChecked    string
-	fDirProbing    string
-	fDirIsGit      bool
-	fDirRepoRoot   string
-	fDirBaseBranch string
-	fDirBranches   []string
+	createDialogGeneration uint64
+	createProbeGeneration  uint64
+	createOpen             bool
+	fKind                  int
+	fName                  string
+	fAgent                 string
+	fBranch                string
+	fBaseBranch            string
+	fDir                   string
+	fPrompt                string
+	fErr                   string
+	fDirChecked            string
+	fDirProbing            string
+	fDirIsGit              bool
+	fDirRepoRoot           string
+	fDirBaseBranch         string
+	fDirBranches           []string
 
 	// 工作区重命名弹窗（⇧⌘R）
 	renameOpen bool
@@ -196,17 +194,18 @@ type app struct {
 	lastLayoutJSON string
 
 	// 快速切换 / 命令面板（⌘P / ⇧⌘P）与通知历史
-	paletteOpen       bool
-	paletteQuery      string
-	paletteIdx        int
-	paletteScroll     ui.ScrollState
-	paletteNeedScroll bool
-	notifyOpen        bool
-	notifyHistory     []notifyRecord
+	paletteOpen   bool
+	paletteQuery  string
+	paletteIdx    int
+	paletteScroll *ui.ScrollState
+
+	notifyOpen    bool
+	notifyHistory []notifyRecord
 
 	// 内联二次确认（c.Now/c.After 驱动）
-	confirmMerge bool
-	confirmUntil time.Time
+	confirmMerge  bool
+	confirmUntil  time.Time
+	cancelConfirm func()
 
 	// daemon 版本：和应用版本不一致时提示升级（见 daemon_upgrade_ui.go）
 	// langChoice 是设置里选的界面语言：空表示跟随系统，否则 langZH / langEN（见 i18n.go）
@@ -229,9 +228,15 @@ type app struct {
 	connecting    bool
 	errMsg        string
 	pendingToasts []ui.Toast
-	// 无窗口（单测）时 a.update 投递的回调，由下一帧 view 在渲染 goroutine 中执行。
+	// Headless updates are drained by the mounted tester or its caller.
 	updateMu       sync.Mutex
 	pendingUpdates []func()
+	postedWin      *mygo.Window
+	postedContext  *ui.Context
+	uiCtx          *ui.Context
+	uiRevision     *ui.Signal[uint64]
+	uiLocale       *ui.Signal[string]
+	widgetBindings map[any]widgetBinding
 	prevStates     map[string]string
 	blockedNotify  map[string]time.Time
 	errorNotify    map[string]time.Time
@@ -261,8 +266,6 @@ type app struct {
 	remoteRelayKey string
 	remoteRelayFor string
 	remoteRelaySet bool
-	// 监听或中继还没就绪时，定时重新读取状态；这里记下一次读取的时间。
-	remoteNextPoll time.Time
 	// 一键部署中继的表单：是否展开、填的 Token 和域名、Token 能访问多个账号时选中的账号。
 	// remoteDeploySent 记下这次表单已经发出过部署，用来和 daemon 里上一次部署留下的结果区分开。
 	remoteDeployOpen    bool
@@ -287,37 +290,46 @@ type app struct {
 	themeMode        string
 	activeDark       bool
 	// 终端配色方案：termScheme 为空表示跟随外观，此时 scheme 为 nil。
-	termScheme        string
-	scheme            *loadedScheme
-	termSchemeOptions []string
-	diffCommitMsg     string
-	prModalOpen       bool
-	prModalWID        string
-	prTitle           string
-	prBase            string
-	prBody            string
-	prErr             string
-	prSubmitting      bool
-	prMap             map[string]*client.PRStatus
-	prCheckedAt       map[string]time.Time
-	prChecking        map[string]bool
-	detectedMRs       map[string][]reviewLink
+	termScheme         string
+	scheme             *loadedScheme
+	termSchemeOptions  []string
+	diffCommitMsg      string
+	prDialogGeneration uint64
+	prModalOpen        bool
+	prModalWID         string
+	prTitle            string
+	prBase             string
+	prBody             string
+	prErr              string
+	prSubmitting       bool
+	prMap              map[string]*client.PRStatus
+	prCheckedAt        map[string]time.Time
+	prChecking         map[string]bool
+	detectedMRs        map[string][]reviewLink
 
 	win    *mygo.Window
 	ctx    context.Context
 	cancel context.CancelFunc
 }
 
-// update 把 fn 投递到 UI 线程执行。无窗口时（单测）先排队，由下一帧 view 统一执行，
-// 避免后台 goroutine 直接改写 app 状态、与渲染并发读写 map。
+// update serializes background results with input events. Headless fixtures can
+// drain results directly, or let the mounted tester run the posted drain.
 func (a *app) update(fn func()) {
-	if a.win != nil {
-		a.win.Update(fn)
-		return
-	}
 	a.updateMu.Lock()
-	a.pendingUpdates = append(a.pendingUpdates, fn)
+	win, c := a.postedWin, a.postedContext
+	if win == nil {
+		a.pendingUpdates = append(a.pendingUpdates, fn)
+	}
 	a.updateMu.Unlock()
+	if win != nil {
+		win.Update(func() {
+			if !a.winClosed {
+				onUI(a, fn)()
+			}
+		})
+	} else if c != nil {
+		c.Post(a.runPendingUpdates)
+	}
 }
 
 func (a *app) runPendingUpdates() {
@@ -326,30 +338,38 @@ func (a *app) runPendingUpdates() {
 	a.pendingUpdates = nil
 	a.updateMu.Unlock()
 	for _, fn := range fns {
-		fn()
+		onUI(a, fn)()
 	}
 }
 
+func (a *app) addToast(toast ui.Toast) {
+	if a.uiCtx != nil {
+		a.uiCtx.AddToast(toast)
+		return
+	}
+	a.pendingToasts = append(a.pendingToasts, toast)
+}
+
 func (a *app) notify(message string) {
-	a.pendingToasts = append(a.pendingToasts, ui.Toast{ID: message, Title: message})
+	a.addToast(ui.Toast{ID: message, Title: message})
 }
 
 func (a *app) notifyErr(title string, err error) {
-	a.pendingToasts = append(a.pendingToasts, ui.Toast{
-		Title:       title,
-		Description: trErr(err),
-		Type:        "error",
-	})
+	a.addToast(ui.Toast{Title: title, Description: trErr(err), Type: "error"})
 }
 
 func (a *app) clearConfirm() {
+	if a.cancelConfirm != nil {
+		a.cancelConfirm()
+		a.cancelConfirm = nil
+	}
 	a.confirmMerge = false
 	a.confirmUntil = time.Time{}
 }
 
 // ── 状态表达 ──
 
-func stateColor(st string) ui.Color {
+func stateColor(st string) style.Color {
 	return stateColorFor(darkPalette, st)
 }
 
@@ -391,7 +411,7 @@ func statusLabel(st string) string {
 	}
 }
 
-func reviewMini(v string) (string, ui.Color) {
+func reviewMini(v string) (string, style.Color) {
 	return reviewMiniFor(darkPalette, v)
 }
 
@@ -549,6 +569,7 @@ func (a *app) connect() {
 			a.syncWorkspaceNotifications(ss)
 			a.recordStates(ss, false)
 			a.saveLayoutIfChanged()
+			a.refreshSidebarPRs()
 			a.scanAgentsAsync()
 		})
 		a.startPolling(ctx)
@@ -609,10 +630,7 @@ func (a *app) startPolling(ctx context.Context) {
 
 	doRefresh := func() {
 		ss, err := a.cli.ListWorkspaces()
-		if a.win == nil {
-			return
-		}
-		mygo.RunOnMain(func() {
+		a.update(func() {
 			if ctx.Err() != nil {
 				return
 			}
@@ -620,26 +638,23 @@ func (a *app) startPolling(ctx context.Context) {
 				if a.connOK {
 					a.connOK = false
 					a.errMsg = trErr(err)
-					a.win.Invalidate()
+
 				}
 				return
 			}
 			ss = applyWorkspaceOrder(ss, a.workspaceOrder)
-			changed := !a.connOK || a.errMsg != "" || !workspacesEqual(a.workspaces, ss)
 			a.connOK = true
 			a.errMsg = ""
 			a.workspaces = ss
 			a.workspaceOrder = workspaceIDs(ss)
 			if a.selID == "" && len(ss) > 0 {
 				a.selID = ss[0].ID
-				changed = true
 			}
 			a.syncWorkspaceNotifications(ss)
-			if !a.skipDial && a.cli != nil && a.win.IsFocused() {
+			if !a.skipDial && a.cli != nil && a.win != nil && a.win.IsFocused() {
 				if s := a.selWorkspace(); s != nil && s.UnreadCount > 0 {
 					sid := s.ID
 					s.UnreadCount = 0
-					changed = true
 					go func() {
 						if updated, mErr := a.cli.MarkWorkspaceRead(sid); mErr == nil {
 							a.update(func() { a.upsertWorkspace(updated) })
@@ -649,9 +664,7 @@ func (a *app) startPolling(ctx context.Context) {
 			}
 			a.recordStates(ss, true)
 			a.saveLayoutIfChanged()
-			if changed {
-				a.win.Invalidate()
-			}
+			a.refreshSidebarPRs()
 		})
 	}
 
@@ -774,13 +787,14 @@ func (a *app) recordStates(ss []client.Workspace, notifyBlocked bool) {
 		if notifyBlocked && s.AgentState == "blocked" && prev != "blocked" {
 			if now.Sub(a.blockedNotify[s.ID]) >= blockedCooldown {
 				a.blockedNotify[s.ID] = now
-				detail := tr("等待确认")
-				if s.StateReason.Detail != "" {
-					detail = trDaemon(s.StateReason.Detail)
+				detail := s.StateReason.Detail
+				message := trDaemon(detail)
+				if detail == "" {
+					detail, message = "等待确认", tr("等待确认")
 				}
-				a.notify(s.Name + tr(" 需要确认：") + detail)
+				a.notify(s.Name + tr(" 需要确认：") + message)
 				a.recordNotification(s.ID, "", s.Name, detail, now)
-				a.sendDesktopNotification(s.ID, s.Name, detail)
+				a.sendDesktopNotification(s.ID, s.Name, message)
 				if s.ID != a.selID {
 					a.markLocalUnread(s.ID, s.Name, detail)
 					if !a.skipDial && a.cli != nil {
@@ -796,13 +810,14 @@ func (a *app) recordStates(ss []client.Workspace, notifyBlocked bool) {
 		} else if notifyBlocked && s.AgentState == "error" && prev != "error" {
 			if now.Sub(a.errorNotify[s.ID]) >= blockedCooldown {
 				a.errorNotify[s.ID] = now
-				detail := tr("执行出错")
-				if s.StateReason.Detail != "" {
-					detail = trDaemon(s.StateReason.Detail)
+				detail := s.StateReason.Detail
+				message := trDaemon(detail)
+				if detail == "" {
+					detail, message = "执行出错", tr("执行出错")
 				}
-				a.notify(s.Name + tr(" 执行出错：") + detail)
+				a.notify(s.Name + tr(" 执行出错：") + message)
 				a.recordNotification(s.ID, "", s.Name, detail, now)
-				a.sendDesktopNotification(s.ID, s.Name, detail)
+				a.sendDesktopNotification(s.ID, s.Name, message)
 			}
 		}
 		a.prevStates[s.ID] = s.AgentState
@@ -983,44 +998,34 @@ func (a *app) openRenameCurrent() {
 	}
 }
 
-func (a *app) renameModal(c *ui.Context, t *ui.Theme) {
-	pal := a.dialogPalette()
-	winW, winH := c.Size()
-	maxW := max(float32(320), winW-40)
-	maxH := max(float32(280), winH-40)
-	shadowAlpha := float32(0.45)
-	if !pal.Dark {
-		shadowAlpha = 0.20
-	}
-	ui.Modal(c, &a.renameOpen, func() {
-		ui.Row(c).FillWidth().Padding(14, 18, 12, 18).Gap(8).AlignItems(ui.Center).
-			BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
-			ui.Text(c, tr("重命名工作区")).FontSize(15).FontWeight(uiWeightSemibold).Grow(1)
-			iconButton(c, "rn-close", iconClose, 12, 24, 24, tr("关闭"), tr("关闭 (Esc)"),
-				t.TextMuted, ui.Transparent, false, func() { a.renameOpen = false })
+func (a *app) renameModal(t *ui.Theme) {
+	c := ui.Current()
+	open, name := binding(a, &a.renameOpen), binding(a, &a.renameName)
+	a.trackOverlay(&a.renameOpen, nil)
+	ui.Dialog(open, func(panel ui.Element) {
+		maxWidth := func() float32 { return max(320, c.Size().Get().Width-40) }
+		panel.Style(style.Padding(0), style.Gap(0), style.Width(func() float32 { return min(420, maxWidth()) }), style.MaxWidth(maxWidth),
+			style.MaxHeight(func() float32 { return max(280, c.Size().Get().Height-40) }), style.Background(t.Surface),
+			style.BorderWidth(1), style.BorderColor(style.Palette.BorderStrong), style.Radius(radiusLg), style.Overflow(style.Clip),
+			style.Shadow(style.BoxShadow{Y: 18, Blur: 42, Color: style.LightDark(style.RGBA(0, 0, 0, 0.20), style.RGBA(0, 0, 0, 0.45))}))
+		close := onUI(a, func() { a.renameOpen = false })
+		ui.Row().Style(style.Width(style.Fill), style.Padding(14, 18, 12, 18), style.Gap(8), style.Align(style.Center), style.BorderColor(t.Border), style.BorderWidth(0, 0, 1, 0)).Children(func() {
+			ui.Text(a.localeText("重命名工作区")).Style(style.FontSize(15), style.FontWeight(style.Weight(uiWeightSemibold)), style.Grow(1))
+			ui.ButtonBase().Key("rn-close").Label(a.localeText("关闭")).Tooltip(a.localeText("关闭 (Esc)")).OnClick(close).
+				Style(style.Width(24), style.Height(24), style.Align(style.Center), style.Justify(style.Center), style.Hover(style.Background(t.SurfaceHover))).
+				Children(func() { renderUIIcon(iconClose, 12, t.TextMuted) })
 		})
-		ui.Column(c).FillWidth().Padding(14, 18, 14, 18).Gap(10).Children(func() {
-			in := ui.TextInput(c.Key("rn-name"), &a.renameName).
-				Placeholder(tr("输入工作区名称…")).AutoFocus().FillWidth()
-			if in.Submitted() {
-				a.submitRename()
-			}
-			if a.renameErr != "" {
-				ui.Text(c, a.renameErr).FontSize(12).TextColor(ui.Hex(pal.Danger))
-			}
+		ui.Column().Style(style.Width(style.Fill), style.Padding(14, 18, 14, 18), style.Gap(10)).Children(func() {
+			ui.TextInput(name).Placeholder(a.localeText("输入工作区名称…")).OnSubmit(onUI(a, a.submitRename)).
+				Key("rn-name").AutoFocus().Style(style.Width(style.Fill))
+			message := func() string { a.observe(); return a.renameErr }
+			ui.Text(message).Hidden(func() bool { return message() == "" }).Style(style.FontSize(12), style.TextColor(t.Danger))
 		})
-		ui.Row(c).FillWidth().Padding(10, 18, 12, 18).Gap(8).Justify(ui.End).
-			Background(ui.Hex(pal.SidebarBg)).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
-			ui.Button(c.Key("rn-cancel"), tr("取消")).OnClick(func() {
-				a.renameOpen = false
-			})
-			ui.PrimaryButton(c.Key("rn-save"), tr("保存")).
-				Disabled(strings.TrimSpace(a.renameName) == "").
-				OnClick(a.submitRename)
+		ui.Row().Style(style.Width(style.Fill), style.Padding(10, 18, 12, 18), style.Gap(8), style.Justify(style.End), style.Background(t.Background), style.BorderColor(t.Border), style.BorderWidth(1, 0, 0, 0)).Children(func() {
+			ui.Button(a.localeText("取消")).Key("rn-cancel").OnClick(close)
+			ui.PrimaryButton(a.localeText("保存")).Key("rn-save").Disabled(func() bool { return strings.TrimSpace(name.Get()) == "" }).OnClick(onUI(a, a.submitRename))
 		})
-	}).Padding(0).Gap(0).Width(min(420, maxW)).MaxWidth(maxW).MaxHeight(maxH).
-		Background(ui.Hex(pal.Surface)).Border(1, ui.Hex(pal.BorderStrong)).
-		Radius(radiusLg).Clip().NoShadow().Shadow(0, 18, 42, 0, ui.RGBA(0, 0, 0, shadowAlpha))
+	})
 }
 
 func (a *app) submitRename() {
@@ -1313,12 +1318,14 @@ var (
 	brandMarkLight = ui.MustParseSVG(brandMarkLightSVG)
 )
 
-func logoMark(c *ui.Context, size float32) {
-	img := brandMark
-	if t := c.Theme(); t != nil && !t.Dark {
-		img = brandMarkLight
-	}
-	ui.Image(c, img).Size(size, size)
+func logoMark(size float32) {
+	c := ui.Current()
+	ui.Image(func() ui.ImageSource {
+		if !c.Theme().Dark {
+			return brandMarkLight
+		}
+		return brandMark
+	}).Style(style.Width(size), style.Height(size))
 }
 
 func svgIcon(shapes string) *ui.SVG {
@@ -1375,202 +1382,264 @@ var (
 	iconGitDiff      = uiIcon{sf: "plus.forwardslash.minus", svg: svgGitDiff}
 )
 
-func renderUIIcon(c *ui.Context, ic uiIcon, size float32, col ui.Color) {
-	sfsymbols.Symbol(c, ic.sf).Size(size).Color(col).Weight(sfsymbols.Medium).Fallback(ic.svg)
+func renderUIIcon(ic uiIcon, size float32, col style.Color) {
+	sfsymbols.Symbol(ic.sf).Size(size).Color(col).Weight(sfsymbols.Medium).Fallback(ic.svg)
 }
 
-func iconButton(c *ui.Context, key string, ic uiIcon, iconSize, w, h float32, label, tip string, fg, bg ui.Color, disabled bool, onClick func()) ui.Element {
-	btn := ui.ButtonBase(c.Key(key)).Size(w, h).Radius(radiusSm).Center().TextColor(fg).Label(label).Tooltip(tip)
-	if disabled {
-		btn.Disabled(true)
+func iconButton(key string, ic uiIcon, iconSize, w, h float32, label, tip string, fg, bg style.Color, disabled bool, onClick func()) ui.Element {
+	attrs := []style.Attr{style.Width(w), style.Height(h), style.Radius(radiusSm), style.Align(style.Center), style.Justify(style.Center), style.TextColor(fg), style.Background(bg)}
+	if bg == style.Transparent && !disabled {
+		attrs = append(attrs, style.Hover(style.Background(style.Palette.SurfaceHover)))
 	}
-	if bg != ui.Transparent {
-		btn.Background(bg)
-	} else if !disabled && btn.Hovered() {
-		if th := c.Theme(); th != nil {
-			btn.Background(th.SurfaceHover)
-		}
-	}
-	btn.Children(func() { renderUIIcon(c, ic, iconSize, fg) })
-	if btn.Clicked() {
-		onClick()
+	btn := ui.ButtonBase().Key(key).Style(attrs...).Label(label).Tooltip(tip).Disabled(disabled)
+	btn.Children(func() { renderUIIcon(ic, iconSize, fg) })
+	if onClick != nil {
+		btn.OnClick(onClick)
 	}
 	return btn
 }
 
 // ── 主视图 ──
 
-func (a *app) view(c *ui.Context) {
-	a.runPendingUpdates()
-	isDark := a.resolveDarkMode(c)
-	t := parallelThemeFor(isDark)
-	c.SetTheme(t)
+func (a *app) view() {
+	c := ui.Current()
+	a.ensureSignals()
+	a.uiCtx = c
+	a.updateMu.Lock()
+	a.postedContext = c
+	a.updateMu.Unlock()
+	ui.OnCleanup(func() {
+		a.clearConfirm()
+		a.uiCtx = nil
+		a.updateMu.Lock()
+		a.postedContext = nil
+		a.updateMu.Unlock()
+	})
 
 	a.leftSize = clampSidebarWidth(a.leftSize)
-
-	// 在 UI 主线程安全排空异步入队的 Toast。
+	if a.skipDial {
+		a.uiLocale = ui.NewSignal(currentLang())
+	}
+	light, dark := parallelThemeFor(false), parallelThemeFor(true)
+	ui.Watch(func() string { a.observe(); return normalizeThemeMode(a.themeMode) }, func(mode, _ string) {
+		switch mode {
+		case themeModeLight:
+			c.SetTheme(light)
+		case themeModeDark:
+			c.SetTheme(dark)
+		default:
+			c.SetThemes(light, dark)
+		}
+	})
+	ui.Watch(func() bool { return c.Theme().Dark }, func(dark, _ bool) {
+		a.activeDark = dark
+		a.applyTerminalThemeAll()
+		a.publish()
+	})
+	ui.Watch(c.Locale, func(locale, _ string) {
+		if locale != "" {
+			a.syncUILocale(locale)
+			a.publish()
+		}
+	})
+	ui.Watch(func() string { a.observe(); return a.palette().Bg }, func(bg, _ string) {
+		if a.win != nil {
+			_ = a.win.SetBackgroundColor(bg)
+		}
+	})
 	for _, toast := range a.pendingToasts {
 		c.AddToast(toast)
 	}
-	a.pendingToasts = a.pendingToasts[:0]
+	a.pendingToasts = nil
+	c.Post(a.runPendingUpdates)
 
-	// 二次确认到期自动复位（c.Now/c.After 驱动，兼容 Tester 虚拟时钟）。
-	if a.confirmMerge && !a.confirmUntil.IsZero() {
-		if rem := a.confirmUntil.Sub(c.Now()); rem <= 0 {
-			a.clearConfirm()
-		} else {
-			c.After(rem)
-		}
-	}
-
-	a.registerShortcuts(c)
-
-	// 主窗口跟随终端配色方案，下面的弹窗跟随外观主题（t）。
-	mt := a.mainTheme(t)
-	ui.Themed(c, mt).Fill().Children(func() {
-		if a.sidebarOpen {
-			sp := ui.Split(c.Key("main-split"), &a.leftSize,
-				func() { a.sidebar(c, mt) },
-				func() { a.rightColumn(c, mt) },
-			).SplitReset(sidebarDefaultWidth).Fill()
-			if sp.Changed() {
-				a.leftSize = clampSidebarWidth(a.leftSize)
-				a.saveLayoutIfChanged()
-			}
-		} else {
-			a.rightColumn(c, mt)
-		}
+	a.registerShortcuts()
+	a.trackOverlay(&a.notifyOpen, nil)
+	t := &ui.Theme{Background: style.Palette.Background, Surface: style.Palette.Surface, SurfaceHover: style.Palette.SurfaceHover,
+		Text: style.Palette.Text, TextMuted: style.Palette.TextMuted, Border: style.Palette.Border, Accent: style.Palette.Accent,
+		Warning: style.Palette.Warning, Danger: style.Palette.Danger, Success: style.Palette.Success, Radius: radiusMd}
+	mainTheme := func() *ui.Theme { a.observe(); return a.mainTheme(c.Theme()) }
+	ui.Themed(mainTheme).Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		open := binding(a, &a.sidebarOpen)
+		width := binding(a, &a.leftSize)
+		ui.Row().Key("main-split").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			ui.Box().Hidden(func() bool { return !open.Get() }).Style(style.Width(func() float32 { return width.Get() }), style.Height(style.Fill), style.NoShrink(true)).Children(func() {
+				a.sidebar(t)
+			})
+			a.sidebarDivider(open)
+			a.rightColumn(t)
+		})
 	})
 
-	if a.createOpen {
-		a.newWorkspaceModal(c, t)
-	}
-	if a.renameOpen {
-		a.renameModal(c, t)
-	}
-	if a.paletteOpen {
-		a.commandPaletteModal(c, t)
-	}
-	if a.fontOpen {
-		a.fontSettingsModal(c, t)
-	}
-	if a.prModalOpen {
-		a.prCreateModal(c, t)
-	}
-
-	a.daemonUpgradeDialog(c)
-
-	switch ui.AlertDialog(c, &a.dirtyArchiveOpen,
-		tr("Worktree 有未提交改动，无法归档"),
-		a.dirtyArchiveMsg,
-		tr("取消"), tr("查看 Diff 评审"), tr("仅关闭，保留 Worktree"),
-	) {
-	case 2:
-		wid := a.dirtyArchiveWID
-		a.dirtyArchiveWID = ""
-		a.dirtyArchiveMsg = ""
-		a.closeWorkspaceKeepingWorktree(wid)
-	case 1:
-		wid := a.dirtyArchiveWID
-		a.dirtyArchiveWID = ""
-		a.dirtyArchiveMsg = ""
-		if wid != "" && a.findWorkspace(wid) != nil {
-			a.selectWorkspace(wid)
-			a.invalidateDiff(wid)
-			a.openDiffTab(wid)
-		}
-	case 0, ui.AlertDismissed:
-		a.dirtyArchiveWID = ""
-		a.dirtyArchiveMsg = ""
-	}
+	a.newWorkspaceModal(t)
+	a.renameModal(t)
+	a.commandPaletteModal(t)
+	a.fontSettingsModal(t)
+	a.prCreateModal(t)
+	a.daemonUpgradeDialog()
+	a.dirtyArchiveAlert()
 }
 
-func (a *app) registerShortcuts(c *ui.Context) {
-	c.OnWindowShortcut(ui.Cmd, ui.KeyB, func() {
+func (a *app) sidebarDivider(open *ui.Signal[bool]) {
+	var pressX, start float32
+	dragging := false
+	resize := func(width float32) {
+		a.leftSize = clampSidebarWidth(width)
+		a.publish()
+	}
+	ui.Box().Hidden(func() bool { return !open.Get() }).Key("sidebar-divider").Focusable().Role(ui.RoleSplitter).Label(a.localeText("切换工作区栏")).
+		Style(style.Width(4), style.NoShrink(true), style.Height(style.Fill), style.Cursor(style.CursorResizeEW), style.Hover(style.Background(style.Palette.Accent))).
+		OnKey(func(ev ui.KeyEvent) bool {
+			switch ev.Key {
+			case ui.KeyLeft:
+				resize(a.leftSize - 10)
+			case ui.KeyRight:
+				resize(a.leftSize + 10)
+			default:
+				return false
+			}
+			a.saveLayoutIfChanged()
+			return true
+		}).OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button != 0 {
+				return
+			}
+			if ev.Clicks == 2 {
+				resize(sidebarDefaultWidth)
+				a.saveLayoutIfChanged()
+				return
+			}
+			pressX, start, dragging = ev.Window.X, a.leftSize, true
+		case ui.PointerMove:
+			if dragging {
+				resize(start + ev.Window.X - pressX)
+			}
+		case ui.PointerRelease, ui.PointerCancel:
+			if dragging {
+				dragging = false
+				a.saveLayoutIfChanged()
+			}
+		}
+	})
+}
+
+func (a *app) dirtyArchiveAlert() {
+	clear := func() {
+		a.dirtyArchiveWID, a.dirtyArchiveMsg = "", ""
+	}
+	open := binding(a, &a.dirtyArchiveOpen)
+	a.trackOverlay(&a.dirtyArchiveOpen, clear)
+	ui.Show(open.Get, func() {
+		ui.AlertDialog(open, a.localeText("Worktree 有未提交改动，无法归档"), func() string { a.observe(); return a.dirtyArchiveMsg },
+			ui.AlertButton{Label: tr("取消"), OnClick: onUI(a, clear)},
+			ui.AlertButton{Label: tr("查看 Diff 评审"), OnClick: onUI(a, func() {
+				wid := a.dirtyArchiveWID
+				clear()
+				if wid != "" && a.findWorkspace(wid) != nil {
+					a.selectWorkspace(wid)
+					a.invalidateDiff(wid)
+					a.openDiffTab(wid)
+				}
+			})},
+			ui.AlertButton{Label: tr("仅关闭，保留 Worktree"), Destructive: true, OnClick: onUI(a, func() {
+				wid := a.dirtyArchiveWID
+				clear()
+				a.closeWorkspaceKeepingWorktree(wid)
+			})},
+		)
+	})
+}
+
+func (a *app) registerShortcuts() {
+	shortcut := func(mods ui.Modifiers, key ui.Key, fn func()) { ui.Shortcut(mods, key, onUI(a, fn)) }
+
+	shortcut(ui.Cmd, ui.KeyB, func() {
 		a.sidebarOpen = !a.sidebarOpen
 		a.saveLayoutIfChanged()
 	})
-	c.OnWindowShortcut(ui.Cmd, ui.KeyComma, func() {
+	shortcut(ui.Cmd, ui.KeyComma, func() {
 		a.openFontModal()
 	})
 	// ⌘= / ⌘- / ⌘0 是菜单项的快捷键，macOS 会先交给菜单，这里不重复绑。
 	// 带 Shift 的 ⌘+ 菜单项表达不了（一个菜单项只有一个快捷键），以前靠终端组件自己的
 	// 按键绑定；现在组件的缩放不接了（见 onTerminalZoom），所以单独绑这一个。
-	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyEqual, func() {
+	shortcut(ui.Cmd|ui.Shift, ui.KeyEqual, func() {
 		a.applyTermZoom(terminal.Zoom{Steps: 1})
 	})
-	c.OnWindowShortcut(ui.Cmd, ui.KeyP, func() {
+	shortcut(ui.Cmd, ui.KeyP, func() {
 		a.openCommandPalette()
 	})
-	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyP, func() {
+	shortcut(ui.Cmd|ui.Shift, ui.KeyP, func() {
 		a.openCommandPalette()
 	})
-	c.OnWindowShortcut(ui.Cmd, ui.KeyD, func() {
+	shortcut(ui.Cmd, ui.KeyD, func() {
 		a.splitFocusedPane(splitHorizontal)
 	})
-	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyD, func() {
+	shortcut(ui.Cmd|ui.Shift, ui.KeyD, func() {
 		a.splitFocusedPane(splitVertical)
 	})
-	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyEnter, func() {
+	shortcut(ui.Cmd|ui.Shift, ui.KeyEnter, func() {
 		a.togglePaneZoom()
 	})
-	c.OnWindowShortcut(ui.Alt|ui.Cmd, ui.KeyLeft, func() {
+	shortcut(ui.Alt|ui.Cmd, ui.KeyLeft, func() {
 		a.focusPaneDirection(-1, 0)
 	})
-	c.OnWindowShortcut(ui.Alt|ui.Cmd, ui.KeyRight, func() {
+	shortcut(ui.Alt|ui.Cmd, ui.KeyRight, func() {
 		a.focusPaneDirection(1, 0)
 	})
-	c.OnWindowShortcut(ui.Alt|ui.Cmd, ui.KeyUp, func() {
+	shortcut(ui.Alt|ui.Cmd, ui.KeyUp, func() {
 		a.focusPaneDirection(0, -1)
 	})
-	c.OnWindowShortcut(ui.Alt|ui.Cmd, ui.KeyDown, func() {
+	shortcut(ui.Alt|ui.Cmd, ui.KeyDown, func() {
 		a.focusPaneDirection(0, 1)
 	})
-	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyG, func() {
+	shortcut(ui.Cmd|ui.Shift, ui.KeyG, func() {
 		a.toggleDiffTab()
 	})
-	c.OnWindowShortcut(ui.Cmd, ui.KeyN, func() {
+	shortcut(ui.Cmd, ui.KeyN, func() {
 		a.quickNewWorkspace()
 	})
-	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyN, func() {
+	shortcut(ui.Cmd|ui.Shift, ui.KeyN, func() {
 		a.openCreate()
 	})
-	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyU, func() {
+	shortcut(ui.Cmd|ui.Shift, ui.KeyU, func() {
 		a.jumpToLatestUnread()
 	})
-	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyR, func() {
+	shortcut(ui.Cmd|ui.Shift, ui.KeyR, func() {
 		a.openRenameCurrent()
 	})
-	c.OnWindowShortcut(ui.Cmd, ui.KeyT, func() {
+	shortcut(ui.Cmd, ui.KeyT, func() {
 		if s := a.selWorkspace(); s != nil {
 			a.addShellTab(s.ID)
 		}
 	})
-	c.OnWindowShortcut(ui.Cmd, ui.KeyW, func() {
+	shortcut(ui.Cmd, ui.KeyW, func() {
 		a.closeActivePaneOrTab()
 	})
-	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyBracketLeft, func() {
+	shortcut(ui.Cmd|ui.Shift, ui.KeyBracketLeft, func() {
 		a.switchTabDelta(-1)
 	})
-	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyBracketRight, func() {
+	shortcut(ui.Cmd|ui.Shift, ui.KeyBracketRight, func() {
 		a.switchTabDelta(1)
 	})
-	c.OnWindowShortcut(ui.Cmd, ui.KeyBracketLeft, func() {
+	shortcut(ui.Cmd, ui.KeyBracketLeft, func() {
 		a.focusPaneDelta(-1)
 	})
-	c.OnWindowShortcut(ui.Cmd, ui.KeyBracketRight, func() {
+	shortcut(ui.Cmd, ui.KeyBracketRight, func() {
 		a.focusPaneDelta(1)
 	})
-	c.OnWindowShortcut(ui.Cmd, ui.KeyBackslash, func() {
+	shortcut(ui.Cmd, ui.KeyBackslash, func() {
 		a.splitFocusedPane(splitHorizontal)
 	})
-	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyBackslash, func() {
+	shortcut(ui.Cmd|ui.Shift, ui.KeyBackslash, func() {
 		a.splitFocusedPane(splitVertical)
 	})
-	c.OnWindowShortcut(ui.Cmd, ui.KeyR, func() {
+	shortcut(ui.Cmd, ui.KeyR, func() {
 		a.refreshAll()
 	})
-	c.OnWindowShortcut(ui.Cmd, ui.KeyF, func() {
+	shortcut(ui.Cmd, ui.KeyF, func() {
 		if a.activeTerminal() != nil {
 			a.termFinding = true
 		} else if pt := a.activePanelTab(); pt != nil {
@@ -1595,7 +1664,7 @@ func (a *app) registerShortcuts(c *ui.Context) {
 	})
 	for i := range 9 {
 		idx := i
-		c.OnWindowShortcut(ui.Cmd, ui.Key1+ui.Key(idx), func() {
+		shortcut(ui.Cmd, ui.Key1+ui.Key(idx), func() {
 			if idx < len(a.workspaces) {
 				a.selectWorkspace(a.workspaces[idx].ID)
 			}
@@ -1603,290 +1672,344 @@ func (a *app) registerShortcuts(c *ui.Context) {
 	}
 }
 
-func (a *app) titleBarQuickControls(c *ui.Context, t *ui.Theme) {
-	pal := a.palette()
-	sbBg := ui.Transparent
-	sbFg := t.TextMuted
-	if a.sidebarOpen {
-		sbBg = ui.Hex(pal.SurfaceHov)
-		sbFg = ui.Hex(pal.Text)
-	}
-	iconButton(c, "tb-sidebar", iconSidebar, 14, 26, 26, tr("切换工作区栏"), tr("展开/收起工作区栏 ⌘B"),
-		sbFg, sbBg, false, func() {
-			a.sidebarOpen = !a.sidebarOpen
-			a.saveLayoutIfChanged()
-		})
+func (a *app) titleBarQuickControls(t *ui.Theme) {
+	a.titleBarControls(t, func() bool {
+		a.observe()
+		return !a.sidebarOpen && a.connOK && a.selWorkspace() != nil
+	})
+}
 
-	if a.sidebarOpen {
-		grpBg := ui.Transparent
-		grpFg := t.TextMuted
+func (a *app) titleBarControls(t *ui.Theme, active func() bool) {
+	open := binding(a, &a.sidebarOpen)
+	button := func(key string, icon uiIcon, label, tip string, click func()) ui.Element {
+		btn := ui.ButtonBase().Key(key).Label(a.localeText(label)).Tooltip(a.localeText(tip)).OnClick(onUI(a, click)).
+			Style(style.Width(26), style.Height(26), style.Radius(radiusSm), style.Align(style.Center), style.Justify(style.Center), style.Hover(style.Background(t.SurfaceHover)))
+		btn.Children(func() { renderUIIcon(icon, 14, t.TextMuted) })
+		return btn
+	}
+	button("tb-sidebar", iconSidebar, "切换工作区栏", "展开/收起工作区栏 ⌘B", func() {
+		a.sidebarOpen = !a.sidebarOpen
+		a.saveLayoutIfChanged()
+	}).Style(style.Background(func() style.Color {
+		if open.Get() {
+			return t.SurfaceHover
+		}
+		return style.Transparent
+	}))
+	button("tb-repo-group", iconGroup, "按仓库分组", "切换侧栏平铺 / 按仓库分组", a.toggleSidebarGrouped).
+		Hidden(func() bool { return !open.Get() }).Style(style.Background(func() style.Color {
+		a.observe()
 		if a.sidebarGrouped {
-			grpBg = ui.Hex(pal.SurfaceHov)
-			grpFg = ui.Hex(pal.Accent)
+			return t.SurfaceHover
 		}
-		iconButton(c, "tb-repo-group", iconGroup, 13, 26, 26, tr("按仓库分组"), tr("切换侧栏平铺 / 按仓库分组"),
-			grpFg, grpBg, false, a.toggleSidebarGrouped)
-	}
+		return style.Transparent
+	}))
+	button("tb-new", iconPlus, "新建工作区", "秒开新终端工作区 ⌘N", a.quickNewWorkspace).
+		Disabled(func() bool { a.observe(); return !a.connOK })
 
-	iconButton(c, "tb-new", iconPlus, 14, 26, 26, tr("新建工作区"), tr("秒开新终端工作区 ⌘N"),
-		t.TextMuted, ui.Transparent, !a.connOK, a.quickNewWorkspace)
-
-	unread := a.totalUnread()
-	var bellEl ui.Element
-	if unread == 0 {
-		bellEl = iconButton(c, "tb-unread", iconBell, 14, 26, 26, tr("通知历史"), tr("查看通知历史（⇧⌘U 跳到未读）"),
-			t.TextMuted, ui.Transparent, false, func() { a.notifyOpen = !a.notifyOpen })
-	} else {
-		bellBtn := ui.ButtonBase(c.Key("tb-unread")).Height(26).Padding(0, 8, 0, 7).Gap(4).Radius(radiusSm).Center().
-			Background(ui.Hex(pal.NotifyBg)).TextColor(ui.Hex(pal.Notify)).
-			Label(fmt.Sprintf("🔔 %d", unread)).Tooltip(tr("查看通知历史（⇧⌘U 跳到未读）"))
-		bellBtn.Children(func() {
-			renderUIIcon(c, iconBellBadge, 13, ui.Hex(pal.Notify))
-			ui.Textf(c, "%d", unread).FontSize(11).FontWeight(uiWeightSemibold).FontFeatures("tnum")
-		})
-		if bellBtn.Clicked() {
-			a.notifyOpen = !a.notifyOpen
+	unread := ui.NewMemo(func() int { a.observe(); return a.totalUnread() })
+	bell := ui.ButtonBase().Key("tb-unread").Label(func() string {
+		if count := unread.Get(); count > 0 {
+			return fmt.Sprintf("🔔 %d", count)
 		}
-		bellEl = bellBtn
-	}
-	ui.Popover(c, bellEl, &a.notifyOpen, func() {
-		a.notifyPopoverContent(c, t)
-	})
-}
-
-func (a *app) rightColumn(c *ui.Context, t *ui.Theme) {
-	pal := a.palette()
-	cur := a.selWorkspace()
-	ui.Column(c).Fill().Background(ui.Hex(pal.Bg)).Children(func() {
-		// 非终端状态且侧栏收起时，保留透明顶栏用于避让红绿灯、拖拽窗口和展开侧栏；
-		// 进入终端后顶部高度全部交给终端标签栏（38px，与左侧栏红绿灯行齐平）。
-		if (!a.connOK || cur == nil) && !a.sidebarOpen {
-			bar := c.TitleBar()
-			leftPad := float32(12)
-			if bar.Left > 0 {
-				leftPad = bar.Left + 8
-			}
-			ui.Row(c).FillWidth().Height(titleBarHeight).Shrink(0).
-				Padding(0, 12, 0, leftPad).Gap(8).AlignItems(ui.Center).
-				DragWindow().Children(func() {
-				a.titleBarQuickControls(c, t)
-			})
-		}
-
-		ui.Box(c).Grow(1).FillWidth().Children(func() {
-			a.mainArea(c, t)
-		})
-	})
-}
-
-func (a *app) sidebar(c *ui.Context, t *ui.Theme) {
-	pal := a.palette()
-	bar := c.TitleBar()
-	leftPad := float32(10)
-	if bar.Left > 0 {
-		leftPad = bar.Left + 8
-	}
-
-	ui.Column(c).FillHeight().Background(ui.Hex(pal.SidebarBg)).
-		BorderWidth(0, 1, 0, 0).BorderColor(t.Border).Children(func() {
-		// 统一窗口顶部左半边：红绿灯安全区 + 极简图标按钮
-		ui.Row(c).FillWidth().Height(titleBarHeight).Shrink(0).
-			Padding(0, 8, 0, leftPad).Gap(4).AlignItems(ui.Center).
-			DragWindow().Children(func() {
-			ui.Spacer(c)
-			a.titleBarQuickControls(c, t)
-		})
-
-		if len(a.workspaces) == 0 {
-			ui.Column(c).Grow(1).FillWidth().Center().Gap(8).Children(func() {
-				if a.connecting {
-					ui.Spinner(c)
-					ui.Text(c, tr("启动工作区中…")).FontSize(12).TextColor(t.TextMuted)
-				} else {
-					ui.Text(c, tr("暂无工作区")).FontSize(13).TextColor(t.TextMuted)
-					ui.Button(c.Key("sb-empty-new"), tr("＋ 新建工作区")).Height(28).
-						Disabled(!a.connOK).OnClick(a.quickNewWorkspace)
-					if len(a.savedSessions) > 0 {
-						ui.Button(c.Key("sb-empty-restore"), trf("↺ 恢复上次会话 (%d)", len(a.savedSessions))).Height(28).
-							Disabled(!a.connOK || a.restoringSession).OnClick(a.restoreSavedSessionAction)
-					}
+		return a.localeText("通知历史")()
+	}).Tooltip(a.localeText("查看通知历史（⇧⌘U 跳到未读）")).
+		Style(style.Height(26), style.MinWidth(26), style.Padding(0, 6), style.Gap(4), style.Align(style.Center), style.Justify(style.Center), style.Radius(radiusSm),
+			style.Background(func() style.Color {
+				a.observe()
+				if unread.Get() > 0 {
+					return style.Hex(a.palette().NotifyBg)
 				}
+				return style.Transparent
+			}), style.Hover(style.Background(t.SurfaceHover)))
+	bell.Children(func() {
+		ui.DynamicOn(func() bool { return unread.Get() != 0 }, func(badged bool) {
+			if badged {
+				renderUIIcon(iconBellBadge, 13, t.Accent)
+			} else {
+				renderUIIcon(iconBell, 14, t.TextMuted)
+			}
+		})
+		ui.Text(func() string { return fmt.Sprint(unread.Get()) }).Hidden(func() bool { return unread.Get() == 0 }).
+			Style(style.FontSize(11), style.FontWeight(style.Weight(uiWeightSemibold)), style.FontFeatures("tnum"), style.TextColor(t.Accent))
+	})
+	bellOpen := binding(a, &a.notifyOpen)
+	bell.OnClick(onUI(a, func() { a.notifyOpen = !a.notifyOpen }))
+	ui.Show(active, func() {
+		ui.Popover(bell, bellOpen, func(panel ui.Element) {
+			a.notifyPopoverContent(t, func() { a.notifyOpen = false })
+		})
+	})
+}
+
+func titleBarPadding(c *ui.Context, fallback, right float32) func() style.Edges {
+	return func() style.Edges {
+		left := c.TitleBar().Get().Left
+		if left > 0 {
+			return style.Pad(0, right, 0, left+8)
+		}
+		return style.Pad(0, right, 0, fallback)
+	}
+}
+
+func (a *app) rightColumn(t *ui.Theme) {
+	c := ui.Current()
+	ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Background(t.Background)).Children(func() {
+		ui.Show(func() bool { a.observe(); return (!a.connOK || a.selWorkspace() == nil) && !a.sidebarOpen }, func() {
+			ui.Row().Style(style.Width(style.Fill), style.Height(titleBarHeight), style.NoShrink(true), style.Padding(titleBarPadding(c, 12, 12)), style.Gap(8), style.Align(style.Center)).
+				DragWindow().Children(func() { a.titleBarControls(t, func() bool { return true }) })
+		})
+		ui.Box().Style(style.Grow(1), style.Width(style.Fill)).Children(func() { a.mainArea(t) })
+	})
+}
+
+func (a *app) sidebar(t *ui.Theme) {
+	c := ui.Current()
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(func() style.Color { a.observe(); return style.Hex(a.palette().SidebarBg) }), style.BorderColor(t.Border), style.BorderWidth(0, 1, 0, 0)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Height(titleBarHeight), style.NoShrink(true), style.Padding(titleBarPadding(c, 10, 8)), style.Gap(4), style.Align(style.Center)).DragWindow().Children(func() {
+			ui.Spacer()
+			a.titleBarControls(t, binding(a, &a.sidebarOpen).Get)
+		})
+		ui.DynamicOn(func() int {
+			a.observe()
+			switch {
+			case len(a.workspaces) == 0:
+				return 0
+			case a.sidebarGrouped:
+				return 1
+			default:
+				return 2
+			}
+		}, func(kind int) {
+			if kind == 0 {
+				a.emptySidebar(t)
+				return
+			}
+			a.workspaceList(t, kind == 1)
+		})
+		a.sidebarFooter(t)
+	})
+}
+
+func (a *app) emptySidebar(t *ui.Theme) {
+	ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {
+		ui.Show(func() bool { a.observe(); return a.connecting }, func() {
+			ui.Spinner()
+			ui.Text(a.localeText("启动工作区中…")).Style(style.FontSize(12), style.TextColor(t.TextMuted))
+		}, func() {
+			ui.Text(a.localeText("暂无工作区")).Style(style.FontSize(13), style.TextColor(t.TextMuted))
+			ui.Button(a.localeText("＋ 新建工作区")).Key("sb-empty-new").Style(style.Height(28)).
+				Disabled(func() bool { a.observe(); return !a.connOK }).OnClick(onUI(a, a.quickNewWorkspace))
+			ui.Show(func() bool { a.observe(); return len(a.savedSessions) > 0 }, func() {
+				ui.Button(func() string { a.observe(); return trf("↺ 恢复上次会话 (%d)", len(a.savedSessions)) }).Key("sb-empty-restore").Style(style.Height(28)).
+					Disabled(func() bool { a.observe(); return !a.connOK || a.restoringSession }).OnClick(onUI(a, a.restoreSavedSessionAction))
 			})
-		} else if a.sidebarGrouped {
+		})
+	})
+}
+
+type workspaceListItem struct {
+	key, sid, label string
+	header          bool
+}
+
+func (a *app) workspaceList(t *ui.Theme, grouped bool) {
+	items := ui.NewMemoFunc(func() []workspaceListItem {
+		a.observe()
+		if grouped {
 			rows := buildGroupedSidebarRows(a.workspaces, a.collapsedRepos)
-			a.groupedSelRow = -1
-			for i, item := range rows {
-				if !item.isHeader && a.workspaces[item.wsIdx].ID == a.selID {
-					a.groupedSelRow = i
-					break
+			out := make([]workspaceListItem, 0, len(rows))
+			for _, row := range rows {
+				if row.isHeader {
+					out = append(out, workspaceListItem{key: "hdr:" + row.group.key, label: row.group.label, header: true})
+				} else {
+					ws := a.workspaces[row.wsIdx]
+					out = append(out, workspaceListItem{key: ws.ID, sid: ws.ID, label: ws.Name})
 				}
 			}
-			a.groupedListSt.Selected = &a.groupedSelRow
-			a.groupedListSt.Header = func(i int) bool {
-				return i >= 0 && i < len(rows) && rows[i].isHeader
-			}
-			a.groupedListSt.Key = func(i int) any {
-				if i < 0 || i >= len(rows) {
-					return nil
-				}
-				if rows[i].isHeader {
-					return "hdr:" + rows[i].group.key
-				}
-				return "ws:" + a.workspaces[rows[i].wsIdx].ID
-			}
-			a.groupedListSt.Label = func(i int) string {
-				if i < 0 || i >= len(rows) {
-					return ""
-				}
-				if rows[i].isHeader {
-					return rows[i].group.label
-				}
-				return a.workspaces[rows[i].wsIdx].Name
-			}
-
-			list := ui.List(c.Key("workspace-grouped-list"), &a.groupedListSt, len(rows)).
-				Grow(1).FillWidth().Padding(4, 8, 4, 8).Gap(2).
-				Rows(func(row ui.ListRow) {
-					item := rows[row.Index]
-					if item.isHeader {
-						a.repoGroupHeaderRow(row.Context, t, item.group)
-						return
-					}
-					a.workspaceRow(row, t, &a.workspaces[item.wsIdx])
-				})
-
-			if list.Changed() && a.groupedSelRow >= 0 && a.groupedSelRow < len(rows) && !rows[a.groupedSelRow].isHeader {
-				a.selectWorkspace(a.workspaces[rows[a.groupedSelRow].wsIdx].ID)
-			}
-		} else {
-			a.selRow = -1
-			for i, s := range a.workspaces {
-				if s.ID == a.selID {
-					a.selRow = i
-					break
-				}
-			}
-			a.listSt.Selected = &a.selRow
-			a.listSt.Key = func(i int) any { return a.workspaces[i].ID }
-			a.listSt.Label = func(i int) string { return a.workspaces[i].Name }
-			a.listSt.Reorder = func(rows []int, to int) {
-				a.workspaces = moveWorkspaces(a.workspaces, rows, to)
-				a.workspaceOrder = workspaceIDs(a.workspaces)
-				a.saveLayoutIfChanged()
-			}
-
-			list := ui.List(c.Key("workspace-list"), &a.listSt, len(a.workspaces)).
-				Grow(1).FillWidth().Padding(4, 8, 4, 8).Gap(2).
-				Rows(func(row ui.ListRow) {
-					a.workspaceRow(row, t, &a.workspaces[row.Index])
-				})
-
-			if list.Changed() && a.selRow >= 0 && a.selRow < len(a.workspaces) {
-				a.selectWorkspace(a.workspaces[a.selRow].ID)
-			}
+			return out
 		}
+		out := make([]workspaceListItem, 0, len(a.workspaces))
+		for _, ws := range a.workspaces {
+			out = append(out, workspaceListItem{key: ws.ID, sid: ws.ID, label: ws.Name})
+		}
+		return out
+	}, slices.Equal[[]workspaceListItem])
+	selected := binding(a, &a.selID)
+	list := ui.List(items, func(it workspaceListItem) string { return it.key }, func(it workspaceListItem, row ui.ListRow) {
+		if it.header {
+			ui.DynamicOn(func() struct {
+				count     int
+				label     string
+				collapsed bool
+				pal       themePalette
+			} {
+				a.observe()
+				key := strings.TrimPrefix(it.key, "hdr:")
+				for _, g := range groupWorkspacesByRepo(a.workspaces) {
+					if g.key == key {
+						return struct {
+							count     int
+							label     string
+							collapsed bool
+							pal       themePalette
+						}{len(g.indices), g.label, a.collapsedRepos[key], a.palette()}
+					}
+				}
+				return struct {
+					count     int
+					label     string
+					collapsed bool
+					pal       themePalette
+				}{}
+			}, func(snapshot struct {
+				count     int
+				label     string
+				collapsed bool
+				pal       themePalette
+			}) {
+				if snapshot.count > 0 {
+					a.repoGroupHeaderRow(t, repoGroup{key: strings.TrimPrefix(it.key, "hdr:"), label: snapshot.label}, snapshot.count)
+				}
+			})
+			return
+		}
+		a.workspaceRow(row, t, it.sid)
+	}).Header(func(it workspaceListItem) bool { return it.header }).RowLabel(func(it workspaceListItem) string { return it.label }).Select(selected)
+	if grouped {
+		list.Key("workspace-grouped-list")
+	} else {
+		list.Key("workspace-list")
+		list.Reorder(func(rows []int, to int) {
+			a.workspaces = moveWorkspaces(a.workspaces, rows, to)
+			a.workspaceOrder = workspaceIDs(a.workspaces)
+			a.saveLayoutIfChanged()
+			a.publish()
+		})
+	}
+	list.Style(style.Grow(1), style.Width(style.Fill), style.Padding(4, 8, 4, 8), style.Gap(2)).OnChange(onUI(a, func() { a.selectWorkspace(selected.Peek()) }))
+}
 
-		// 极简底栏：按需 Worktree SplitButton + daemon 状态点 + 刷新
-		ui.Row(c).FillWidth().Height(32).Padding(0, 8, 2, 8).Gap(6).AlignItems(ui.Center).Children(func() {
-			wtBtn := ui.SplitButton(c.Key("sb-new-wt"), "＋ Worktree")
-			wtBtn.Group.Height(24).Radius(radiusSm).Disabled(!a.connOK)
-			wtBtn.Button.FontSize(11).TextColor(t.TextMuted).Padding(0, 8, 0, 8).
-				Tooltip(tr("新建 Worktree / Agent 工作区 ⇧⌘N"))
-			wtBtn.Arrow.Label(tr("新建工作区选项")).Padding(0, 5, 0, 5).Tooltip(tr("选择新建工作区方式"))
-			wtBtn.Arrow.PopoverMenuButton(func(m *ui.Menu) {
-				if m.Item(tr("新建本地终端 (⌘N)")).Chosen() {
-					a.quickNewWorkspace()
+func (a *app) sidebarFooter(t *ui.Theme) {
+	ui.Row().Style(style.Width(style.Fill), style.Height(32), style.Padding(0, 8, 2, 8), style.Gap(6), style.Align(style.Center)).Children(func() {
+		wtBtn := ui.SplitButton("＋ Worktree")
+		wtBtn.Group.Style(style.Height(24), style.Radius(radiusSm)).Disabled(func() bool { a.observe(); return !a.connOK })
+		wtBtn.Button.Style(style.FontSize(11), style.TextColor(t.TextMuted), style.Padding(0, 8)).Tooltip(a.localeText("新建 Worktree / Agent 工作区 ⇧⌘N"))
+		wtBtn.Arrow.Label(a.localeText("新建工作区选项")).Style(style.Padding(0, 5)).Tooltip(a.localeText("选择新建工作区方式"))
+		wtBtn.Arrow.PopoverMenuButton(func(m *ui.Menu) {
+			m.Item(tr("新建本地终端 (⌘N)")).OnClick(onUI(a, a.quickNewWorkspace))
+			m.Item(tr("新建 Worktree / Agent… (⇧⌘N)")).OnClick(onUI(a, a.openCreate))
+			var available []string
+			for _, ag := range a.visibleSelectableAgents() {
+				if ag.Available && ag.Name != "" && ag.Name != "shell" && !strings.EqualFold(strings.TrimSpace(ag.Name), "demo") {
+					available = append(available, ag.Name)
 				}
-				if m.Item(tr("新建 Worktree / Agent… (⇧⌘N)")).Chosen() {
-					a.openCreate()
-				}
-				var availAgents []client.Agent
-				for _, ag := range a.visibleSelectableAgents() {
-					if ag.Available && ag.Name != "" && ag.Name != "shell" && !strings.EqualFold(strings.TrimSpace(ag.Name), "demo") {
-						availAgents = append(availAgents, ag)
-					}
-				}
-				if len(availAgents) > 0 {
-					m.Separator()
-					for _, ag := range availAgents {
-						name := ag.Name
-						if m.Item(tr("新建 ") + name + tr(" 工作区…")).Chosen() {
-							a.openCreateWithAgent(name)
-						}
-					}
-				}
+			}
+			if len(available) != 0 {
 				m.Separator()
-				if m.Item(tr("管理 Agent 接入…")).Chosen() {
-					a.openAgentSettingsModal()
+				for _, name := range available {
+					m.Item(tr("新建 ") + name + tr(" 工作区…")).OnClick(onUI(a, func() { a.openCreateWithAgent(name) }))
 				}
-			}, ui.PopoverMenuButtonOptions{At: ui.AnchorTopStart, Self: ui.AnchorBottomStart})
-			if wtBtn.Button.Clicked() {
-				a.openCreate()
 			}
-			ui.Spacer(c)
-
-			dotCol := ui.Hex(pal.Danger)
-			dotTip := a.errMsg
+			m.Separator()
+			m.Item(tr("管理 Agent 接入…")).OnClick(onUI(a, a.openAgentSettingsModal))
+		}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Side: ui.SideTop, Align: style.End}})
+		wtBtn.Button.OnClick(onUI(a, a.openCreate))
+		ui.Spacer()
+		a.daemonUpgradeButton()
+		ui.Text("●").Style(style.FontSize(9), style.TextColor(func() style.Color {
+			a.observe()
 			if a.connecting {
-				dotCol = ui.Hex(pal.Warn)
-				dotTip = tr("正在连接 daemon…")
-			} else if a.connOK {
-				dotCol = ui.Hex(pal.Success)
-				dotTip = a.cli.Base + " · " + a.repoDir
+				return t.Warning
 			}
-			a.daemonUpgradeButton(c)
-			ui.Text(c, "●").FontSize(9).TextColor(dotCol).Tooltip(dotTip)
-
-			iconButton(c, "sb-settings", iconGear, 12, 22, 22, tr("设置与 Agent 接入"), tr("打开设置与 Agent 接入面板"),
-				t.TextMuted, ui.Transparent, false, a.openAgentSettingsModal)
-			iconButton(c, "sb-refresh", iconRefresh, 12, 22, 22, tr("刷新"), tr("刷新工作区 ⌘R"),
-				t.TextMuted, ui.Transparent, false, a.refreshAll)
+			if a.connOK {
+				return t.Success
+			}
+			return t.Danger
+		})).Tooltip(func() string {
+			a.observe()
+			if a.connecting {
+				return a.localeText("正在连接 daemon…")()
+			}
+			if a.connOK && a.cli != nil {
+				return a.cli.Base + " · " + a.repoDir
+			}
+			return a.errMsg
+		})
+		ui.DynamicOn(a.uiLocale.Get, func(string) {
+			iconButton("sb-settings", iconGear, 12, 22, 22, tr("设置与 Agent 接入"), tr("打开设置与 Agent 接入面板"), t.TextMuted, style.Transparent, false, onUI(a, a.openAgentSettingsModal))
+			iconButton("sb-refresh", iconRefresh, 12, 22, 22, tr("刷新"), tr("刷新工作区 ⌘R"), t.TextMuted, style.Transparent, false, onUI(a, a.refreshAll))
 		})
 	})
 }
 
-func agentStateMeta(st, kind string, progress *int) (sym, label string, col ui.Color) {
+func (a *app) refreshSidebarPRs() {
+	for i := range a.workspaces {
+		a.refreshPRStatusAsync(&a.workspaces[i])
+	}
+}
+
+func agentStateMeta(st, kind string, progress *int) (sym, label string, col style.Color) {
 	return agentStateMetaFor(darkPalette, st, kind, progress)
 }
 
-func (a *app) repoGroupHeaderRow(c *ui.Context, t *ui.Theme, group repoGroup) {
+func (a *app) repoGroupHeaderRow(t *ui.Theme, group repoGroup, count int) {
 	pal := a.palette()
 	collapsed := a.collapsedRepos[group.key]
 	chev := iconChevronDown
 	if collapsed {
 		chev = iconChevronRight
 	}
-	bg := ui.Hex(pal.SidebarBg)
-	hdr := ui.ButtonBase(c.Key("sb-repo-hdr-"+group.key)).
-		FillWidth().Height(24).Padding(0, 6, 0, 6).Gap(5).Radius(radiusSm).
-		Background(bg).AlignItems(ui.Center).Label(group.label).Tooltip(group.key)
-	if hdr.Hovered() {
-		hdr.Background(ui.Hex(pal.SurfaceHov))
-	}
+	bg := style.Hex(pal.SidebarBg)
+
+	hdr := ui.ButtonBase().Key("sb-repo-hdr-"+group.key).
+		Style(style.Width(style.Fill), style.Height(24), style.Padding(0, 6, 0, 6), style.Gap(5), style.Radius(radiusSm), style.Background(bg), style.Hover(style.Background(style.Hex(pal.SurfaceHov))), style.Align(style.Center)).Label(group.label).Tooltip(group.key)
+
 	hdr.Children(func() {
-		renderUIIcon(c, chev, 10, t.TextMuted)
-		renderUIIcon(c, iconFolder, 12, ui.Hex(pal.Branch))
-		ui.Text(c, group.label).FontSize(11).FontWeight(uiWeightSemibold).
-			TextColor(t.TextMuted).SingleLine().Grow(1)
-		ui.Textf(c, "%d", len(group.indices)).FontSize(10).Font(uiMonoFontFamily).
-			FontFeatures("tnum").TextColor(ui.Hex(pal.TextFaint)).Shrink(0)
+		renderUIIcon(chev, 10, t.TextMuted)
+		renderUIIcon(iconFolder, 12, style.Hex(pal.Branch))
+
+		ui.Text(group.label).Style(style.FontSize(11), style.FontWeight(style.Weight(uiWeightSemibold)), style.TextColor(t.TextMuted), style.SingleLine(true), style.Grow(1))
+
+		ui.Textf("%d", count).Style(style.FontSize(10), style.Font(uiMonoFontFamily), style.FontFeatures("tnum"), style.TextColor(style.Hex(pal.TextFaint)), style.NoShrink(true))
 	})
-	if hdr.Clicked() {
-		a.toggleRepoCollapsed(group.key)
-	}
+	hdr.OnClick(onUI(a, func() { a.toggleRepoCollapsed(group.key) }))
 }
 
-func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, s *client.Workspace) {
-	a.renderWorkspaceCard(row.Context, t, s, row.Selected(), row.Hovered())
+type workspaceCardSnapshot struct {
+	workspace *client.Workspace
+	pr        *client.PRStatus
+	selected  bool
+	palette   themePalette
+	locale    string
 }
 
-func (a *app) renderWorkspaceCard(c *ui.Context, t *ui.Theme, s *client.Workspace, sel, hovered bool) {
+func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, sid string) {
+	card := ui.NewMemoFunc(func() workspaceCardSnapshot {
+		a.observe()
+		state := workspaceCardSnapshot{selected: row.Selected(), palette: a.palette(), locale: a.uiLocale.Get()}
+		if ws := a.findWorkspace(sid); ws != nil {
+			copy := *ws
+			state.workspace = &copy
+			state.pr = a.workspacePrimaryPR(sid)
+		}
+		return state
+	}, func(x, y workspaceCardSnapshot) bool {
+		if x.selected != y.selected || x.palette != y.palette || x.locale != y.locale || !reflect.DeepEqual(x.pr, y.pr) {
+			return false
+		}
+		return reflect.DeepEqual(x.workspace, y.workspace)
+	})
+	ui.Dynamic(func() {
+		state := card.Get()
+		if state.workspace != nil {
+			a.renderWorkspaceCard(t, state.workspace, state.selected, false)
+		}
+	})
+}
+
+func (a *app) renderWorkspaceCard(t *ui.Theme, s *client.Workspace, sel, hovered bool) {
 	pal := a.palette()
-	unread := s.UnreadCount > 0 && !sel
-	if a.connOK && !a.skipDial && (s.Kind == "worktree" || strings.TrimSpace(s.Branch) != "") {
-		a.refreshPRStatusAsync(s)
-	}
-
 	tip := trDaemon(s.StateReason.Detail)
 	if s.StateReason.Source != "" {
 		tip = fmt.Sprintf("[%s] %s", s.StateReason.Source, tip)
@@ -1895,64 +2018,54 @@ func (a *app) renderWorkspaceCard(c *ui.Context, t *ui.Theme, s *client.Workspac
 		tip += " (" + s.StateReason.Rule + ")"
 	}
 
-	card := ui.Row(c.Key("sb-card-"+s.ID)).FillWidth().Radius(t.Radius).Padding(10, 12, 10, 12).Tooltip(tip)
-	isHover := hovered || card.Hovered()
-	bg := ui.Transparent
+	hover := ui.NewSignal(hovered)
+	attrs := []style.Attr{style.Width(style.Fill), style.Radius(t.Radius), style.Padding(10, 12), style.Hover(style.Background(style.Hex(pal.SurfaceHov)))}
 	switch {
 	case sel:
-		bg = ui.Hex(pal.SurfaceSel)
+		attrs = append(attrs, style.Background(style.Hex(pal.SurfaceSel)), style.BorderWidth(1), style.BorderColor(style.Hex(pal.SelTrack)))
 	case s.AgentState == "blocked":
-		bg = ui.Hex(pal.HoneyBg)
-	case isHover:
-		bg = ui.Hex(pal.SurfaceHov)
+		attrs = append(attrs, style.Background(style.Hex(pal.HoneyBg)), style.BorderWidth(0, 0, 0, 2), style.BorderColor(style.Hex(pal.Honey)))
 	}
-	card = card.Background(bg)
-	switch {
-	case sel:
-		card = card.Border(1, ui.Hex(pal.SelTrack))
-	case s.AgentState == "blocked":
-		card = card.BorderWidth(0, 0, 0, 2).BorderColor(ui.Hex(pal.Honey))
-	}
-	_ = unread
-	card.PopoverMenu(func(m *ui.Menu) {
-		if m.Item(tr("新开终端标签页")).Chosen() {
+	card := ui.Row().Key("sb-card-" + s.ID).Style(attrs...).Tooltip(tip).OnHover(hover.Set)
+	card.ContextMenu(func(m *ui.Menu) {
+		m.Item(tr("新开终端标签页")).OnClick(onUI(a, func() {
 			a.addShellTab(s.ID)
-		}
-		if m.Item(tr("重命名工作区…")).Chosen() {
+		}))
+		m.Item(tr("重命名工作区…")).OnClick(onUI(a, func() {
 			a.openRename(s.ID)
-		}
-		if m.Item(tr("新建 Worktree 隔离工作区…")).Chosen() {
+		}))
+		m.Item(tr("新建 Worktree 隔离工作区…")).OnClick(onUI(a, func() {
 			a.openCreate()
-		}
-		if m.Item(tr("查看 Diff 评审")).Chosen() {
+		}))
+		m.Item(tr("查看 Diff 评审")).OnClick(onUI(a, func() {
 			a.selectWorkspace(s.ID)
 			a.openDiffTab(s.ID)
-		}
+		}))
 		if s.AgentSessionID != "" {
-			if m.Item(tr("续接 Agent 对话 (Resume)")).Chosen() {
+			m.Item(tr("续接 Agent 对话 (Resume)")).OnClick(onUI(a, func() {
 				a.resumeWorkspaceMain(s.ID)
-			}
+			}))
 		}
-		if m.Item(tr("重启主终端")).Chosen() {
+		m.Item(tr("重启主终端")).OnClick(onUI(a, func() {
 			a.restartWorkspaceMain(s.ID)
-		}
+		}))
 		m.Separator()
 		archLabel := tr("关闭工作区")
 		if s.Kind == "worktree" {
 			archLabel = tr("归档并清理 Worktree")
 		}
-		if m.Item(archLabel).Danger().Chosen() {
+		m.Item(archLabel).Danger().OnClick(onUI(a, func() {
 			a.archiveWorkspace(s.ID)
-		}
+		}))
 	})
 
-	titleCol := ui.Hex(pal.Text)
-	subCol := ui.Hex(pal.Muted)
-	branchCol := ui.Hex(pal.Branch)
+	titleCol := style.Hex(pal.Text)
+	subCol := style.Hex(pal.Muted)
+	branchCol := style.Hex(pal.Branch)
 	if sel {
-		titleCol = ui.Hex(pal.SelTitle)
-		subCol = ui.Hex(pal.SelSub)
-		branchCol = ui.Hex(pal.SelBranch)
+		titleCol = style.Hex(pal.SelTitle)
+		subCol = style.Hex(pal.SelSub)
+		branchCol = style.Hex(pal.SelBranch)
 	}
 	portCol := subCol
 	notifyCol := subCol
@@ -1984,44 +2097,46 @@ func (a *app) renderWorkspaceCard(c *ui.Context, t *ui.Theme, s *client.Workspac
 	pr := a.workspacePrimaryPR(s.ID)
 
 	card.Children(func() {
-		ui.Column(c).Gap(4).Grow(1).Children(func() {
+		ui.Column().Style(style.Gap(4), style.Grow(1)).Children(func() {
 			// 第 1 行：粗体工作区标题（支持行内重命名）+ 右侧未读/多标签/评审角标 + 悬浮关闭按钮
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 				title := s.Name
 				if title == "" {
 					title = s.Branch
 				}
-				titleDraft := title
-				ed := ui.EditableText(c.Key("sb-title-"+s.ID), &titleDraft).
-					FontSize(13).FontWeight(uiWeightSemibold).TextColor(titleCol).Grow(1)
-				if ed.Changed() {
-					a.renameWorkspaceInline(s.ID, titleDraft)
-				}
+				draft := ui.NewSignal(title)
+				ui.EditableText(draft).Key("sb-title-"+s.ID).
+					Style(style.FontSize(13), style.FontWeight(style.Weight(uiWeightSemibold)), style.TextColor(titleCol), style.Grow(1)).
+					OnChange(onUI(a, func() { a.renameWorkspaceInline(s.ID, draft.Peek()) }))
 
 				if s.UnreadCount > 0 {
-					ui.Badge(c, fmt.Sprintf("● %d", s.UnreadCount)).
-						Background(ui.Hex(pal.NotifyBg)).TextColor(ui.Hex(pal.Notify)).
-						FontWeight(uiWeightSemibold).FontFeatures("tnum")
+
+					ui.Badge(fmt.Sprintf("● %d", s.UnreadCount)).
+						Style(style.Background(style.Hex(pal.NotifyBg)), style.TextColor(style.Hex(pal.Notify)), style.FontWeight(style.Weight(
+							uiWeightSemibold)), style.FontFeatures("tnum"))
 				} else if len(s.Terminals) > 1 {
-					ui.Textf(c, "×%d", len(s.Terminals)).FontSize(10).FontWeight(uiWeightMedium).
-						Font(uiMonoFontFamily).FontFeatures("tnum").TextColor(subCol)
+
+					ui.Textf("×%d", len(s.Terminals)).Style(style.FontSize(10), style.FontWeight(style.Weight(uiWeightMedium)), style.Font(uiMonoFontFamily), style.FontFeatures("tnum"), style.TextColor(subCol))
 				}
+
 				if symRV, colRV := reviewMiniFor(pal, s.ReviewState); symRV != "" {
-					ui.Text(c, symRV).FontSize(11).TextColor(colRV)
+
+					ui.Text(symRV).Style(style.FontSize(11), style.TextColor(colRV))
 				}
-				if isHover {
+				ui.Show(hover.Get, func() {
 					archTip := tr("关闭工作区")
 					if s.Kind == "worktree" {
 						archTip = tr("归档并清理 Worktree")
 					}
-					iconButton(c, "sb-close-"+s.ID, iconClose, 10, 18, 18, tr("关闭工作区 ")+s.Name, archTip,
-						subCol, ui.Transparent, false, func() { a.archiveWorkspace(s.ID) })
-				}
+					iconButton("sb-close-"+s.ID, iconClose, 10, 18, 18, tr("关闭工作区 ")+s.Name, archTip,
+						subCol, style.Transparent, false, onUI(a, func() { a.archiveWorkspace(s.ID) }))
+				})
 			})
 
 			// 第 2 行（按需）：最新通知摘要（如 Claude 等待确认 / Task completed，选中态同样保留展示）
 			if notifySummary != "" {
-				ui.Text(c, notifySummary).FontSize(11).TextColor(notifyCol).SingleLine()
+
+				ui.Text(notifySummary).Style(style.FontSize(11), style.TextColor(notifyCol), style.SingleLine(true))
 			}
 
 			// 第 3 行：语义状态（🔐 Permission / ✕ Error / ✳ Working 65% / ✓ Done / ● Idle）+ 中性 Agent 徽标 + Hook/7501/进程摘要
@@ -2040,39 +2155,48 @@ func (a *app) renderWorkspaceCard(c *ui.Context, t *ui.Theme, s *client.Workspac
 			if extra == "" && s.ActiveCmd != "" && !strings.EqualFold(s.ActiveCmd, badgeAgent) {
 				extra = s.ActiveCmd
 			}
-			ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, sym+" "+stLabel).FontSize(11).FontWeight(uiWeightMedium).TextColor(stCol).SingleLine().Shrink(0)
+			ui.Row().Style(style.Width(style.Fill), style.Gap(5), style.Align(style.Center)).Children(func() {
+
+				ui.Text(sym+" "+stLabel).Style(style.FontSize(11), style.FontWeight(style.Weight(uiWeightMedium)), style.TextColor(stCol), style.SingleLine(true), style.NoShrink(true))
+
 				if badgeAgent != "" && badgeAgent != "shell" {
-					ui.Text(c, "["+badgeAgent+"]").FontSize(10).FontWeight(uiWeightMedium).
-						Font(uiMonoFontFamily).TextColor(subCol).SingleLine().Shrink(0)
+
+					ui.Text("["+badgeAgent+"]").Style(style.FontSize(10), style.FontWeight(style.Weight(uiWeightMedium)), style.Font(uiMonoFontFamily), style.TextColor(subCol), style.SingleLine(true), style.NoShrink(true))
 				}
+
 				if extra != "" {
-					ui.Text(c, "· "+shortenTabTitle(extra, 28)).FontSize(11).TextColor(subCol).SingleLine().Grow(1)
+
+					ui.Text("· "+shortenTabTitle(extra, 28)).Style(style.FontSize(11), style.TextColor(subCol), style.SingleLine(true), style.Grow(1))
 				}
 			})
 
 			// 进度条（OSC 7501 working / blocked 上报 progress 时展示）
+
 			if s.StatusProgress != nil && (s.AgentState == "working" || s.AgentState == "blocked") {
 				pct := max(0, min(100, *s.StatusProgress))
 				fillCol := stCol
-				trackCol := ui.Hex(pal.Border)
+				trackCol := style.Hex(pal.Border)
 				if sel {
-					trackCol = ui.Hex(pal.SelTrack)
+					trackCol = style.Hex(pal.SelTrack)
 				}
-				ui.Row(c).FillWidth().Height(2).Radius(1).Background(trackCol).Children(func() {
+
+				ui.Row().Style(style.Width(style.Fill), style.Height(2), style.Radius(1), style.Background(trackCol)).Children(func() {
 					if pct > 0 {
-						ui.Box(c).FillHeight().Grow(float32(pct)).Radius(1).Background(fillCol)
+
+						ui.Box().Style(style.Height(style.Fill), style.Grow(float32(pct)), style.Radius(1), style.Background(fillCol))
 					}
 					if pct < 100 {
-						ui.Box(c).FillHeight().Grow(float32(100 - pct))
+
+						ui.Box().Style(style.Height(style.Fill), style.Grow(float32(100-pct)))
 					}
 				})
 			}
 
 			// 子任务指示条（OSC 7501 带 id 上报多个 sub-agent/子任务时展示）
+
 			if len(s.SubTasks) > 0 {
 				limit := min(3, len(s.SubTasks))
-				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
 					for i := 0; i < limit; i++ {
 						sub := s.SubTasks[i]
 						_, _, subCol := agentStateMetaFor(pal, sub.State, sub.Kind, sub.Progress)
@@ -2081,18 +2205,22 @@ func (a *app) renderWorkspaceCard(c *ui.Context, t *ui.Theme, s *client.Workspac
 							lbl = sub.ID
 						}
 						lbl = shortenTabTitle(lbl, 12)
-						ui.Row(c).Gap(3).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, "●").FontSize(7).TextColor(subCol).Shrink(0)
-							ui.Text(c, lbl).FontSize(10).TextColor(subCol).SingleLine()
+						ui.Row().Style(style.Gap(3), style.Align(style.Center)).Children(func() {
+
+							ui.Text("●").Style(style.FontSize(7), style.TextColor(subCol), style.NoShrink(true))
+
+							ui.Text(lbl).Style(style.FontSize(10), style.TextColor(subCol), style.SingleLine(true))
 						})
 					}
 					if len(s.SubTasks) > limit {
-						ui.Textf(c, "+%d", len(s.SubTasks)-limit).FontSize(10).TextColor(subCol).Shrink(0)
+
+						ui.Textf("+%d", len(s.SubTasks)-limit).Style(style.FontSize(10), style.TextColor(subCol), style.NoShrink(true))
 					}
 				})
 			}
 
 			// 第 4..N 行：每个活跃窗格的分支（含 dirty * + PR 徽标 + Diff 计数）与完整路径
+
 			for idx, ent := range dirs {
 				if ent.Branch != "" {
 					br := ent.Branch
@@ -2102,55 +2230,54 @@ func (a *app) renderWorkspaceCard(c *ui.Context, t *ui.Theme, s *client.Workspac
 					hasDiff := idx == 0 && (s.DiffAdd > 0 || s.DiffDel > 0 || s.DiffFiles > 0)
 					hasPR := idx == 0 && pr != nil && pr.Number > 0
 					if hasDiff || hasPR {
-						ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, br).FontSize(11).Font(uiMonoFontFamily).TextColor(branchCol).SingleLine().Grow(1)
+						ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+
+							ui.Text(br).Style(style.FontSize(11), style.Font(uiMonoFontFamily), style.TextColor(branchCol), style.SingleLine(true), style.Grow(1))
 							if hasPR {
-								a.sidebarPRBadge(c, s.ID, pr, sel)
+								a.sidebarPRBadge(s.ID, pr, sel)
 							}
 							if hasDiff {
-								a.sidebarDiffBadge(c, s, sel)
+								a.sidebarDiffBadge(s, sel)
 							}
 						})
 					} else {
-						ui.Text(c, br).FontSize(11).Font(uiMonoFontFamily).TextColor(branchCol).SingleLine()
+
+						ui.Text(br).Style(style.FontSize(11), style.Font(uiMonoFontFamily), style.TextColor(branchCol), style.SingleLine(true))
 					}
 				}
 				if ent.Cwd != "" {
-					ui.Text(c, a.shortHomePath(ent.Cwd)).FontSize(11).
-						TextColor(subCol).SingleLine()
+
+					ui.Text(a.shortHomePath(ent.Cwd)).Style(style.FontSize(11), style.TextColor(subCol), style.SingleLine(true))
 				}
 			}
 
 			// 末行：监听端口，独占一行，可点击直接在右侧内嵌 WebView 预览
 			if portsStr != "" {
-				a.sidebarPortsRow(c, s, portsStr, portCol)
+				a.sidebarPortsRow(s, portsStr, portCol)
 			}
 		})
 	})
 
-	if card.RowClicked() {
-		a.selectWorkspace(s.ID)
-	}
 }
 
-func (a *app) sidebarPRBadge(c *ui.Context, wid string, pr *client.PRStatus, sel bool) {
+func (a *app) sidebarPRBadge(wid string, pr *client.PRStatus, sel bool) {
 	if pr == nil || pr.Number <= 0 {
 		return
 	}
 	pal := a.palette()
-	prCol := ui.Hex(pal.Muted)
+	prCol := style.Hex(pal.Muted)
 	switch strings.ToUpper(strings.TrimSpace(pr.State)) {
 	case "OPEN":
 		if pr.IsDraft {
-			prCol = ui.Hex(pal.Warn)
+			prCol = style.Hex(pal.Warn)
 		} else {
-			prCol = ui.Hex(pal.Success)
+			prCol = style.Hex(pal.Success)
 		}
 	case "MERGED":
-		prCol = ui.Hex(pal.Accent)
+		prCol = style.Hex(pal.Accent)
 	}
 	if sel {
-		prCol = ui.Hex(pal.SelTitle)
+		prCol = style.Hex(pal.SelTitle)
 	}
 	lbl := formatReviewLabel(pr.URL, pr.Number)
 	var tip string
@@ -2162,135 +2289,168 @@ func (a *app) sidebarPRBadge(c *ui.Context, wid string, pr *client.PRStatus, sel
 	if pr.URL != "" {
 		tip += " · " + pr.URL + tr(" · 点击在浏览器打开（右键更多）")
 	}
-	btn := ui.ButtonBase(c.Key("sb-pr-"+wid)).Height(16).Shrink(0).Padding(0, 5, 0, 5).Radius(radiusXs).
-		Background(prCol.Alpha(0.14)).AlignItems(ui.Center).Label(lbl).Tooltip(tip)
+
+	btn := ui.ButtonBase().Key("sb-pr-"+wid).Style(style.Height(16), style.NoShrink(true), style.Padding(0, 5, 0, 5), style.Radius(radiusXs), style.Background(prCol.Alpha(0.14)), style.Align(style.Center)).Label(lbl).Tooltip(tip)
 	btn.Children(func() {
-		ui.Text(c, lbl).FontSize(10).FontWeight(uiWeightMedium).
-			Font(uiMonoFontFamily).FontFeatures("tnum").TextColor(prCol)
+
+		ui.Text(lbl).Style(style.FontSize(10), style.FontWeight(style.Weight(uiWeightMedium)), style.Font(uiMonoFontFamily), style.FontFeatures("tnum"), style.TextColor(prCol))
 	})
 	if pr.URL != "" {
 		btn.ContextMenu(func(m *ui.Menu) {
-			if m.Item(tr("在浏览器打开 ")+lbl).Chosen() && !a.skipDial {
-				_ = mygo.Shell.OpenExternal(pr.URL)
-			}
-			if m.Item(tr("复制链接")).Chosen() {
-				a.copyReviewURL(c, pr.URL)
-			}
-			if m.Item(tr("在 Web Tab 打开")).Chosen() {
+
+			m.Item(tr("在浏览器打开 ") + lbl).OnClick(onUI(a, func() {
+				if !a.skipDial {
+					_ = mygo.Shell.OpenExternal(pr.URL)
+				}
+			}))
+			m.Item(tr("复制链接")).OnClick(onUI(a, func() {
+				a.copyReviewURL(pr.URL)
+			}))
+			m.Item(tr("在 Web Tab 打开")).OnClick(onUI(a, func() {
 				a.openWebPreview(pr.URL)
-			}
+			}))
 		})
 	}
-	if btn.Clicked() && !a.skipDial && pr.URL != "" {
-		_ = mygo.Shell.OpenExternal(pr.URL)
-	}
+
+	btn.OnClick(onUI(a, func() {
+		if !a.skipDial && pr.URL != "" {
+			_ = mygo.Shell.OpenExternal(pr.URL)
+		}
+	}))
 }
 
-func (a *app) sidebarPortsRow(c *ui.Context, s *client.Workspace, portsStr string, portCol ui.Color) {
-	pal := a.palette()
+func (a *app) sidebarPortsRow(s *client.Workspace, portsStr string, portCol style.Color) {
 	wid := s.ID
 	limit := min(3, len(s.Ports))
-	ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Label(portsStr).Children(func() {
+	ui.Row().Style(style.Width(style.Fill), style.Gap(4), style.Align(style.Center)).Label(portsStr).Children(func() {
+
 		for i := 0; i < limit; i++ {
 			port := s.Ports[i]
 			lbl := fmt.Sprintf(":%d", port)
 			targetURL := fmt.Sprintf("http://127.0.0.1:%d", port)
-			btn := ui.ButtonBase(c.Key(fmt.Sprintf("sb-port-%s-%d", wid, port))).
-				Height(16).Padding(0, 4, 0, 4).Radius(radiusXs).AlignItems(ui.Center).
+			btn := ui.ButtonBase().Key(fmt.Sprintf("sb-port-%s-%d", wid, port)).
+				Style(style.Height(16), style.Padding(0, 4, 0, 4), style.Radius(radiusXs), style.Align(style.Center)).
 				Label(lbl).Tooltip(tr("内嵌 WebView 预览 ") + targetURL)
-			if btn.Hovered() {
-				btn.Background(ui.Hex(pal.SurfaceHov))
-			}
+
 			btn.Children(func() {
-				ui.Text(c, lbl).FontSize(11).Font(uiMonoFontFamily).FontFeatures("tnum").TextColor(portCol).SingleLine()
+				ui.Text(lbl).Style(style.FontSize(11), style.Font(uiMonoFontFamily), style.FontFeatures("tnum"), style.TextColor(portCol), style.SingleLine(true))
 			})
-			if btn.Clicked() {
+			btn.OnClick(onUI(a, func() {
 				a.selectWorkspace(wid)
 				a.openWebPreview(targetURL)
-			}
+			}))
 		}
+
 		if len(s.Ports) > limit {
-			ui.Textf(c, "+%d", len(s.Ports)-limit).FontSize(10).Font(uiMonoFontFamily).
-				FontFeatures("tnum").TextColor(portCol).SingleLine()
+			ui.Textf("+%d", len(s.Ports)-limit).Style(style.FontSize(10), style.Font(uiMonoFontFamily), style.FontFeatures("tnum"), style.TextColor(portCol), style.SingleLine(true))
 		}
 	})
 }
 
-func (a *app) sidebarDiffBadge(c *ui.Context, s *client.Workspace, sel bool) {
+func (a *app) sidebarDiffBadge(s *client.Workspace, sel bool) {
 	pal := a.palette()
 	wid := s.ID
-	txtCol := ui.Hex(pal.Muted)
+	txtCol := style.Hex(pal.Muted)
 	if sel {
-		txtCol = ui.Hex(pal.SelSub)
+		txtCol = style.Hex(pal.SelSub)
 	}
 	label := trf("%d 文件", s.DiffFiles)
 	if s.DiffAdd > 0 || s.DiffDel > 0 {
 		label = fmt.Sprintf("+%d −%d", s.DiffAdd, s.DiffDel)
 	}
 	tip := trf("%d 个文件改动 (+%d −%d) · 点击打开 Diff 评审", s.DiffFiles, s.DiffAdd, s.DiffDel)
-	btn := ui.ButtonBase(c.Key("sb-diff-"+wid)).Height(16).Shrink(0).Padding(0, 4, 0, 4).Gap(3).Radius(radiusXs).
-		Background(ui.Transparent).AlignItems(ui.Center).Label(label).Tooltip(tip)
+	btn := ui.ButtonBase().Key("sb-diff-"+wid).Style(style.Height(16), style.NoShrink(true), style.Padding(0, 4, 0, 4), style.Gap(3), style.Radius(radiusXs), style.Background(style.Transparent), style.Align(style.Center)).Label(label).Tooltip(tip)
 	btn.Children(func() {
-		ui.Text(c, label).FontSize(10).FontWeight(uiWeightMedium).
-			Font(uiMonoFontFamily).FontFeatures("tnum").TextColor(txtCol)
+
+		ui.Text(label).Style(style.FontSize(10), style.FontWeight(style.Weight(uiWeightMedium)), style.Font(uiMonoFontFamily), style.FontFeatures("tnum"), style.TextColor(txtCol))
 	})
-	if btn.Clicked() {
+	btn.OnClick(onUI(a, func() {
 		a.selectWorkspace(wid)
 		a.invalidateDiff(wid)
 		a.openDiffTab(wid)
-	}
+	}))
 }
 
-func (a *app) mainArea(c *ui.Context, t *ui.Theme) {
-	if a.connecting && len(a.workspaces) == 0 {
-		ui.Column(c).Fill().Center().Gap(10).Children(func() {
-			ui.Spinner(c)
-			ui.Text(c, tr("正在启动本地终端工作台…")).FontSize(13).TextColor(t.TextMuted)
-		})
-		return
-	}
-	if !a.connOK {
-		a.errorState(c, t)
-		return
-	}
-	s := a.selWorkspace()
-	if s == nil {
-		ui.Column(c).Fill().Center().Gap(12).Children(func() {
-			logoMark(c, 56)
-			ui.Text(c, tr("还没有活跃工作区")).FontSize(15).FontWeight(uiWeightSemibold)
-			ui.Text(c, tr("按 ⌘N 秒开终端工作区，或按 ⇧⌘N 新建 Worktree / Agent 工作区")).FontSize(12).TextColor(t.TextMuted)
-			ui.Row(c).Gap(8).Children(func() {
-				if len(a.savedSessions) > 0 {
-					restoreLbl := trf("↺ 恢复上次会话 (%d 个工作区)", len(a.savedSessions))
-					if a.restoringSession {
-						restoreLbl = tr("正在恢复会话…")
-					}
-					ui.PrimaryButton(c.Key("empty-restore-session"), restoreLbl).
-						Disabled(a.restoringSession).
-						OnClick(a.restoreSavedSessionAction)
-					ui.Button(c.Key("empty-new-ws"), tr("＋ 新建工作区")).OnClick(a.quickNewWorkspace)
-				} else {
-					ui.PrimaryButton(c.Key("empty-new-ws"), tr("＋ 新建工作区")).OnClick(a.quickNewWorkspace)
-				}
-				ui.Button(c.Key("empty-new-wt"), tr("新建 Worktree / Agent…")).OnClick(a.openCreate)
-			})
-		})
-		return
-	}
-
-	a.terminalWorkspace(c, t, s)
-}
-
-func (a *app) errorState(c *ui.Context, t *ui.Theme) {
-	pal := a.palette()
-	ui.Column(c).Fill().Center().Gap(12).Children(func() {
-		ui.Text(c, tr("✘ 无法连接 daemon")).FontSize(16).FontWeight(uiWeightSemibold).TextColor(ui.Hex(pal.Danger))
-		if a.errMsg != "" {
-			ui.Text(c, a.errMsg).FontSize(12).TextColor(t.TextMuted)
+func (a *app) mainArea(t *ui.Theme) {
+	workspace := ui.NewMemo(func() string {
+		a.observe()
+		if ws := a.selWorkspace(); ws != nil {
+			return ws.ID
 		}
-		ui.Text(c, "hivetty -daemon -addr "+a.listenAddr).
-			FontSize(12).Font(a.codeFontFamily()).Background(ui.Hex(pal.Surface)).Radius(radiusSm).Padding(6, 10, 6, 10)
-		ui.PrimaryButton(c.Key("err-reconnect"), tr("重连")).OnClick(a.connect)
+		return ""
+	})
+	connected := func() bool { a.observe(); return a.connOK }
+	// Keep pane, terminal and WebView mounts through a transient disconnect.
+	ui.Box().Hidden(func() bool { return !connected() || workspace.Get() == "" }).Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		ui.DynamicOn(workspace.Get, func(id string) {
+			if ws := a.findWorkspace(id); ws != nil {
+				a.terminalWorkspace(t, ws)
+			}
+		})
+	})
+	ui.Show(func() bool { return !connected() || workspace.Get() == "" }, func() { a.emptyMainArea(t) })
+}
+
+func (a *app) emptyMainArea(t *ui.Theme) {
+	ui.Dynamic(func() {
+		a.observe()
+
+		if a.connecting && len(a.workspaces) == 0 {
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(10)).Children(func() {
+				ui.Spinner()
+
+				ui.Text(tr("正在启动本地终端工作台…")).Style(style.FontSize(13), style.TextColor(t.TextMuted))
+			})
+			return
+		}
+		if !a.connOK {
+			a.errorState(t)
+			return
+		}
+		s := a.selWorkspace()
+
+		if s == nil {
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(12)).Children(func() {
+				logoMark(56)
+				ui.Text(tr("还没有活跃工作区")).Style(style.FontSize(15), style.FontWeight(style.Weight(uiWeightSemibold)))
+
+				ui.Text(tr("按 ⌘N 秒开终端工作区，或按 ⇧⌘N 新建 Worktree / Agent 工作区")).Style(style.FontSize(12), style.TextColor(t.TextMuted))
+				ui.Row().Style(style.Gap(8)).Children(func() {
+					if len(a.savedSessions) > 0 {
+						restoreLbl := trf("↺ 恢复上次会话 (%d 个工作区)", len(a.savedSessions))
+						if a.restoringSession {
+							restoreLbl = tr("正在恢复会话…")
+						}
+						ui.PrimaryButton(restoreLbl).Key("empty-restore-session").
+							Disabled(a.restoringSession).
+							OnClick(onUI(a, a.restoreSavedSessionAction))
+						ui.Button(tr("＋ 新建工作区")).Key("empty-new-ws").OnClick(onUI(a, a.quickNewWorkspace))
+					} else {
+						ui.PrimaryButton(tr("＋ 新建工作区")).Key("empty-new-ws").OnClick(onUI(a, a.quickNewWorkspace))
+					}
+					ui.Button(tr("新建 Worktree / Agent…")).Key("empty-new-wt").OnClick(onUI(a, a.openCreate))
+				})
+			})
+			return
+		}
+
+	})
+}
+
+func (a *app) errorState(t *ui.Theme) {
+	pal := a.palette()
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(12)).Children(func() {
+
+		ui.Text(tr("✘ 无法连接 daemon")).Style(style.FontSize(16), style.FontWeight(style.Weight(uiWeightSemibold)), style.TextColor(style.Hex(pal.Danger)))
+
+		if a.errMsg != "" {
+
+			ui.Text(a.errMsg).Style(style.FontSize(12), style.TextColor(t.TextMuted))
+		}
+
+		ui.Text("hivetty -daemon -addr "+a.listenAddr).
+			Style(style.FontSize(12), style.Font(a.codeFontFamily()), style.Background(style.Hex(pal.Surface)), style.Radius(radiusSm), style.Padding(6, 10, 6, 10))
+		ui.PrimaryButton(tr("重连")).Key("err-reconnect").OnClick(onUI(a, a.connect))
 	})
 }
 
@@ -2605,13 +2765,15 @@ func main() {
 		}
 		setUILang(mygo.App.Locale())
 		a.langChoice = languageChoiceForTag(mygo.App.ChosenLocale())
+		a.ensureSignals()
+		a.syncUILocale(mygo.App.Locale())
 		buildMenu()
-		mygo.App.OnLocaleChanged(func(locale string) {
-			setUILang(locale)
-			buildMenu()
-			if a.win != nil {
-				a.win.Invalidate()
-			}
+		offLocale := mygo.App.OnLocaleChanged(func(locale string) {
+			a.update(func() {
+				a.syncUILocale(locale)
+				a.langChoice = languageChoiceForTag(mygo.App.ChosenLocale())
+				buildMenu()
+			})
 		})
 
 		win := mygo.NewWindow(mygo.WindowOptions{
@@ -2629,11 +2791,16 @@ func main() {
 		})
 		win.Center()
 		a.win = win
+		a.updateMu.Lock()
+		a.postedWin = win
+		a.updateMu.Unlock()
 		a.attachUpdater(nativeUpdateBackend{})
-		a.connect()
+		onUI(a, a.connect)()
 
 		win.OnClosed(func() {
 			a.winClosed = true
+			offLocale()
+			a.clearConfirm()
 			a.detachUpdater()
 			a.saveLayoutIfChanged()
 			if a.cancel != nil {

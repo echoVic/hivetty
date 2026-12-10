@@ -2,14 +2,17 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/glass"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/echoVic/hivetty/client"
+	"github.com/echoVic/hivetty/daemontext"
 	"github.com/echoVic/hivetty/engine"
 )
 
@@ -37,8 +40,8 @@ func (a *app) openCommandPalette() {
 	a.notifyOpen = false
 	a.paletteQuery = ""
 	a.paletteIdx = 0
-	a.paletteScroll.Y = 0
-	a.paletteNeedScroll = true
+	a.ensureSignals()
+	a.paletteScroll.ScrollTo(0, 0)
 	a.paletteOpen = true
 }
 
@@ -219,126 +222,103 @@ func (a *app) paletteItems(query string) []paletteItem {
 	return out
 }
 
-func (a *app) commandPaletteModal(c *ui.Context, t *ui.Theme) {
-	if !a.paletteOpen {
-		return
-	}
-	pal := a.dialogPalette()
-	items := a.paletteItems(a.paletteQuery)
-	if a.paletteIdx < 0 {
-		a.paletteIdx = 0
-	}
-	if len(items) == 0 {
-		a.paletteIdx = 0
-	} else if a.paletteIdx >= len(items) {
-		a.paletteIdx = len(items) - 1
-	}
+func (a *app) commandPaletteModal(t *ui.Theme) {
+	c := ui.Current()
+	open, query := binding(a, &a.paletteOpen), binding(a, &a.paletteQuery)
+	index := binding(a, &a.paletteIdx)
+	a.trackOverlay(&a.paletteOpen, nil)
+	ui.DialogBase(open, func(backdrop, panel ui.Element) {
+		backdrop.Style(style.Background(style.RGBA(0, 0, 0, 0.44)))
+		panel.Style(style.Width(520), style.BorderWidth(1), style.BorderColor(style.Palette.BorderStrong), style.Radius(12), style.Padding(14), style.Gap(10),
+			style.Shadow(style.BoxShadow{Y: 18, Blur: 44, Color: style.RGBA(0, 0, 0, 0.38)}))
+		panel.Material(glass.Glass{Style: glass.Regular, Tint: t.Surface.Alpha(0.84)})
 
-	ui.DialogBase(c, &a.paletteOpen, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, 0.44))
-		panel.Width(520).
-			Material(glass.Glass{Style: glass.Regular, Tint: ui.Hex(pal.Surface).Alpha(0.84)}).
-			Border(1, ui.Hex(pal.BorderStrong)).Radius(12).Padding(14).Gap(10).
-			Shadow(0, 18, 44, 0, ui.RGBA(0, 0, 0, 0.38))
-
-		c.OnWindowShortcut(0, ui.KeyDown, func() {
-			if len(items) > 0 {
-				a.paletteIdx = (a.paletteIdx + 1) % len(items)
-				a.paletteNeedScroll = true
-			}
+		items := ui.NewMemoFunc(func() []paletteItem {
+			a.observe()
+			return a.paletteItems(query.Get())
+		}, func(a, b []paletteItem) bool {
+			return slices.EqualFunc(a, b, func(x, y paletteItem) bool {
+				return x.id == y.id && x.title == y.title && x.subtitle == y.subtitle && x.shortcut == y.shortcut
+			})
 		})
-		c.OnWindowShortcut(0, ui.KeyUp, func() {
-			if len(items) > 0 {
-				a.paletteIdx = (a.paletteIdx - 1 + len(items)) % len(items)
-				a.paletteNeedScroll = true
-			}
-		})
-
-		in := ui.SearchField(c.Key("pal-query"), &a.paletteQuery).
-			Label(tr("搜索工作区或命令")).
-			Placeholder(tr("搜索工作区、目录、分支或命令…")).AutoFocus().FillWidth()
-		if in.Changed() {
-			a.paletteIdx = 0
-			a.paletteScroll.Y = 0
-			a.paletteNeedScroll = true
+		move := func(delta int) func() {
+			return onUI(a, func() {
+				if n := len(items.Peek()); n > 0 {
+					a.paletteIdx = (min(a.paletteIdx, n-1) + delta + n) % n
+				}
+			})
 		}
-		if in.Submitted() && len(items) > 0 {
-			item := items[a.paletteIdx]
+		ui.Shortcut(0, ui.KeyDown, move(1))
+		ui.Shortcut(0, ui.KeyUp, move(-1))
+		run := func(item paletteItem) {
 			a.paletteOpen = false
 			if item.run != nil {
 				item.run()
 			}
-			return
 		}
-
-		if len(items) == 0 {
-			ui.Row(c).FillWidth().Padding(14, 8, 14, 8).Center().Children(func() {
-				ui.Text(c, tr("无匹配的工作区或命令")).FontSize(12).TextColor(t.TextMuted)
-			})
-			return
-		}
-
-		ui.Scroll(c.Key("pal-list")).MaxHeight(320).FillWidth().TrackScroll(&a.paletteScroll).Children(func() {
-			ui.Column(c).FillWidth().Gap(4).Children(func() {
-				for i, it := range items {
-					idx := i
-					item := it
-					selected := idx == a.paletteIdx
-					rowBg := ui.Transparent
-					if selected {
-						rowBg = ui.Hex(pal.SurfaceSel)
-					} else {
-						rowBg = ui.Hex(pal.Bg).Alpha(0.35)
+		ui.SearchField(query).Placeholder(a.localeText("搜索工作区、目录、分支或命令…")).
+			OnChange(onUI(a, func() { a.paletteIdx = 0; a.paletteScroll.ScrollTo(0, 0) })).
+			OnSubmit(onUI(a, func() {
+				matches := a.paletteItems(query.Peek())
+				if len(matches) > 0 {
+					run(matches[min(a.paletteIdx, len(matches)-1)])
+				}
+			})).Key("pal-query").Label(a.localeText("搜索工作区或命令")).AutoFocus().Style(style.Width(style.Fill))
+		ui.Show(func() bool { return len(items.Get()) == 0 }, func() {
+			ui.Text(a.localeText("无匹配的工作区或命令")).Style(style.Width(style.Fill), style.TextAlign(style.Center), style.Padding(14, 8), style.FontSize(12), style.TextColor(t.TextMuted))
+		})
+		ui.ScrollView().Key("pal-list").Hidden(func() bool { return len(items.Get()) == 0 }).
+			Style(style.MaxHeight(320), style.Width(style.Fill)).TrackScroll(a.paletteScroll).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+				ui.For(items, func(item paletteItem) string { return item.id }, func(item paletteItem) {
+					selected := func() bool {
+						rows := items.Get()
+						idx := min(index.Get(), len(rows)-1)
+						return idx >= 0 && rows[idx].id == item.id
 					}
-					row := ui.Row(c.Key("pal-row-"+item.id)).FillWidth().Radius(radiusMd).Padding(8, 10, 8, 10).
-						Gap(8).AlignItems(ui.Center).Background(rowBg)
-					if selected {
-						row = row.BorderWidth(0, 0, 0, 2).BorderColor(ui.Hex(pal.Accent))
-					}
-					if selected && a.paletteNeedScroll {
-						row.ScrollIntoView()
-						a.paletteNeedScroll = false
-					}
-					row.Children(func() {
-						badge := "WS"
-						badgeCol := ui.Hex(pal.Accent)
-						if item.kind == "command" {
-							badge = "CMD"
-							badgeCol = t.TextMuted
-						}
-						if selected {
-							badgeCol = ui.Hex(pal.SelSub)
-						}
-						ui.Text(c, badge).FontSize(10).FontWeight(uiWeightMedium).Font(uiMonoFontFamily).TextColor(badgeCol)
-
-						ui.Column(c).Grow(1).Gap(2).Children(func() {
-							titleCol := ui.Hex(pal.Text)
-							subCol := t.TextMuted
-							if selected {
-								titleCol = ui.Hex(pal.SelTitle)
-								subCol = ui.Hex(pal.SelSub)
+					row := ui.Row().Key("pal-row-"+item.id).Style(style.Width(style.Fill), style.Radius(radiusMd), style.Padding(8, 10), style.Gap(8), style.Align(style.Center),
+						style.Background(func() style.Color {
+							if selected() {
+								a.observe()
+								return style.Hex(a.dialogPalette().SurfaceSel)
 							}
-							ui.Text(c, item.title).FontSize(13).FontWeight(uiWeightSemibold).TextColor(titleCol).SingleLine()
-							if item.subtitle != "" {
-								ui.Text(c, item.subtitle).FontSize(11).TextColor(subCol).SingleLine()
+							return t.Background.Alpha(0.35)
+						}), style.BorderColor(t.Accent), style.Dynamic(func() style.Attr {
+							if selected() {
+								return style.BorderWidth(0, 0, 0, 2)
 							}
-						})
-
-						if item.shortcut != "" {
-							scCol := t.TextMuted
-							if selected {
-								scCol = ui.Hex(pal.SelSub)
-							}
-							ui.Text(c, item.shortcut).FontSize(11).Font(uiMonoFontFamily).FontFeatures("tnum").TextColor(scCol)
+							return style.BorderWidth(0)
+						}))
+					ui.Watch(selected, func(on, _ bool) {
+						if on {
+							c.Post(func() { row.ScrollIntoView(ui.ScrollIntoViewOptions{}) })
 						}
 					})
-					if row.Clicked() {
-						a.paletteOpen = false
-						if item.run != nil {
-							item.run()
+					row.Children(func() {
+						badge, color := "WS", t.Accent
+						if item.kind == "command" {
+							badge, color = "CMD", t.TextMuted
 						}
-					}
-				}
+						ui.Text(badge).Style(style.FontSize(10), style.FontWeight(style.Weight(uiWeightMedium)), style.Font(uiMonoFontFamily), style.TextColor(color))
+						ui.Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
+							ui.Text(item.title).Style(style.FontSize(13), style.FontWeight(style.Weight(uiWeightSemibold)), style.TextColor(t.Text), style.SingleLine(true))
+							if item.subtitle != "" {
+								ui.Text(item.subtitle).Style(style.FontSize(11), style.TextColor(t.TextMuted), style.SingleLine(true))
+							}
+						})
+						if item.shortcut != "" {
+							ui.Text(item.shortcut).Style(style.FontSize(11), style.Font(uiMonoFontFamily), style.FontFeatures("tnum"), style.TextColor(t.TextMuted))
+						}
+					})
+					row.OnClick(onUI(a, func() {
+						for _, live := range a.paletteItems(query.Peek()) {
+							if live.id == item.id {
+								run(live)
+								break
+							}
+						}
+					}))
+				})
 			})
 		})
 	})
@@ -351,8 +331,8 @@ func (a *app) recordNotification(wid, tid, title, body string, at time.Time) {
 }
 
 func (a *app) recordNotificationWithRead(wid, tid, title, body string, at time.Time, read bool) {
-	title = trDaemon(strings.TrimSpace(title))
-	body = trDaemon(strings.TrimSpace(body))
+	title = strings.TrimSpace(title)
+	body = strings.TrimSpace(body)
 	if title == "" && body == "" {
 		return
 	}
@@ -431,84 +411,102 @@ func (a *app) markAllNotificationsRead() {
 	}
 }
 
-func (a *app) notifyPopoverContent(c *ui.Context, t *ui.Theme) {
-	pal := a.palette()
-	ui.Column(c).Width(320).Radius(radiusLg).
-		Material(glass.Glass{Style: glass.Regular, Tint: ui.Hex(pal.Surface).Alpha(0.84)}).
-		Padding(10).Gap(8).Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-			ui.Text(c, tr("通知")).FontSize(13).FontWeight(uiWeightSemibold)
-			ui.Spacer(c)
-			ui.Button(c.Key("np-read-all"), tr("全部已读")).Height(22).Radius(radiusSm).FontSize(11).
-				Background(ui.Transparent).TextColor(t.TextMuted).
-				Disabled(len(a.notifyHistory) == 0).
-				OnClick(a.markAllNotificationsRead)
-		})
+func (a *app) notifyPopoverContent(t *ui.Theme, close func()) {
+	pal := ui.NewMemo(func() themePalette { a.observe(); return a.palette() })
+	ui.Column().Style(style.Width(320), style.Radius(radiusLg), style.Padding(10), style.Gap(8)).MaterialFunc(func() ui.Material {
+		return glass.Glass{Style: glass.Regular, Tint: style.Hex(pal.Get().Surface).Alpha(0.84)}
+	}).
+		Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+				ui.Text(a.localeText("通知")).Style(style.FontSize(13), style.FontWeight(style.Weight(uiWeightSemibold)))
+				ui.Spacer()
 
-		if len(a.notifyHistory) == 0 {
-			ui.Column(c).FillWidth().Padding(18, 8, 18, 8).Center().Children(func() {
-				ui.Text(c, tr("暂无通知")).FontSize(12).TextColor(t.TextMuted)
+				ui.Button(a.localeText("全部已读")).Key("np-read-all").Style(style.Height(22), style.Radius(radiusSm), style.FontSize(11), style.Background(style.Transparent), style.TextColor(t.TextMuted)).
+					Disabled(func() bool { a.observe(); return len(a.notifyHistory) == 0 }).
+					OnClick(onUI(a, a.markAllNotificationsRead))
 			})
-			return
-		}
 
-		ui.Scroll(c.Key("np-scroll")).MaxHeight(300).FillWidth().Children(func() {
-			ui.Column(c).FillWidth().Gap(4).Children(func() {
-				for i := range a.notifyHistory {
-					rec := a.notifyHistory[i]
-					rowBg := ui.Hex(pal.Bg).Alpha(0.35)
-					if !rec.Read {
-						rowBg = ui.Hex(pal.NotifyBg)
-					}
-					row := ui.Row(c.Key("np-item-"+rec.ID)).FillWidth().Radius(radiusMd).Padding(8, 10, 8, 10).
-						Gap(8).AlignItems(ui.Start).Background(rowBg)
-					row.Children(func() {
-						dotCol := t.TextMuted
-						if !rec.Read {
-							dotCol = ui.Hex(pal.Notify)
+			ui.Show(func() bool { a.observe(); return len(a.notifyHistory) == 0 }, func() {
+				ui.Column().Style(style.Width(style.Fill), style.Padding(18, 8, 18, 8), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+
+					ui.Text(a.localeText("暂无通知")).Style(style.FontSize(12), style.TextColor(t.TextMuted))
+				})
+			})
+
+			ui.ScrollView().Key("np-scroll").Hidden(func() bool { a.observe(); return len(a.notifyHistory) == 0 }).Style(style.MaxHeight(300), style.Width(style.Fill)).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+
+					items := ui.NewMemoFunc(func() []notifyRecord { a.observe(); return slices.Clone(a.notifyHistory) }, slices.Equal[[]notifyRecord])
+					ui.For(items, func(rec notifyRecord) string { return rec.ID }, func(rec notifyRecord) {
+						rowBg := func() style.Color {
+							p := pal.Get()
+							if !rec.Read {
+								return style.Hex(p.NotifyBg)
+							}
+							return style.Hex(p.Bg).Alpha(0.35)
 						}
-						ui.Text(c, "●").FontSize(8).TextColor(dotCol).Padding(3, 0, 0, 0)
-						ui.Column(c).Grow(1).Gap(2).Children(func() {
-							ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-								ui.Text(c, rec.Workspace).FontSize(12).FontWeight(uiWeightSemibold).TextColor(ui.Hex(pal.Text)).SingleLine().Grow(1)
-								ui.Text(c, rec.At.Format("15:04")).FontSize(10).Font(uiMonoFontFamily).FontFeatures("tnum").TextColor(t.TextMuted)
+
+						row := ui.Row().Key("np-item-"+rec.ID).Style(style.Width(style.Fill), style.Radius(radiusMd), style.Padding(8, 10, 8, 10), style.Gap(8), style.Align(style.Start), style.Background(rowBg))
+						row.Children(func() {
+							dotCol := func() style.Color {
+								if !rec.Read {
+									return style.Hex(pal.Get().Notify)
+								}
+								return t.TextMuted
+							}
+
+							ui.Text("●").Style(style.FontSize(8), style.TextColor(dotCol), style.Padding(3, 0, 0, 0))
+							ui.Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
+								ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+
+									ui.Text(rec.Workspace).Style(style.FontSize(12), style.FontWeight(style.Weight(uiWeightSemibold)),
+										style.TextColor(func() style.Color { return style.Hex(pal.Get().Text) }), style.SingleLine(true), style.Grow(1))
+
+									ui.Text(rec.At.Format("15:04")).Style(style.FontSize(10), style.Font(uiMonoFontFamily), style.FontFeatures("tnum"), style.TextColor(t.TextMuted))
+								})
+								ui.Text(func() string {
+									title, msg := rec.Title, rec.Body
+									if a.uiLocale.Get() == langEN {
+										title, msg = daemontext.ToEnglish(title), daemontext.ToEnglish(msg)
+									}
+									if msg == "" {
+										return title
+									}
+									if title != "" && rec.Title != rec.Workspace {
+										return title + ": " + msg
+									}
+									return msg
+								}).Style(style.FontSize(11), style.TextColor(t.TextMuted), style.SingleLine(true))
 							})
-							title, msg := trDaemon(rec.Title), trDaemon(rec.Body)
-							if title != "" && msg != "" && rec.Title != rec.Workspace {
-								msg = title + ": " + msg
-							} else if msg == "" {
-								msg = title
-							}
-							ui.Text(c, msg).FontSize(11).TextColor(t.TextMuted).SingleLine()
 						})
-					})
-					if row.Clicked() {
-						recID := rec.ID
-						wid := rec.WID
-						tid := rec.TID
-						for j := range a.notifyHistory {
-							if a.notifyHistory[j].ID == recID {
-								a.notifyHistory[j].Read = true
-							}
-						}
-						a.selectWorkspace(wid)
-						if tid != "" {
-							if s := a.findWorkspace(wid); s != nil {
-								su := a.workspaceViewState(s)
-								if leaf := su.findLeafByTID(tid); leaf != nil {
-									leaf.activeTID = tid
-									su.focusedPaneID = leaf.id
-									su.zoomedPaneID = ""
-									a.saveLayoutIfChanged()
+
+						row.OnClick(onUI(a, func() {
+							recID := rec.ID
+							wid := rec.WID
+							tid := rec.TID
+							for j := range a.notifyHistory {
+								if a.notifyHistory[j].ID == recID {
+									a.notifyHistory[j].Read = true
 								}
 							}
-						}
-						a.notifyOpen = false
-					}
-				}
+							a.selectWorkspace(wid)
+							if tid != "" {
+								if s := a.findWorkspace(wid); s != nil {
+									su := a.workspaceViewState(s)
+									if leaf := su.findLeafByTID(tid); leaf != nil {
+										leaf.activeTID = tid
+										su.focusedPaneID = leaf.id
+										su.zoomedPaneID = ""
+										a.saveLayoutIfChanged()
+									}
+								}
+							}
+							close()
+						}))
+					})
+				})
 			})
 		})
-	})
 }
 
 func (a *app) sendDesktopNotification(wid, title, body string) {

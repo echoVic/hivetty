@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -126,7 +127,7 @@ func TestPaletteFromSchemeTakesSchemeColors(t *testing.T) {
 				"Accent": pal.Accent, "Warn": pal.Warn, "Success": pal.Success,
 				"Danger": pal.Danger, "Notify": pal.Notify,
 			} {
-				c := ui.Hex(hex)
+				c := style.Hex(hex)
 				if r := contrastRatio(c, th.Background); r < 2.5 {
 					t.Errorf("%s %s 对背景 %s 的对比度只有 %.2f", label, hex, pal.Bg, r)
 				}
@@ -134,10 +135,10 @@ func TestPaletteFromSchemeTakesSchemeColors(t *testing.T) {
 					t.Errorf("%s %s 是灰色，状态颜色应当是彩色", label, hex)
 				}
 			}
-			if r := contrastRatio(ui.Hex(pal.Muted), th.Background); r < 3.5 {
+			if r := contrastRatio(style.Hex(pal.Muted), th.Background); r < 3.5 {
 				t.Errorf("次要文字 %s 对背景 %s 的对比度只有 %.2f", pal.Muted, pal.Bg, r)
 			}
-			if r := contrastRatio(ui.Hex(pal.AccentText), ui.Hex(pal.Accent)); r < 4.5 {
+			if r := contrastRatio(style.Hex(pal.AccentText), style.Hex(pal.Accent)); r < 4.5 {
 				t.Errorf("强调色 %s 上的文字 %s 对比度只有 %.2f", pal.Accent, pal.AccentText, r)
 			}
 		})
@@ -150,7 +151,7 @@ func TestTermSchemeDrivesMainWindowNotDialogs(t *testing.T) {
 	a.themeMode = themeModeDark
 	a.activeDark = true
 
-	if a.palette() != darkPalette || a.terminalTheme().Background != ui.Hex(darkPalette.TerminalBg) {
+	if a.palette() != darkPalette || a.terminalTheme().Background != style.Hex(darkPalette.TerminalBg) {
 		t.Fatalf("没选方案时主窗口应跟随外观")
 	}
 
@@ -181,7 +182,7 @@ func TestTermSchemeDrivesMainWindowNotDialogs(t *testing.T) {
 	if err := a.setTermScheme(""); err != nil {
 		t.Fatal(err)
 	}
-	if a.palette() != lightPalette || a.terminalTheme().Background != ui.Hex(lightPalette.TerminalBg) {
+	if a.palette() != lightPalette || a.terminalTheme().Background != style.Hex(lightPalette.TerminalBg) {
 		t.Fatalf("取消方案后主窗口应回到外观主题的浅色")
 	}
 }
@@ -242,6 +243,7 @@ func TestTermSchemeSettingAndRender(t *testing.T) {
 
 	// 在设置里打开方案下拉框，输入筛选，点选 Dracula。
 	a.openFontModal()
+	a.publish()
 	tt.Frame()
 	label, ok := tt.Find("终端配色方案")
 	if !ok {
@@ -250,7 +252,7 @@ func TestTermSchemeSettingAndRender(t *testing.T) {
 	if len(a.termSchemeOptions) < 100 || a.termSchemeOptions[0] != termSchemeFollowLabel {
 		t.Fatalf("方案列表应以「跟随外观」开头并包含内置方案，实际 %d 项", len(a.termSchemeOptions))
 	}
-	tt.ClickAt(label.X+60, label.Y+label.H+18)
+	tt.ClickAt(ui.Point{X: label.X + 60, Y: label.Y + label.H + 18})
 	tt.Type("drac")
 	if err := tt.Click("Dracula"); err != nil {
 		t.Fatalf("筛选后点选 Dracula 失败: %v", err)
@@ -264,8 +266,9 @@ func TestTermSchemeSettingAndRender(t *testing.T) {
 
 	// 关掉设置：侧栏左边缘（卡片左侧的留白）应是由方案推算出的侧栏底色。
 	a.fontOpen = false
+	a.publish()
 	tt.Frame()
-	want := ui.Hex(a.palette().SidebarBg)
+	want := style.Hex(a.palette().SidebarBg)
 	got := tt.Image().RGBAAt(3, 400)
 	if got.R != want.R || got.G != want.G || got.B != want.B {
 		t.Fatalf("侧栏底色 = #%02X%02X%02X, want %s", got.R, got.G, got.B, a.palette().SidebarBg)

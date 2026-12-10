@@ -5,11 +5,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/echoVic/hivetty/client"
@@ -350,21 +352,23 @@ func (a *app) workspacePrimaryPR(wid string) *client.PRStatus {
 	}
 }
 
-func (a *app) openReviewMenu(m *ui.Menu, c *ui.Context, links []reviewLink) {
+func (a *app) openReviewMenu(m *ui.Menu, links []reviewLink) {
 	if len(links) == 0 {
 		return
 	}
 	primary := links[0]
 	lbl := primary.ShortLabel()
-	if m.Item(tr("在浏览器打开 ")+lbl).Chosen() && !a.skipDial {
-		_ = mygo.Shell.OpenExternal(primary.URL)
-	}
-	if m.Item(tr("复制 ") + lbl + tr(" 链接")).Chosen() {
-		a.copyReviewURL(c, primary.URL)
-	}
-	if m.Item(tr("在 Web Tab 打开")).Chosen() {
+	m.Item(tr("在浏览器打开 ") + lbl).OnClick(onUI(a, func() {
+		if !a.skipDial {
+			_ = mygo.Shell.OpenExternal(primary.URL)
+		}
+	}))
+	m.Item(tr("复制 ") + lbl + tr(" 链接")).OnClick(onUI(a, func() {
+		a.copyReviewURL(primary.URL)
+	}))
+	m.Item(tr("在 Web Tab 打开")).OnClick(onUI(a, func() {
 		a.openWebPreview(primary.URL)
-	}
+	}))
 	if len(links) > 1 {
 		m.Separator()
 		for _, item := range links {
@@ -372,20 +376,21 @@ func (a *app) openReviewMenu(m *ui.Menu, c *ui.Context, links []reviewLink) {
 			if item.Repo != "" {
 				itemLbl += " · " + item.Repo
 			}
-			u := item.URL
-			if m.Item(tr("打开 ")+itemLbl).Chosen() && !a.skipDial {
-				_ = mygo.Shell.OpenExternal(u)
-			}
+			m.Item(tr("打开 ") + itemLbl).OnClick(onUI(a, func() {
+				if !a.skipDial {
+					_ = mygo.Shell.OpenExternal(item.URL)
+				}
+			}))
 		}
 	}
 }
 
-func (a *app) copyReviewURL(c *ui.Context, rawURL string) {
+func (a *app) copyReviewURL(rawURL string) {
 	u := sanitizeTerminalURL(rawURL)
 	if u == "" {
 		return
 	}
-	c.WriteClipboardThen(u, func(err error) {
+	ui.Current().WriteClipboardThen(u, func(err error) {
 		a.update(func() {
 			if err != nil {
 				a.notifyErr(tr("复制链接失败"), err)
@@ -396,38 +401,70 @@ func (a *app) copyReviewURL(c *ui.Context, rawURL string) {
 	})
 }
 
-func (a *app) paneReviewPill(c *ui.Context, t *ui.Theme, wid string, links []reviewLink) {
-	if len(links) == 0 {
-		return
-	}
-	pal := a.palette()
-	primary := links[0]
-	label := primary.ShortLabel()
-	if len(links) > 1 {
-		label = fmt.Sprintf("%s ·%d", label, len(links))
-	}
-	tip := primary.URL + tr(" · 点击在浏览器打开")
-	if primary.Title != "" {
-		tip = primary.Title + " · " + tip
-	}
-
-	sb := ui.SplitButton(c.Key("pane-mr-"+wid), label)
-	sb.Group.Height(24).Radius(radiusSm).Background(ui.Hex(pal.Accent).Alpha(0.14))
-	sb.Button.FontSize(11).FontWeight(uiWeightMedium).TextColor(ui.Hex(pal.Accent)).
-		Padding(0, 7, 0, 7).Tooltip(tip)
-	sb.Arrow.Label(tr("MR/PR 链接操作")).Padding(0, 4, 0, 4).TextColor(ui.Hex(pal.Accent)).
-		Tooltip(tr("打开、复制或在 WebView 预览"))
-	sb.Arrow.PopoverMenuButton(func(m *ui.Menu) {
-		a.openReviewMenu(m, c, links)
-	}, ui.PopoverMenuButtonOptions{At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd})
-	if sb.Button.Clicked() && !a.skipDial {
-		_ = mygo.Shell.OpenExternal(primary.URL)
-	}
+func (a *app) paneReviewPill(_ *ui.Theme, wid string, _ []reviewLink) {
+	a.ensureSignals()
+	reviews := ui.NewMemoFunc(func() []reviewLink {
+		a.observe()
+		return a.workspaceReviewLinks(wid)
+	}, slices.Equal[[]reviewLink])
+	accent := ui.NewMemo(func() style.Color {
+		a.observe()
+		return style.Hex(a.palette().Accent)
+	})
+	ui.DynamicOn(func() string {
+		links := reviews.Get()
+		switch len(links) {
+		case 0:
+			return ""
+		case 1:
+			return links[0].ShortLabel()
+		default:
+			return fmt.Sprintf("%s ·%d", links[0].ShortLabel(), len(links))
+		}
+	}, func(label string) {
+		if label == "" {
+			return
+		}
+		sb := ui.SplitButton(label)
+		sb.Group.Key("pane-mr-"+wid).Style(
+			style.Height(24), style.Radius(radiusSm), style.Background(func() style.Color { return accent.Get().Alpha(0.14) }),
+		)
+		sb.Button.Style(style.FontSize(11), style.FontWeight(style.Weight(uiWeightMedium)), style.TextColor(accent), style.Padding(0, 7)).
+			Tooltip(func() string {
+				links := reviews.Get()
+				if len(links) == 0 {
+					return ""
+				}
+				a.uiLocale.Get()
+				primary := links[0]
+				tip := primary.URL + tr(" · 点击在浏览器打开")
+				if primary.Title != "" {
+					tip = primary.Title + " · " + tip
+				}
+				return tip
+			}).OnClick(onUI(a, func() {
+			if links := a.workspaceReviewLinks(wid); len(links) > 0 && !a.skipDial {
+				_ = mygo.Shell.OpenExternal(links[0].URL)
+			}
+		}))
+		sb.Arrow.Style(style.Padding(0, 4), style.TextColor(accent)).
+			Label(func() string {
+				a.uiLocale.Get()
+				return tr("MR/PR 链接操作")
+			}).Tooltip(func() string {
+			a.uiLocale.Get()
+			return tr("打开、复制或在 WebView 预览")
+		}).
+			PopoverMenuButton(func(m *ui.Menu) {
+				a.uiLocale.Get()
+				a.openReviewMenu(m, reviews.Get())
+			}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Side: ui.SideBottom, Align: style.End}})
+	})
 }
 
-func (a *app) renderHoveredLinkPreview(c *ui.Context, t *ui.Theme, wsDir, rawLink string, isPath bool, at, viewBounds ui.Rect) {
-	pal := a.palette()
-	var badge, displayText, actionHint string
+func (a *app) renderHoveredLinkPreview(t *ui.Theme, wsDir, rawLink string, isPath bool, at, viewBounds ui.Rect) {
+	var badge, displayText string
+	var actionHint func() string
 
 	if isPath {
 		p, line := parseLinkPathAndLine(rawLink)
@@ -446,9 +483,9 @@ func (a *app) renderHoveredLinkPreview(c *ui.Context, t *ui.Theme, wsDir, rawLin
 			displayText = fmt.Sprintf("%s:%d", displayText, line)
 		}
 		if isPreviewableFile(p) {
-			actionHint = tr("⌘点击 预览")
+			actionHint = func() string { return tr("⌘点击 预览") }
 		} else {
-			actionHint = tr("⌘点击 打开")
+			actionHint = func() string { return tr("⌘点击 打开") }
 		}
 	} else {
 		clean := sanitizeTerminalURL(rawLink)
@@ -458,9 +495,9 @@ func (a *app) renderHoveredLinkPreview(c *ui.Context, t *ui.Theme, wsDir, rawLin
 		displayText = clean
 		if ref, ok := parseReviewLink(clean); ok {
 			badge = ref.ShortLabel()
-			actionHint = tr("⌘点击 打开")
+			actionHint = func() string { return tr("⌘点击 打开") }
 		} else {
-			actionHint = tr("⌘点击 浏览器打开")
+			actionHint = func() string { return tr("⌘点击 浏览器打开") }
 		}
 	}
 
@@ -468,36 +505,36 @@ func (a *app) renderHoveredLinkPreview(c *ui.Context, t *ui.Theme, wsDir, rawLin
 		return
 	}
 
-	pill := ui.Row(c.Key("term-link-preview")).
-		Absolute().Bottom(8).
-		PassThrough().ZIndex(20).MaxWidth(540).
-		Padding(5, 10, 5, 10).Gap(7).AlignItems(ui.Center).
-		Radius(radiusMd).
-		Background(ui.Hex(pal.Surface).Alpha(0.95)).
-		Border(1, ui.Hex(pal.BorderStrong))
-
 	// 若当前悬停链接正位于终端左下角底部区域，自动翻到右下角避让
+	edge := style.Left(10)
 	if viewBounds.H > 0 && at.Y+at.H > viewBounds.H-56 && at.X < viewBounds.W*0.65 {
-		pill.Right(10)
-	} else {
-		pill.Left(10)
+		edge = style.Right(10)
 	}
 
-	pill.Children(func() {
-		if badge != "" {
-			ui.Row(c).Padding(1, 6, 1, 6).Radius(radiusXs).
-				Background(ui.Hex(pal.Accent).Alpha(0.16)).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, badge).FontSize(10).FontWeight(uiWeightSemibold).
-					Font(uiMonoFontFamily).TextColor(ui.Hex(pal.Accent)).SingleLine()
-			})
-		} else if isPath {
-			renderUIIcon(c, iconDocText, 12, ui.Hex(pal.Accent))
-		} else {
-			renderUIIcon(c, iconGlobe, 12, ui.Hex(pal.Port))
-		}
+	ui.DynamicOn(func() themePalette {
+		a.observe()
+		return a.palette()
+	}, func(pal themePalette) {
+		ui.Row().Key("term-link-preview").PassThrough(true).Style(
+			style.Position(style.Absolute), style.Bottom(8), edge, style.ZIndex(20), style.MaxWidth(540),
+			style.Padding(5, 10), style.Gap(7), style.Align(style.Center), style.Radius(radiusMd),
+			style.Background(style.Hex(pal.Surface).Alpha(0.95)), style.BorderWidth(1), style.BorderColor(style.Hex(pal.BorderStrong)),
+		).Children(func() {
+			if badge != "" {
+				ui.Row().Style(style.Padding(1, 6), style.Radius(radiusXs), style.Background(style.Hex(pal.Accent).Alpha(0.16)), style.Align(style.Center)).Children(func() {
+					ui.Text(badge).Style(style.FontSize(10), style.FontWeight(style.Weight(uiWeightSemibold)), style.Font(uiMonoFontFamily), style.TextColor(style.Hex(pal.Accent)), style.SingleLine(true))
+				})
+			} else if isPath {
+				renderUIIcon(iconDocText, 12, style.Hex(pal.Accent))
+			} else {
+				renderUIIcon(iconGlobe, 12, style.Hex(pal.Port))
+			}
 
-		ui.Text(c, displayText).FontSize(11).Font(uiMonoFontFamily).
-			TextColor(ui.Hex(pal.Text)).SingleLine().Shrink(1)
-		ui.Text(c, actionHint).FontSize(10).TextColor(t.TextMuted).SingleLine().Shrink(0)
+			ui.Text(displayText).Style(style.FontSize(11), style.Font(uiMonoFontFamily), style.TextColor(style.Hex(pal.Text)), style.SingleLine(true), style.Shrink(1))
+			ui.Text(func() string {
+				a.uiLocale.Get()
+				return actionHint()
+			}).Style(style.FontSize(10), style.TextColor(t.TextMuted), style.SingleLine(true), style.NoShrink(true))
+		})
 	})
 }

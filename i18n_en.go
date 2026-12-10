@@ -139,7 +139,6 @@ var enMessages = map[string]string{
 	"筛选改动文件…":        "Filter changed files…",
 	"提交说明 (Commit)…": "Commit message…",
 	"提交":             "Commit",
-	"工作区干净 · ":       "Working tree clean · ",
 	" — 在浏览器打开（右键更多）": " — open in browser (right-click for more)",
 	"在浏览器打开 ":         "Open in browser: ",
 	"复制链接":            "Copy link",

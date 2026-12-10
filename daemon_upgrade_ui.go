@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/echoVic/hivetty/client"
@@ -54,41 +55,49 @@ func (a *app) daemonVersionLabel() string {
 }
 
 // daemonUpgradeButton 在侧栏底部放一个升级入口，只在 daemon 版本落后时出现。
-func (a *app) daemonUpgradeButton(c *ui.Context) {
-	if !a.daemonOutdated() {
-		return
-	}
-	pal := a.palette()
-	label := tr("升级 daemon")
-	if a.daemonUpgrading {
-		label = tr("升级中…")
-	}
-	btn := ui.ButtonBase(c.Key("sb-daemon-upgrade")).Height(22).Padding(0, 8, 0, 8).Radius(radiusSm).Center().
-		Background(ui.Hex(pal.HoneyBg)).TextColor(ui.Hex(pal.Honey)).
-		Label(label).Tooltip(trf("后台 daemon 是%s，应用是 v%s；升级前它启动的终端可能在「文稿」等目录里出权限问题", a.daemonVersionLabel(), applicationVersion())).
-		Disabled(a.daemonUpgrading)
-	btn.Children(func() { ui.Text(c, label).FontSize(11).FontWeight(uiWeightMedium) })
-	if btn.Clicked() {
-		a.daemonUpgradeOpen = true
-	}
+func (a *app) daemonUpgradeButton() {
+	ui.Show(func() bool { a.observe(); return a.daemonOutdated() }, func() {
+		label := func() string {
+			a.observe()
+			if a.daemonUpgrading {
+				return tr("升级中…")
+			}
+			return tr("升级 daemon")
+		}
+		ui.ButtonBase().Key("sb-daemon-upgrade").Style(s.Height(22), s.Padding(0, 8, 0, 8), s.Radius(radiusSm), s.Align(s.Center), s.Justify(s.Center),
+			s.Background(func() s.Color { a.observe(); return s.Hex(a.palette().HoneyBg) }),
+			s.TextColor(func() s.Color { a.observe(); return s.Hex(a.palette().Honey) })).
+			Label(label).Tooltip(func() string {
+			a.observe()
+			return trf("后台 daemon 是%s，应用是 v%s；升级前它启动的终端可能在「文稿」等目录里出权限问题", a.daemonVersionLabel(), applicationVersion())
+		}).Disabled(func() bool { a.observe(); return a.daemonUpgrading }).
+			OnClick(onUI(a, func() { a.daemonUpgradeOpen = true })).Children(func() {
+			ui.Text(label).Style(s.FontSize(11), s.FontWeight(s.Weight(uiWeightMedium)))
+		})
+	})
 }
 
 // daemonUpgradeDialog 是点了升级入口后的确认弹窗。
-func (a *app) daemonUpgradeDialog(c *ui.Context) {
-	title := tr("升级后台 daemon")
-	stale := tr("应用更新会替换磁盘上的程序文件，而 daemon 还在运行旧的那一份；过几分钟 macOS 就不再认它，它启动的终端在「文稿」「桌面」「下载」里会出权限问题（例如 git 报 Operation not permitted）。")
-	msg := fmt.Sprintf(tr("后台 daemon 是%s，应用是 v%s。%s\n\n升级不会中断终端会话：正在运行的 Agent 和命令保持运行，界面会重新连上。"),
-		a.daemonVersionLabel(), applicationVersion(), stale)
-	action := tr("升级")
-	if a.daemonHandoff == 0 {
-		title = tr("重启后台 daemon 以完成升级")
-		msg = fmt.Sprintf(tr("后台 daemon 还是%s，这个版本不支持不中断会话的升级，需要重启它。")+stale+tr("\n\n重启会中断所有终端会话；工作区会按保存的状态恢复，Claude Code 等 Agent 会用 --resume 接回原来的对话。建议在 Agent 都空闲时再做。之后的升级不再需要重启。"),
-			a.daemonVersionLabel())
-		action = tr("重启 daemon")
-	}
-	if ui.AlertDialog(c, &a.daemonUpgradeOpen, title, msg, tr("稍后"), action) == 1 {
-		a.upgradeDaemon()
-	}
+func (a *app) daemonUpgradeDialog() {
+	open := binding(a, &a.daemonUpgradeOpen)
+	a.trackOverlay(&a.daemonUpgradeOpen, nil)
+	type captions struct{ title, message, later, action string }
+	ui.DynamicOn(func() captions {
+		a.observe()
+		stale := tr("应用更新会替换磁盘上的程序文件，而 daemon 还在运行旧的那一份；过几分钟 macOS 就不再认它，它启动的终端在「文稿」「桌面」「下载」里会出权限问题（例如 git 报 Operation not permitted）。")
+		if a.daemonHandoff == 0 {
+			return captions{
+				title: tr("重启后台 daemon 以完成升级"), later: tr("稍后"), action: tr("重启 daemon"),
+				message: fmt.Sprintf(tr("后台 daemon 还是%s，这个版本不支持不中断会话的升级，需要重启它。")+stale+tr("\n\n重启会中断所有终端会话；工作区会按保存的状态恢复，Claude Code 等 Agent 会用 --resume 接回原来的对话。建议在 Agent 都空闲时再做。之后的升级不再需要重启。"), a.daemonVersionLabel()),
+			}
+		}
+		return captions{
+			title: tr("升级后台 daemon"), later: tr("稍后"), action: tr("升级"),
+			message: trf("后台 daemon 是%s，应用是 v%s。%s\n\n升级不会中断终端会话：正在运行的 Agent 和命令保持运行，界面会重新连上。", a.daemonVersionLabel(), applicationVersion(), stale),
+		}
+	}, func(text captions) {
+		ui.AlertDialog(open, text.title, text.message, ui.AlertButton{Label: text.later}, ui.AlertButton{Label: text.action, OnClick: onUI(a, a.upgradeDaemon)})
+	})
 }
 
 // upgradeDaemon 把 daemon 换成和应用同一个版本：能交接就不中断会话地升级，否则重启它。
@@ -98,6 +107,7 @@ func (a *app) upgradeDaemon() {
 	}
 	a.daemonUpgrading = true
 	cli, addr, repoDir := a.cli, a.listenAddr, a.repoDir
+	win := a.win
 	handoff := a.daemonHandoff > 0
 	want := applicationVersion()
 	go func() {
@@ -112,7 +122,13 @@ func (a *app) upgradeDaemon() {
 			h, err = waitDaemonCurrent(cli, want, 20*time.Second)
 		}
 		a.update(func() {
+			if a.winClosed || a.win != win {
+				return
+			}
 			a.daemonUpgrading = false
+			if a.cli != cli || a.listenAddr != addr {
+				return
+			}
 			if err != nil {
 				a.notifyErr(tr("daemon 升级没有成功"), err)
 				return

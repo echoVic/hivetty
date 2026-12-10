@@ -8,7 +8,6 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/updater"
-	"github.com/egoist/mygo/plugins/updater/native"
 )
 
 // 仅解析 version 字段，避免把任何配置暴露到运行时逻辑之外。
@@ -62,7 +61,7 @@ func (nativeUpdateBackend) OnChange(fn func()) func()     { return updater.OnCha
 func (nativeUpdateBackend) OnInstalled(fn func()) func()  { return updater.OnInstalled(fn) }
 
 func configureNativeUpdater() {
-	mygo.Use(native.New(updaterOptions()))
+	mygo.Use(updater.New(updaterOptions()))
 }
 
 func updaterMenuItem() *mygo.MenuItem {

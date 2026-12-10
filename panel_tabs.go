@@ -7,9 +7,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
-	"github.com/egoist/mygo/ui/markdown"
 
 	"github.com/echoVic/hivetty/client"
 )
@@ -36,16 +34,17 @@ type panelTab struct {
 	WebURLInput string
 	WebView     *mygo.WebView
 	WebErr      string
+	WebLoading  bool
 
 	// 文件 / Markdown 预览状态
-	FilePath    string
-	FileContent string
-	FileIsMD    bool
-	FileMDMode  int // 0=渲染, 1=源码
-	FileWrap    bool
-	FileErr     string
-	FileEditor  *editor.State
-	FileMDOpts  markdown.Options
+	FilePath     string
+	FileContent  string
+	FileIsMD     bool
+	FileMDMode   int // 0=渲染, 1=源码
+	FileMDAnchor string
+	FileWrap     bool
+	FileErr      string
+	FileEditor   *editor.State
 }
 
 func isPanelTabID(id string) bool {
@@ -126,7 +125,9 @@ func (a *app) attachPanelTab(wid string, pt *panelTab) {
 		return
 	}
 	m := a.workspacePanelMap(wid)
-	m[pt.ID] = pt
+	if m[pt.ID] == nil {
+		m[pt.ID] = pt
+	}
 	if s := a.findWorkspace(wid); s != nil {
 		su := a.workspaceViewState(s)
 		if existing := su.findLeafByTID(pt.ID); existing != nil {
@@ -178,7 +179,9 @@ func (a *app) attachPanelTabInPane(wid, paneID string, pt *panelTab) {
 		return
 	}
 	m := a.workspacePanelMap(wid)
-	m[pt.ID] = pt
+	if m[pt.ID] == nil {
+		m[pt.ID] = pt
+	}
 	if s := a.findWorkspace(wid); s != nil {
 		su := a.workspaceViewState(s)
 		if existing := su.findLeafByTID(pt.ID); existing != nil {
@@ -251,25 +254,27 @@ func (a *app) closePanelTab(wid, tabID string) {
 	if wid == "" || !isPanelTabID(tabID) {
 		return
 	}
-	if m := a.panelTabs[wid]; m != nil {
-		if pt := m[tabID]; pt != nil && pt.WebView != nil && !pt.WebView.IsDestroyed() {
-			pt.WebView.Destroy()
-		}
-		delete(m, tabID)
+	m := a.panelTabs[wid]
+	pt := m[tabID]
+	if pt == nil {
+		return
 	}
 	if s := a.findWorkspace(wid); s != nil {
 		su := a.workspaceViewState(s)
 		if leaf := su.findLeafByTID(tabID); leaf != nil {
-			if idx := slices.Index(leaf.tabs, tabID); idx >= 0 {
-				leaf.tabs = slices.Delete(leaf.tabs, idx, idx+1)
-				if leaf.activeTID == tabID && len(leaf.tabs) > 0 {
-					leaf.activeTID = leaf.tabs[min(idx, len(leaf.tabs)-1)]
-				}
+			idx := slices.Index(leaf.tabs, tabID)
+			leaf.tabs = slices.Delete(leaf.tabs, idx, idx+1)
+			if leaf.activeTID == tabID && len(leaf.tabs) > 0 {
+				leaf.activeTID = leaf.tabs[min(idx, len(leaf.tabs)-1)]
 			}
 		}
+		delete(m, tabID)
 		su.prune()
-		su.reconcile(s.Terminals, a.panelTabs[wid])
+		su.reconcile(s.Terminals, m)
+	} else {
+		delete(m, tabID)
 	}
+	pt.destroyWebView()
 	a.saveLayoutIfChanged()
 }
 
@@ -278,12 +283,22 @@ func (a *app) closeWorkspacePanelTabs(wid string) {
 		return
 	}
 	if m := a.panelTabs[wid]; m != nil {
+		delete(a.panelTabs, wid)
 		for _, pt := range m {
-			if pt != nil && pt.WebView != nil && !pt.WebView.IsDestroyed() {
-				pt.WebView.Destroy()
+			if pt != nil {
+				pt.destroyWebView()
 			}
 		}
-		delete(a.panelTabs, wid)
+	}
+}
+
+func (pt *panelTab) destroyWebView() {
+	pt.WebLoading = false
+	if wv := pt.WebView; wv != nil {
+		pt.WebView = nil
+		if !wv.IsDestroyed() {
+			wv.Destroy()
+		}
 	}
 }
 
@@ -392,8 +407,4 @@ func webTabTitle(rawURL string) string {
 		return parsed.Host
 	}
 	return "Web"
-}
-
-func (a *app) renderPanelTabBarIcon(c *ui.Context, pt *panelTab, col ui.Color) {
-	renderUIIcon(c, a.panelTabIcon(pt), 11, col)
 }

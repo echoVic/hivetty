@@ -28,6 +28,7 @@ func TestUnifiedPanelTabsSplitBesideDragAndPersistence(t *testing.T) {
 
 	tt := ui.NewTester(a.view, 1280, 760)
 	a.openDiffTab("s-1")
+	a.publish()
 	tt.Frame()
 	if !su.isSplit() || len(su.leaves()) != 2 {
 		t.Fatalf("单窗格打开 Diff 应自动拆出左右两栏分屏，leaves=%d", len(su.leaves()))
@@ -56,6 +57,7 @@ func TestUnifiedPanelTabsSplitBesideDragAndPersistence(t *testing.T) {
 	a.openNewWebTab("http://127.0.0.1:3000")
 	a.openNewWebTab("https://gitlab.example.com/team/service/merge_requests/742")
 	a.openFilePreview(mdPath, 0)
+	a.publish()
 	tt.Frame()
 
 	if len(a.panelTabs["s-1"]) != 4 {
@@ -75,6 +77,7 @@ func TestUnifiedPanelTabsSplitBesideDragAndPersistence(t *testing.T) {
 	if !su.moveTabToPane(p2ID, diffPanelTabID, p1ID, -1) {
 		t.Fatalf("Diff Tab 应支持跨窗格拖拽移动")
 	}
+	a.publish()
 	tt.Frame()
 	if !slices.Contains(su.findLeaf(p1ID).tabs, diffPanelTabID) {
 		t.Fatalf("拖拽后 p1 应包含 Diff Tab: %v", su.findLeaf(p1ID).tabs)
@@ -92,6 +95,7 @@ func TestUnifiedPanelTabsSplitBesideDragAndPersistence(t *testing.T) {
 		t.Fatalf("未找到 Markdown Tab")
 	}
 	a.attachPanelTab("s-1", mdTab)
+	a.publish()
 	tt.Frame()
 	tt.Key(ui.Cmd, ui.KeyW)
 	if a.panelTab("s-1", mdTab.ID) != nil {

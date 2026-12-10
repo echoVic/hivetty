@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -163,6 +164,8 @@ func (a *app) openPRModal(s *client.Workspace) {
 	if s == nil {
 		return
 	}
+	a.prDialogGeneration++
+	a.prSubmitting = false
 	a.prModalWID = s.ID
 	a.prTitle = strings.TrimSpace(s.Name)
 	if a.prTitle == "" || strings.HasSuffix(a.prTitle, "workspace") {
@@ -177,6 +180,9 @@ func (a *app) openPRModal(s *client.Workspace) {
 }
 
 func (a *app) createPullRequestAction() {
+	if a.prSubmitting {
+		return
+	}
 	s := a.findWorkspace(a.prModalWID)
 	if s == nil {
 		a.prErr = tr("找不到目标工作区")
@@ -193,11 +199,12 @@ func (a *app) createPullRequestAction() {
 	dir := liveWorkspaceDir(s)
 	a.prErr = ""
 	a.prSubmitting = true
+	cli, dialog := a.cli, a.prDialogGeneration
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 		defer cancel()
-		pr, err := a.cli.CreatePullRequest(sid, title, body, base)
+		pr, err := cli.CreatePullRequest(sid, title, body, base)
 		if isRouteUnavailableErr(err) && dir != "" {
 			var lpr *engine.PRStatus
 			lpr, err = engine.CreatePullRequest(ctx, dir, title, body, base)
@@ -209,12 +216,20 @@ func (a *app) createPullRequestAction() {
 			}
 		}
 		a.update(func() {
-			a.prSubmitting = false
-			if err != nil {
-				a.prErr = trErr(err)
+			if a.cli != cli {
 				return
 			}
-			a.prModalOpen = false
+			if a.prModalOpen && a.prDialogGeneration == dialog {
+				a.prSubmitting = false
+				if err != nil {
+					a.prErr = trErr(err)
+				} else {
+					a.prModalOpen = false
+				}
+			}
+			if err != nil {
+				return
+			}
 			if a.prMap == nil {
 				a.prMap = map[string]*client.PRStatus{}
 			}
@@ -280,54 +295,49 @@ func (a *app) refreshPRStatusAsync(s *client.Workspace) {
 	}()
 }
 
-func (a *app) prCreateModal(c *ui.Context, t *ui.Theme) {
-	pal := a.dialogPalette()
-	winW, winH := c.Size()
-	maxW := max(float32(320), winW-40)
-	maxH := max(float32(280), winH-40)
-	shadowAlpha := float32(0.45)
-	if !pal.Dark {
-		shadowAlpha = 0.20
-	}
-	ui.Modal(c, &a.prModalOpen, func() {
-		ui.Row(c).FillWidth().Padding(14, 18, 12, 18).Gap(8).AlignItems(ui.Center).
-			BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
-			ui.Text(c, tr("创建 Pull Request (gh)")).FontSize(15).FontWeight(uiWeightSemibold).Grow(1)
-			iconButton(c, "pr-close", iconClose, 12, 24, 24, tr("关闭"), tr("关闭弹窗 (Esc)"),
-				t.TextMuted, ui.Transparent, false, func() { a.prModalOpen = false })
+func (a *app) prCreateModal(_ *ui.Theme) {
+	open := binding(a, &a.prModalOpen)
+	title := binding(a, &a.prTitle)
+	base := binding(a, &a.prBase)
+	body := binding(a, &a.prBody)
+	errText := binding(a, &a.prErr)
+	busy := binding(a, &a.prSubmitting)
+	close := func() { a.prModalOpen = false }
+	a.trackOverlay(&a.prModalOpen, func() { a.prSubmitting = false })
+	ui.Dialog(open, func(panel ui.Element) {
+		a.styleFormDialog(panel, func() float32 { return 500 })
+		ui.Row().Style(style.Width(style.Fill), style.Padding(14, 18, 12, 18), style.Gap(8), style.Align(style.Center), style.BorderColor(style.Palette.Border), style.BorderWidth(0, 0, 1, 0)).Children(func() {
+			ui.Text(a.localeText("创建 Pull Request (gh)")).Style(style.FontSize(15), style.FontWeight(style.Weight(uiWeightSemibold)), style.Grow(1))
+			a.formCloseButton("pr-close", "关闭", "关闭弹窗 (Esc)", close)
 		})
-
-		ui.Column(c).FillWidth().Padding(14, 18, 14, 18).Gap(10).Children(func() {
-			ui.Field(c, tr("PR 标题"), func() {
-				ui.TextInput(c.Key("pr-title"), &a.prTitle).Placeholder(tr("简明描述本次改动…")).AutoFocus().FillWidth()
+		ui.Column().Style(style.Width(style.Fill), style.Padding(14, 18, 14, 18), style.Gap(10)).Children(func() {
+			reactiveField(a.localeText("PR 标题"), func(caption ui.Element) {
+				ui.TextInput(title).Placeholder(a.localeText("简明描述本次改动…")).Key("pr-title").AutoFocus().LabelledBy(caption).Style(style.Width(style.Fill))
 			})
-			ui.Field(c, tr("目标基线分支"), func() {
-				ui.TextInput(c.Key("pr-base"), &a.prBase).Placeholder("main").FillWidth()
+			reactiveField(a.localeText("目标基线分支"), func(caption ui.Element) {
+				ui.TextInput(base).Placeholder("main").Key("pr-base").LabelledBy(caption).Style(style.Width(style.Fill))
 			})
-			ui.Field(c, tr("描述（可选）"), func() {
-				ui.TextArea(c.Key("pr-body"), &a.prBody).Placeholder(tr("说明改动动机与验证方式…")).
-					FontSize(12).LineHeight(1.45).Height(84).FillWidth()
+			reactiveField(a.localeText("描述（可选）"), func(caption ui.Element) {
+				ui.TextArea(body).Placeholder(a.localeText("说明改动动机与验证方式…")).Key("pr-body").LabelledBy(caption).
+					Style(style.FontSize(12), style.LineHeight(1.45), style.Height(84), style.Width(style.Fill))
 			})
-			if a.prErr != "" {
-				ui.Text(c, a.prErr).FontSize(12).TextColor(ui.Hex(pal.Danger))
-			}
+			ui.Show(func() bool { return errText.Get() != "" }, func() {
+				ui.Text(errText).Style(style.FontSize(12), style.TextColor(style.Palette.Danger))
+			})
 		})
-
-		ui.Row(c).FillWidth().Padding(10, 18, 12, 18).Gap(8).AlignItems(ui.Center).
-			Background(ui.Hex(pal.SidebarBg)).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
-			ui.Text(c, tr("将自动 git push -u origin HEAD 后提 PR")).FontSize(11).TextColor(t.TextMuted).Grow(1)
-			ui.Button(c.Key("pr-cancel"), tr("取消")).OnClick(func() { a.prModalOpen = false })
-			lbl := tr("创建 Pull Request")
-			if a.prSubmitting {
-				lbl = tr("正在推送与创建…")
-			}
-			ui.PrimaryButton(c.Key("pr-submit"), lbl).
-				Disabled(a.prSubmitting || strings.TrimSpace(a.prTitle) == "").
-				OnClick(a.createPullRequestAction)
+		ui.Row().Style(style.Width(style.Fill), style.Padding(10, 18, 12, 18), style.Gap(8), style.Align(style.Center),
+			style.Background(func() style.Color { a.observe(); return style.Hex(a.dialogPalette().SidebarBg) }), style.BorderColor(style.Palette.Border), style.BorderWidth(1, 0, 0, 0)).Children(func() {
+			ui.Text(a.localeText("将自动 git push -u origin HEAD 后提 PR")).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted), style.Grow(1))
+			ui.Button(a.localeText("取消")).Key("pr-cancel").OnClick(onUI(a, close))
+			ui.PrimaryButton(func() string {
+				a.observe()
+				if busy.Get() {
+					return tr("正在推送与创建…")
+				}
+				return tr("创建 Pull Request")
+			}).Key("pr-submit").Disabled(func() bool { return busy.Get() || strings.TrimSpace(title.Get()) == "" }).OnClick(onUI(a, a.createPullRequestAction))
 		})
-	}).Padding(0).Gap(0).Width(min(500, maxW)).MaxWidth(maxW).MaxHeight(maxH).
-		Background(ui.Hex(pal.Surface)).Border(1, ui.Hex(pal.BorderStrong)).
-		Radius(radiusLg).Clip().NoShadow().Shadow(0, 18, 42, 0, ui.RGBA(0, 0, 0, shadowAlpha))
+	})
 }
 
 var _ = mygo.Shell

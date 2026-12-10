@@ -10,7 +10,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/updater"
-	"github.com/egoist/mygo/plugins/updater/native"
+
 	"github.com/egoist/mygo/ui"
 )
 
@@ -18,7 +18,7 @@ var testNativeUpdaterOnce sync.Once
 
 func ensureTestNativeUpdater() {
 	testNativeUpdaterOnce.Do(func() {
-		mygo.Use(native.New(updaterOptions()))
+		mygo.Use(updater.New(updaterOptions()))
 	})
 }
 
@@ -72,7 +72,7 @@ func TestUpdaterOptionsValidAndNativePluginBuilds(t *testing.T) {
 	if s, ok := opts.Strings["zh-Hans"]; !ok || s.MenuItem != "检查更新…" {
 		t.Fatalf("zh-Hans 本地化文案缺失: %+v", opts.Strings)
 	}
-	_ = native.New(opts)
+	_ = updater.New(opts)
 }
 
 func TestApplicationVersionAndCommandPaletteCheckUpdates(t *testing.T) {

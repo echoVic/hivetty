@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/echoVic/hivetty/client"
@@ -240,22 +241,22 @@ func agentMonogram(name, display string) string {
 	return string(rs)
 }
 
-func agentSettingsAccentFor(pal themePalette, name string) ui.Color {
+func agentSettingsAccentFor(pal themePalette, name string) style.Color {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "claude":
-		return ui.Hex(pal.AgentClaude)
+		return style.Hex(pal.AgentClaude)
 	case "codex":
-		return ui.Hex(pal.AgentCodex)
+		return style.Hex(pal.AgentCodex)
 	case "opencode", "kimi", "qwen":
-		return ui.Hex(pal.AgentOpenCode)
+		return style.Hex(pal.AgentOpenCode)
 	case "gemini", "copilot", "agy":
-		return ui.Hex(pal.Port)
+		return style.Hex(pal.Port)
 	case "grok", "amp", "hermes":
-		return ui.Hex(pal.Warn)
+		return style.Hex(pal.Warn)
 	case "aider", "goose", "cline":
-		return ui.Hex(pal.Success)
+		return style.Hex(pal.Success)
 	default:
-		return ui.Hex(pal.AgentDefault)
+		return style.Hex(pal.AgentDefault)
 	}
 }
 
@@ -346,177 +347,176 @@ func slicesContains(list []string, target string) bool {
 	return false
 }
 
-func (a *app) agentSettingsTab(c *ui.Context, t *ui.Theme) {
-	pal := a.dialogPalette()
-	if !a.agentScanned && !a.agentScanning {
-		a.scanAgentsAsync()
-	}
-
-	var installed, uninstalled []engine.AgentScanResult
-	for _, item := range a.agentScan {
-		if item.Installed {
-			installed = append(installed, item)
-		} else {
-			uninstalled = append(uninstalled, item)
+func (a *app) agentSettingsTab(_ *ui.Theme) {
+	muted := style.TextColor(style.Palette.TextMuted)
+	scanning := func() bool { a.observe(); return a.agentScanning }
+	emptyScan := func() bool { return scanning() && len(a.agentScan) == 0 }
+	rows := func(installed bool) func() []engine.AgentScanResult {
+		return func() []engine.AgentScanResult {
+			a.observe()
+			var items []engine.AgentScanResult
+			for _, item := range a.agentScan {
+				if item.Installed == installed {
+					items = append(items, item)
+				}
+			}
+			return items
 		}
 	}
+	installed, uninstalled := rows(true), rows(false)
+	key := func(item engine.AgentScanResult) string { return item.Name }
 
-	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, tr("自动扫描本机已安装的 CLI Coding Agent；未安装的 CLI 支持在终端中一键安装。")).
-			FontSize(12).TextColor(t.TextMuted).Grow(1)
-		scanLbl := tr("重新扫描")
-		if a.agentScanning {
-			scanLbl = tr("扫描中…")
-		}
-		ui.Button(c.Key("agent-rescan"), scanLbl).Height(26).Radius(radiusSm).FontSize(11).
-			Disabled(a.agentScanning).OnClick(a.scanAgentsAsync)
+	ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+		ui.Text(a.localeText("自动扫描本机已安装的 CLI Coding Agent；未安装的 CLI 支持在终端中一键安装。")).
+			Style(style.FontSize(12), muted, style.Grow(1))
+		ui.Button(func() string {
+			if scanning() {
+				return tr("扫描中…")
+			}
+			return tr("重新扫描")
+		}).Key("agent-rescan").Style(style.Height(26), style.Radius(radiusSm), style.FontSize(11)).
+			Disabled(scanning).OnClick(onUI(a, a.scanAgentsAsync))
 	})
-
-	ui.Scroll(c.Key("agent-settings-scroll")).MaxHeight(390).FillWidth().Children(func() {
-		ui.Column(c).FillWidth().Gap(8).Children(func() {
-			if a.agentScanning && len(a.agentScan) == 0 {
-				ui.Row(c).FillWidth().Padding(24).Center().Gap(8).Children(func() {
-					ui.Spinner(c)
-					ui.Text(c, tr("正在扫描本机 CLI Agent…")).FontSize(12).TextColor(t.TextMuted)
+	ui.ScrollView().Key("agent-settings-scroll").Style(style.MaxHeight(390), style.Width(style.Fill)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+			ui.Show(emptyScan, func() {
+				ui.Row().Style(style.Width(style.Fill), style.Padding(24), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {
+					ui.Spinner()
+					ui.Text(a.localeText("正在扫描本机 CLI Agent…")).Style(style.FontSize(12), muted)
 				})
-				return
-			}
-
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-				ui.Textf(c, tr("已安装 · %d"), len(installed)).FontSize(11).FontWeight(uiWeightSemibold).
-					TextColor(t.TextMuted)
-			})
-
-			if len(installed) == 0 {
-				ui.Row(c).FillWidth().Padding(12).Radius(radiusMd).
-					Background(ui.Hex(pal.TerminalBg)).Border(1, t.Border).Children(func() {
-					ui.Text(c, tr("暂未检测到主流 CLI Agent，可从下方列表一键安装 Claude Code / Codex / Gemini CLI 等工具")).
-						FontSize(12).TextColor(t.TextMuted)
+			}, func() {
+				headingStyle := style.Of(style.FontSize(11), style.FontWeight(style.Weight(uiWeightSemibold)), muted)
+				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+					ui.Text(func() string { return trf("已安装 · %d", len(installed())) }).Style(headingStyle)
 				})
-			} else {
-				for _, item := range installed {
-					a.renderInstalledAgentRow(c, t, item)
-				}
-			}
+				ui.Show(func() bool { return len(installed()) == 0 }, func() {
+					ui.Row().Style(style.Width(style.Fill), style.Padding(12), style.Radius(radiusMd),
+						style.Background(func() style.Color { a.observe(); return style.Hex(a.dialogPalette().TerminalBg) }),
+						style.BorderWidth(1), style.BorderColor(style.Palette.Border)).Children(func() {
+						ui.Text(a.localeText("暂未检测到主流 CLI Agent，可从下方列表一键安装 Claude Code / Codex / Gemini CLI 等工具")).Style(style.FontSize(12), muted)
+					})
+				})
+				ui.For(installed, key, a.renderInstalledAgentRow)
 
-			ui.Row(c).FillWidth().Padding(4, 2, 0, 2).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Textf(c, tr("未安装 · %d"), len(uninstalled)).FontSize(11).FontWeight(uiWeightSemibold).
-					TextColor(t.TextMuted)
-				ui.Spacer(c)
-				toggleTxt := tr("展开 ▾")
-				if a.agentsShowUninstalled {
-					toggleTxt = tr("收起 ▴")
-				}
-				ui.Button(c.Key("agent-toggle-uninstalled"), toggleTxt).Height(22).Radius(radiusXs).FontSize(11).
-					OnClick(func() { a.agentsShowUninstalled = !a.agentsShowUninstalled })
+				showUninstalled := binding(a, &a.agentsShowUninstalled)
+				ui.Row().Style(style.Width(style.Fill), style.Padding(4, 2, 0, 2), style.Gap(8), style.Align(style.Center)).Children(func() {
+					ui.Text(func() string { return trf("未安装 · %d", len(uninstalled())) }).Style(headingStyle)
+					ui.Spacer()
+					ui.Button(func() string {
+						a.observe()
+						if showUninstalled.Get() {
+							return tr("收起 ▴")
+						}
+						return tr("展开 ▾")
+					}).Key("agent-toggle-uninstalled").Style(style.Height(22), style.Radius(radiusXs), style.FontSize(11)).
+						OnClick(onUI(a, func() { a.agentsShowUninstalled = !a.agentsShowUninstalled }))
+				})
+				ui.Show(showUninstalled, func() { ui.For(uninstalled, key, a.renderUninstalledAgentRow) })
 			})
-
-			if a.agentsShowUninstalled {
-				for _, item := range uninstalled {
-					a.renderUninstalledAgentRow(c, t, item)
-				}
-			}
 		})
 	})
 }
 
-func (a *app) renderInstalledAgentRow(c *ui.Context, t *ui.Theme, item engine.AgentScanResult) {
-	pal := a.dialogPalette()
-	enabled := a.isAgentEnabled(item.Name)
-	accent := agentSettingsAccentFor(pal, item.Name)
-	rowBg := ui.Hex(pal.TerminalBg)
-	if !enabled {
-		rowBg = ui.Hex(pal.Bg)
+func (a *app) renderInstalledAgentRow(item engine.AgentScanResult) {
+	enabled := settingsSignal(func() bool { a.observe(); return a.isAgentEnabled(item.Name) })
+	rowBg := func() style.Color {
+		a.observe()
+		pal := a.dialogPalette()
+		if !enabled.Get() {
+			return style.Hex(pal.Bg)
+		}
+		return style.Hex(pal.TerminalBg)
 	}
-
-	ui.Row(c.Key("as-inst-"+item.Name)).FillWidth().Padding(10, 12, 10, 12).Gap(10).AlignItems(ui.Center).
-		Background(rowBg).Border(1, t.Border).Radius(radiusMd).Children(func() {
-		ui.Box(c).Size(28, 28).Radius(radiusSm).Center().
-			Background(accent.Alpha(0.16)).Border(1, accent.Alpha(0.35)).Children(func() {
-			ui.Text(c, agentMonogram(item.Name, item.DisplayName)).FontSize(11).
-				FontWeight(uiWeightSemibold).Font(uiMonoFontFamily).TextColor(accent)
+	accent := func() style.Color { a.observe(); return agentSettingsAccentFor(a.dialogPalette(), item.Name) }
+	ui.Row().Key("as-inst-"+item.Name).Style(style.Width(style.Fill), style.Padding(10, 12, 10, 12), style.Gap(10),
+		style.Align(style.Center), style.Background(rowBg), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Radius(radiusMd)).Children(func() {
+		ui.Box().Style(style.Width(28), style.Height(28), style.Radius(radiusSm), style.Align(style.Center), style.Justify(style.Center),
+			style.Background(func() style.Color { return accent().Alpha(0.16) }), style.BorderWidth(1),
+			style.BorderColor(func() style.Color { return accent().Alpha(0.35) })).Children(func() {
+			ui.Text(agentMonogram(item.Name, item.DisplayName)).Style(style.FontSize(11), style.FontWeight(style.Weight(uiWeightSemibold)),
+				style.Font(uiMonoFontFamily), style.TextColor(accent))
 		})
-
-		ui.Column(c).Grow(1).Gap(2).Children(func() {
-			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, item.DisplayName).FontSize(13).FontWeight(uiWeightSemibold).SingleLine()
+		ui.Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+				ui.Text(item.DisplayName).Style(style.FontSize(13), style.FontWeight(style.Weight(uiWeightSemibold)), style.SingleLine(true))
 				ver := strings.TrimSpace(item.Version)
 				if ver == "" {
 					ver = item.Bin
 				}
-				ui.Text(c, ver).FontSize(11).Font(uiMonoFontFamily).TextColor(t.TextMuted).SingleLine()
+				ui.Text(ver).Style(style.FontSize(11), style.Font(uiMonoFontFamily), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 				if item.SupportsHooks {
-					ui.Text(c, "Hooks").FontSize(10).FontWeight(uiWeightMedium).TextColor(ui.Hex(pal.Accent)).
-						Padding(1, 5, 1, 5).Radius(radiusXs).Background(ui.Hex(pal.Accent).Alpha(0.12))
+					ui.Text("Hooks").Style(style.FontSize(10), style.FontWeight(style.Weight(uiWeightMedium)), style.TextColor(style.Palette.Accent),
+						style.Padding(1, 5, 1, 5), style.Radius(radiusXs), style.Background(style.Palette.Accent.Alpha(0.12)))
 				}
 			})
-			statusCol := ui.Hex(pal.Success)
-			statusTxt := tr("● 已接入 · 新开工作区可用")
-			if !enabled {
-				statusCol = t.TextMuted
-				statusTxt = tr("○ 已安装 · 已从新建列表隐藏")
-			}
-			sub := ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center)
+			sub := ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center))
 			if item.BinPath != "" {
-				sub = sub.Tooltip(item.BinPath)
+				sub.Tooltip(item.BinPath)
 			}
 			sub.Children(func() {
-				ui.Text(c, statusTxt).FontSize(11).TextColor(statusCol).SingleLine()
+				ui.Text(func() string {
+					a.observe()
+					if !enabled.Get() {
+						return tr("○ 已安装 · 已从新建列表隐藏")
+					}
+					return tr("● 已接入 · 新开工作区可用")
+				}).Style(style.FontSize(11), style.SingleLine(true), style.TextColor(func() style.Color {
+					a.observe()
+					if !enabled.Get() {
+						return style.Palette.TextMuted
+					}
+					return style.Hex(a.dialogPalette().Success)
+				}))
 			})
 		})
-
-		if enabled {
-			agName := item.Name
-			ui.Button(c.Key("as-new-"+item.Name), tr("新建")).Height(24).Radius(radiusSm).FontSize(11).
-				Tooltip(tr("使用 ") + item.DisplayName + tr(" 新建工作区")).
-				OnClick(func() {
+		ui.Show(enabled, func() {
+			ui.Button(a.localeText("新建")).Key("as-new-"+item.Name).Style(style.Height(24), style.Radius(radiusSm), style.FontSize(11)).
+				Tooltip(func() string { a.observe(); return tr("使用 ") + item.DisplayName + tr(" 新建工作区") }).
+				OnClick(onUI(a, func() {
 					a.fontOpen = false
-					a.openCreateWithAgent(agName)
-				})
-		}
-		tog := enabled
-		ui.Toggle(c.Key("as-tog-"+item.Name), &tog, "").Label(tr("接入 ") + item.DisplayName)
-		if tog != enabled {
-			a.setAgentEnabled(item.Name, tog)
-		}
+					a.openCreateWithAgent(item.Name)
+				}))
+		})
+		ui.Toggle(enabled, "").Key("as-tog-" + item.Name).
+			Label(func() string { a.observe(); return tr("接入 ") + item.DisplayName }).
+			OnChange(onUI(a, func() {
+				a.setAgentEnabled(item.Name, enabled.Peek())
+				enabled.Set(a.isAgentEnabled(item.Name))
+			}))
 	})
 }
 
-func (a *app) renderUninstalledAgentRow(c *ui.Context, t *ui.Theme, item engine.AgentScanResult) {
-	pal := a.dialogPalette()
-	ui.Row(c.Key("as-miss-"+item.Name)).FillWidth().Padding(9, 12, 9, 12).Gap(10).AlignItems(ui.Center).
-		Background(ui.Hex(pal.Bg).Alpha(0.7)).Border(1, t.Border).Radius(radiusMd).Children(func() {
-		ui.Box(c).Size(28, 28).Radius(radiusSm).Center().
-			Background(ui.Hex(pal.SurfaceHov)).Border(1, t.Border).Children(func() {
-			ui.Text(c, agentMonogram(item.Name, item.DisplayName)).FontSize(11).
-				FontWeight(uiWeightMedium).Font(uiMonoFontFamily).TextColor(t.TextMuted)
+func (a *app) renderUninstalledAgentRow(item engine.AgentScanResult) {
+	c := ui.Current()
+	muted := style.TextColor(style.Palette.TextMuted)
+	ui.Row().Key("as-miss-"+item.Name).Style(style.Width(style.Fill), style.Padding(9, 12, 9, 12), style.Gap(10), style.Align(style.Center),
+		style.Background(func() style.Color { a.observe(); return style.Hex(a.dialogPalette().Bg).Alpha(0.7) }),
+		style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Radius(radiusMd)).Children(func() {
+		ui.Box().Style(style.Width(28), style.Height(28), style.Radius(radiusSm), style.Align(style.Center), style.Justify(style.Center),
+			style.Background(style.Palette.SurfaceHover), style.BorderWidth(1), style.BorderColor(style.Palette.Border)).Children(func() {
+			ui.Text(agentMonogram(item.Name, item.DisplayName)).Style(style.FontSize(11), style.FontWeight(style.Weight(uiWeightMedium)),
+				style.Font(uiMonoFontFamily), muted)
 		})
-
-		ui.Column(c).Grow(1).Gap(2).Children(func() {
-			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, item.DisplayName).FontSize(13).FontWeight(uiWeightMedium).TextColor(t.Text).SingleLine()
-				ui.Text(c, tr("未找到 CLI")).FontSize(11).TextColor(t.TextMuted).SingleLine()
+		ui.Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+				ui.Text(item.DisplayName).Style(style.FontSize(13), style.FontWeight(style.Weight(uiWeightMedium)), style.SingleLine(true))
+				ui.Text(a.localeText("未找到 CLI")).Style(style.FontSize(11), muted, style.SingleLine(true))
 			})
-			ui.Text(c, item.InstallCmd).FontSize(10).Font(uiMonoFontFamily).
-				TextColor(t.TextMuted).SingleLine().Tooltip(item.InstallCmd)
+			ui.Text(item.InstallCmd).Style(style.FontSize(10), style.Font(uiMonoFontFamily), muted, style.SingleLine(true)).Tooltip(item.InstallCmd)
 		})
-
-		cmdStr := item.InstallCmd
-		if ui.Button(c.Key("as-copy-"+item.Name), tr("复制")).Height(24).Radius(radiusSm).FontSize(11).
-			Tooltip(tr("复制安装命令")).Clicked() {
-			c.WriteClipboardThen(cmdStr, func(err error) {
+		ui.Button(a.localeText("复制")).Key("as-copy-"+item.Name).Style(style.Height(24), style.Radius(radiusSm), style.FontSize(11)).
+			Tooltip(a.localeText("复制安装命令")).OnClick(func() {
+			c.WriteClipboardThen(item.InstallCmd, func(err error) {
+				defer a.publish()
 				if err != nil {
 					a.notifyErr(tr("复制命令失败"), err)
 				} else {
-					a.notify(tr("已复制安装命令: ") + cmdStr)
+					a.notify(tr("已复制安装命令: ") + item.InstallCmd)
 				}
 			})
-		}
-
-		ent := item.AgentCatalogEntry
-		ui.Button(c.Key("as-install-"+item.Name), tr("一键安装")).Height(24).Radius(radiusSm).FontSize(11).
-			Label(tr("一键安装 ") + item.DisplayName).
-			Tooltip(item.InstallCmd).
-			OnClick(func() { a.installAgentAction(ent) })
+		})
+		ui.Button(a.localeText("一键安装")).Key("as-install-"+item.Name).Style(style.Height(24), style.Radius(radiusSm), style.FontSize(11)).
+			Label(func() string { a.observe(); return tr("一键安装 ") + item.DisplayName }).Tooltip(item.InstallCmd).
+			OnClick(onUI(a, func() { a.installAgentAction(item.AgentCatalogEntry) }))
 	})
 }

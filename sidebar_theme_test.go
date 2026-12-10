@@ -47,6 +47,7 @@ func TestMultiRepoGroupingAndPersistence(t *testing.T) {
 	}
 
 	a.toggleRepoCollapsed("/tmp/work/demo-web")
+	a.publish()
 	tt.Frame()
 	if tt.HasText("demo-fix") {
 		t.Fatalf("折叠 demo-web 后不应显示 demo-fix，文本: %q", tt.Texts())
@@ -89,6 +90,7 @@ func TestThemeModeDarkLightSystem(t *testing.T) {
 
 	// 在设置面板切换为浅色、跟随系统
 	a.openFontModal()
+	a.publish()
 	tt.Frame()
 	if !tt.HasText("外观主题") {
 		t.Fatalf("设置弹窗缺少外观主题切换控件: %q", tt.Texts())
@@ -121,6 +123,7 @@ func TestNewWorkspaceModalSheetRedesign(t *testing.T) {
 
 	tt := ui.NewTester(a.view, 1100, 700)
 	a.openCreate()
+	a.publish()
 	tt.Frame()
 
 	if !tt.HasText("新建 Worktree / Agent 工作区") {
