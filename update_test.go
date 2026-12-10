@@ -84,8 +84,8 @@ func TestApplicationVersionAndCommandPaletteCheckUpdates(t *testing.T) {
 	}
 
 	mygo.App.SetVersion("dev")
-	if got := applicationVersion(); got != "0.4.6" {
-		t.Fatalf("期望 dev 回退读取 mygo.json 版本号 0.4.6，实际 %q", got)
+	if got := applicationVersion(); got != "0.4.7" {
+		t.Fatalf("期望 dev 回退读取 mygo.json 版本号 0.4.7，实际 %q", got)
 	}
 
 	a := newTestWorkbench()

@@ -2,6 +2,12 @@
 
 All notable changes to Hivetty will be documented in this file.
 
+## [0.4.7] - 2026-12-10
+
+### Changed
+
+- **升级底层界面框架至 MyGo v1.0.0-beta.9**：桌面端界面全面迁移至 MyGo 1.0 保留式节点树与响应式信号（Signals）架构，重构主窗口、侧栏、标签分屏、Diff 评审、文件与网页预览、命令面板及各设置弹窗的渲染与状态同步逻辑，减少全量重绘并提升界面响应稳定性。
+
 ## [0.4.6] - 2026-12-07
 
 ### Added
