@@ -83,9 +83,17 @@ func TestApplicationVersionAndCommandPaletteCheckUpdates(t *testing.T) {
 		t.Fatalf("期望读取打包版本号 9.8.7，实际 %q", got)
 	}
 
+	config, err := os.ReadFile("mygo.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var release struct{ Version string }
+	if err := json.Unmarshal(config, &release); err != nil || release.Version == "" {
+		t.Fatalf("mygo.json 版本号无效: %q (%v)", release.Version, err)
+	}
 	mygo.App.SetVersion("dev")
-	if got := applicationVersion(); got != "0.4.7" {
-		t.Fatalf("期望 dev 回退读取 mygo.json 版本号 0.4.7，实际 %q", got)
+	if got := applicationVersion(); got != release.Version {
+		t.Fatalf("期望 dev 回退读取 mygo.json 版本号 %q，实际 %q", release.Version, got)
 	}
 
 	a := newTestWorkbench()
