@@ -77,6 +77,7 @@ func TestParseAgentVersion(t *testing.T) {
 	}{
 		{"2.1.332 (Claude Code)", "2.1.332"},
 		{"codex-cli 0.172.0", "0.172.0"},
+		{"codex-cli v0.172.0-alpha.4+darwin.arm64", "0.172.0-alpha.4+darwin.arm64"},
 		{"0.71.1", "0.71.1"},
 		{"grok 1.0.92 (b06756fd6256)", "1.0.92"},
 		{"Configured agent is unavailable. Install it or check the command configuration.", ""},

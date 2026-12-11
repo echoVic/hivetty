@@ -99,7 +99,7 @@ func (a *app) scanAgentsAsync() {
 		a.syncTestAgentScan()
 		return
 	}
-	if a.agentScanning {
+	if a.agentScanning || a.agentCheckingUpdates {
 		return
 	}
 	a.agentScanning = true
@@ -123,10 +123,49 @@ func (a *app) scanAgentsAsync() {
 		}
 		a.update(func() {
 			a.agentScan = results
+			a.agentUpdates = nil
 			a.agentScanned = true
 			a.agentScanning = false
 			if len(daemonAgents) > 0 {
 				a.agents = filterVisibleAgents(daemonAgents)
+			}
+		})
+	}()
+}
+
+func (a *app) checkAgentUpdatesAsync() {
+	if a.agentScanning || a.agentCheckingUpdates || !a.agentScanned {
+		return
+	}
+	a.agentCheckingUpdates = true
+	a.agentUpdates = nil
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	scans := a.agentScan
+	go func() {
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		updates := engine.CheckAgentUpdates(ctx, scans)
+		a.update(func() {
+			a.agentCheckingUpdates = false
+			a.agentUpdates = updates
+			var checked, unavailable int
+			for _, result := range updates {
+				if result.Err != nil {
+					unavailable++
+				} else if result.Latest != "" {
+					checked++
+				}
+			}
+			switch {
+			case checked == 0 && unavailable == 0:
+				a.notify(tr("没有可检查更新的 CLI 版本"))
+			case unavailable > 0:
+				a.notify(trf("已检查 %d 个 CLI，%d 个暂时无法检查", checked, unavailable))
+			default:
+				a.notify(trf("已检查 %d 个 CLI 的更新", checked))
 			}
 		})
 	}()
@@ -261,7 +300,11 @@ func agentSettingsAccentFor(pal themePalette, name string) style.Color {
 }
 
 func (a *app) installAgentAction(entry engine.AgentCatalogEntry) {
-	cmd := strings.TrimSpace(entry.InstallCmd)
+	a.runAgentPackageAction(entry, entry.InstallCmd, false)
+}
+
+func (a *app) runAgentPackageAction(entry engine.AgentCatalogEntry, command string, upgrade bool) {
+	cmd := strings.TrimSpace(command)
 	if cmd == "" {
 		return
 	}
@@ -270,14 +313,29 @@ func (a *app) installAgentAction(entry engine.AgentCatalogEntry) {
 		label = entry.Name
 	}
 	a.fontOpen = false
-
-	if a.skipDial || !a.connOK || a.cli == nil {
-		a.notify(tr("安装命令（请在终端执行）：") + cmd)
-		return
-	}
-
+	commandHint := tr("安装命令（请在终端执行）：")
 	fullCmd := trf("%s && printf '\\n\\033[32m✓ %s 安装完成，打开「设置 → Agent 接入」点击重新扫描即可接入\\033[0m\\n'", cmd, label)
 	tabTitle := tr("安装 ") + label
+	opened := tr("已在新终端标签中开始安装 ")
+	created := tr("已在新工作区中开始安装 ")
+	openFailed := tr("打开安装终端失败")
+	createFailed := tr("创建安装终端失败")
+	sendFailed := tr("下发安装命令失败")
+	if upgrade {
+		commandHint = tr("升级命令（请在终端执行）：")
+		fullCmd = trf("%s && printf '\\n\\033[32m✓ %s 升级完成，请重新扫描以查看版本\\033[0m\\n'", cmd, label)
+		tabTitle = tr("升级 ") + label
+		opened = tr("已在新终端标签中开始升级 ")
+		created = tr("已在新工作区中开始升级 ")
+		openFailed = tr("打开升级终端失败")
+		createFailed = tr("创建升级终端失败")
+		sendFailed = tr("下发升级命令失败")
+	}
+
+	if a.skipDial || !a.connOK || a.cli == nil {
+		a.notify(commandHint + cmd)
+		return
+	}
 
 	if s := a.selWorkspace(); s != nil {
 		sid := s.ID
@@ -285,7 +343,7 @@ func (a *app) installAgentAction(entry engine.AgentCatalogEntry) {
 		go func() {
 			tm, err := a.cli.AddTerminalInDir(sid, "shell", tabTitle, cwd)
 			if err != nil {
-				a.update(func() { a.notifyErr(tr("打开安装终端失败"), err) })
+				a.update(func() { a.notifyErr(openFailed, err) })
 				return
 			}
 			updated, gErr := a.cli.GetWorkspace(sid)
@@ -304,11 +362,11 @@ func (a *app) installAgentAction(entry engine.AgentCatalogEntry) {
 					a.upsertWorkspace(updated)
 				}
 				a.saveLayoutIfChanged()
-				a.notify(tr("已在新终端标签中开始安装 ") + label)
+				a.notify(opened + label)
 			})
 			time.Sleep(400 * time.Millisecond)
 			if err := a.cli.SendInput(sid, tm.ID, client.InputRequest{Data: fullCmd, Submit: true}); err != nil {
-				a.update(func() { a.notifyErr(tr("下发安装命令失败"), err) })
+				a.update(func() { a.notifyErr(sendFailed, err) })
 			}
 		}()
 		return
@@ -323,17 +381,17 @@ func (a *app) installAgentAction(entry engine.AgentCatalogEntry) {
 			Dir:   a.repoDir,
 		})
 		if err != nil {
-			a.update(func() { a.notifyErr(tr("创建安装终端失败"), err) })
+			a.update(func() { a.notifyErr(createFailed, err) })
 			return
 		}
 		a.update(func() {
 			a.upsertWorkspace(ws)
 			a.selectWorkspace(ws.ID)
-			a.notify(tr("已在新工作区中开始安装 ") + label)
+			a.notify(created + label)
 		})
 		time.Sleep(400 * time.Millisecond)
 		if err := a.cli.SendInput(ws.ID, "agent", client.InputRequest{Data: fullCmd, Submit: true}); err != nil {
-			a.update(func() { a.notifyErr(tr("下发安装命令失败"), err) })
+			a.update(func() { a.notifyErr(sendFailed, err) })
 		}
 	}()
 }
@@ -350,6 +408,7 @@ func slicesContains(list []string, target string) bool {
 func (a *app) agentSettingsTab(_ *ui.Theme) {
 	muted := style.TextColor(style.Palette.TextMuted)
 	scanning := func() bool { a.observe(); return a.agentScanning }
+	checking := func() bool { a.observe(); return a.agentCheckingUpdates }
 	emptyScan := func() bool { return scanning() && len(a.agentScan) == 0 }
 	rows := func(installed bool) func() []engine.AgentScanResult {
 		return func() []engine.AgentScanResult {
@@ -375,7 +434,15 @@ func (a *app) agentSettingsTab(_ *ui.Theme) {
 			}
 			return tr("重新扫描")
 		}).Key("agent-rescan").Style(style.Height(26), style.Radius(radiusSm), style.FontSize(11)).
-			Disabled(scanning).OnClick(onUI(a, a.scanAgentsAsync))
+			Disabled(func() bool { return scanning() || checking() }).OnClick(onUI(a, a.scanAgentsAsync))
+		ui.Button(func() string {
+			if checking() {
+				return tr("正在检查更新…")
+			}
+			return tr("检查更新")
+		}).Key("agent-check-updates").Style(style.Height(26), style.Radius(radiusSm), style.FontSize(11)).
+			Disabled(func() bool { return scanning() || checking() || !a.agentScanned || len(installed()) == 0 }).
+			OnClick(onUI(a, a.checkAgentUpdatesAsync))
 	})
 	ui.ScrollView().Key("agent-settings-scroll").Style(style.MaxHeight(390), style.Width(style.Fill)).Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
@@ -419,6 +486,7 @@ func (a *app) agentSettingsTab(_ *ui.Theme) {
 
 func (a *app) renderInstalledAgentRow(item engine.AgentScanResult) {
 	enabled := settingsSignal(func() bool { a.observe(); return a.isAgentEnabled(item.Name) })
+	update := func() engine.AgentUpdate { a.observe(); return a.agentUpdates[item.Name] }
 	rowBg := func() style.Color {
 		a.observe()
 		pal := a.dialogPalette()
@@ -439,11 +507,15 @@ func (a *app) renderInstalledAgentRow(item engine.AgentScanResult) {
 		ui.Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
 				ui.Text(item.DisplayName).Style(style.FontSize(13), style.FontWeight(style.Weight(uiWeightSemibold)), style.SingleLine(true))
-				ver := strings.TrimSpace(item.Version)
-				if ver == "" {
-					ver = item.Bin
-				}
-				ui.Text(ver).Style(style.FontSize(11), style.Font(uiMonoFontFamily), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+				ui.Text(func() string {
+					a.observe()
+					for _, current := range a.agentScan {
+						if current.Name == item.Name && current.Version != "" {
+							return current.Version
+						}
+					}
+					return item.Bin
+				}).Style(style.FontSize(11), style.Font(uiMonoFontFamily), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 				if item.SupportsHooks {
 					ui.Text("Hooks").Style(style.FontSize(10), style.FontWeight(style.Weight(uiWeightMedium)), style.TextColor(style.Palette.Accent),
 						style.Padding(1, 5, 1, 5), style.Radius(radiusXs), style.Background(style.Palette.Accent.Alpha(0.12)))
@@ -456,6 +528,11 @@ func (a *app) renderInstalledAgentRow(item engine.AgentScanResult) {
 			sub.Children(func() {
 				ui.Text(func() string {
 					a.observe()
+					if result := update(); result.Available {
+						return trf("可更新至 %s", result.Latest)
+					} else if result.Err != nil {
+						return tr("暂时无法检查更新")
+					}
 					if !enabled.Get() {
 						return tr("○ 已安装 · 已从新建列表隐藏")
 					}
@@ -468,6 +545,26 @@ func (a *app) renderInstalledAgentRow(item engine.AgentScanResult) {
 					return style.Hex(a.dialogPalette().Success)
 				}))
 			})
+		})
+		ui.Show(func() bool { return update().Available && (update().Command != "" || item.DocsURL != "") }, func() {
+			ui.Button(func() string {
+				if update().Command == "" {
+					return tr("升级说明")
+				}
+				return tr("升级")
+			}).Key("as-upgrade-"+item.Name).Style(style.Height(24), style.Radius(radiusSm), style.FontSize(11)).
+				Tooltip(func() string {
+					if cmd := update().Command; cmd != "" {
+						return cmd
+					}
+					return item.DocsURL
+				}).OnClick(onUI(a, func() {
+				if cmd := update().Command; cmd != "" {
+					a.runAgentPackageAction(item.AgentCatalogEntry, cmd, true)
+				} else if err := a.openExternalURL(item.DocsURL); err != nil {
+					a.notifyErr(tr("打开升级说明失败"), err)
+				}
+			}))
 		})
 		ui.Show(enabled, func() {
 			ui.Button(a.localeText("新建")).Key("as-new-"+item.Name).Style(style.Height(24), style.Radius(radiusSm), style.FontSize(11)).

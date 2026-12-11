@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -53,7 +54,8 @@ var plainKeyBytes = map[string]string{
 
 // EngineBackend 用 engine.WorkspaceManager 实现 Backend。
 type EngineBackend struct {
-	wm *engine.WorkspaceManager
+	wm    *engine.WorkspaceManager
+	gitMu sync.Mutex
 }
 
 func NewEngineBackend(wm *engine.WorkspaceManager) *EngineBackend {
@@ -357,14 +359,26 @@ func (b *EngineBackend) SendKey(wid, key string, permissionSeq uint64) error {
 }
 
 func (b *EngineBackend) Diff(wid string) (DiffView, error) {
-	if _, err := b.get(wid); err != nil {
+	ws, err := b.get(wid)
+	if err != nil {
 		return DiffView{}, err
 	}
-	res, err := b.wm.Diff(wid)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	target := inspectGitTarget(ctx, ws)
+	var res engine.DiffResult
+	if target != nil {
+		res, err = engine.CollectDiffAgainst(target.root, target.Branch, target.Base)
+	} else {
+		res, err = b.wm.Diff(wid)
+	}
 	if err != nil {
 		return DiffView{}, err
 	}
 	view := DiffView{Files: make([]DiffFileView, 0, len(res.Files)), Add: res.Add, Del: res.Del, Err: res.Err}
+	if target != nil {
+		view.Git = &target.GitView
+	}
 	for _, f := range res.Files {
 		text, cut := truncateUTF8(f.Content, maxDiffFileBytes)
 		view.Files = append(view.Files, DiffFileView{Path: f.Path, Add: f.Add, Del: f.Del, Text: text, Truncated: cut})

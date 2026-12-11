@@ -33,7 +33,7 @@ type AgentScanResult struct {
 	Version   string `json:"version,omitempty"`
 }
 
-var semverExtractRe = regexp.MustCompile(`v?(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._-]+)?)`)
+var semverExtractRe = regexp.MustCompile(`v?(\d+\.\d+\.\d+(?:\.\d+)*(?:[-+][A-Za-z0-9._+-]+)?)`)
 
 // MainstreamAgentCatalog 返回 Hivetty 内置支持自动扫描与一键安装的主流 CLI coding agent 目录。
 func MainstreamAgentCatalog() []AgentCatalogEntry {

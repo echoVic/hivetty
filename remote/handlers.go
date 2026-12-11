@@ -14,6 +14,7 @@ var (
 	ErrNotFound       = errors.New("工作区不存在")
 	ErrTerminalExited = errors.New("终端已退出")
 	ErrStale          = errors.New("权限请求已变化")
+	ErrGitTargetMoved = errors.New("Git 目标已变化，请刷新改动后重试")
 	ErrBadParams      = errors.New("参数不合法")
 	ErrTooLarge       = errors.New("内容过大")
 )
@@ -87,6 +88,9 @@ const FeaturePush = "push"
 // FeatureFolders 在握手时告诉手机：新建任务时可以浏览这台 Mac 家目录下的文件夹（fs.list）。
 const FeatureFolders = "fs"
 
+// FeatureGit enables Git actions on the phone's diff page.
+const FeatureGit = "git"
+
 // DiffFileView 是一个文件的改动。
 type DiffFileView struct {
 	Path      string `json:"path"`
@@ -102,6 +106,26 @@ type DiffView struct {
 	Add   int            `json:"add"`
 	Del   int            `json:"del"`
 	Err   string         `json:"err,omitempty"`
+	Git   *GitView       `json:"git,omitempty"`
+}
+
+type GitView struct {
+	Target    string `json:"target"`
+	Repo      string `json:"repo"`
+	GitHub    string `json:"github,omitempty"`
+	Branch    string `json:"branch"`
+	Base      string `json:"base"`
+	CanCommit bool   `json:"can_commit"`
+	CanPR     bool   `json:"can_pr"`
+}
+
+type CommitResult struct {
+	Hash string `json:"hash"`
+}
+
+type PullRequestResult struct {
+	URL      string `json:"url"`
+	Existing bool   `json:"existing,omitempty"`
 }
 
 // AgentOption / RepoOption 是新建任务页的可选项。
@@ -132,6 +156,8 @@ type Backend interface {
 	SendText(wid, text string, images []string) error
 	SendKey(wid, key string, permissionSeq uint64) error
 	Diff(wid string) (DiffView, error)
+	Commit(ctx context.Context, wid, target, message string) (CommitResult, error)
+	PullRequest(ctx context.Context, wid, target, title, body, base string) (PullRequestResult, error)
 	Review(wid, verdict, note string) error
 	Options() Options
 	ListFolders(path string) (FolderList, error)
@@ -150,7 +176,7 @@ type Handlers struct {
 
 // Features 是握手时告诉手机的功能列表。
 func (h *Handlers) Features() []string {
-	features := []string{FeatureFolders}
+	features := []string{FeatureFolders, FeatureGit}
 	if h.Images != nil {
 		features = append(features, FeatureImages)
 	}
@@ -200,6 +226,8 @@ func mapBackendError(err error) *Error {
 		return &Error{Code: CodeTerminalExited, Message: "终端已退出，请在 Mac 上重启工作区"}
 	case errors.Is(err, ErrStale):
 		return &Error{Code: CodeStale, Message: "权限请求已变化，请刷新后再试"}
+	case errors.Is(err, ErrGitTargetMoved):
+		return &Error{Code: CodeStale, Message: err.Error()}
 	case errors.Is(err, ErrBadParams), errors.Is(err, errBadSubscription), errors.Is(err, errNoSubscription),
 		errors.Is(err, errPushUnavailable), errors.Is(err, errPushGone):
 		return &Error{Code: CodeBadParams, Message: err.Error()}
@@ -298,6 +326,52 @@ func (h *Handlers) Dispatch(ctx context.Context, method string, params json.RawM
 			return res, mapBackendError(err)
 		}
 		res, err := h.Backend.Detail(p.WID)
+		return res, mapBackendError(err)
+
+	case "workspace.commit":
+		var p struct {
+			WID     string `json:"wid"`
+			Target  string `json:"target"`
+			Message string `json:"message"`
+		}
+		if perr := decodeParams(params, &p); perr != nil {
+			return nil, perr
+		}
+		p.Message = strings.TrimSpace(p.Message)
+		switch {
+		case p.WID == "" || p.Target == "":
+			return nil, bad("缺少工作区或 Git 目标")
+		case p.Message == "":
+			return nil, bad("提交说明不能为空")
+		case len(p.Message) > maxNoteBytes:
+			return nil, &Error{Code: CodeTooLarge, Message: "说明过长"}
+		}
+		res, err := h.Backend.Commit(ctx, p.WID, p.Target, p.Message)
+		return res, mapBackendError(err)
+
+	case "workspace.pr":
+		var p struct {
+			WID    string `json:"wid"`
+			Target string `json:"target"`
+			Title  string `json:"title"`
+			Body   string `json:"body"`
+			Base   string `json:"base"`
+		}
+		if perr := decodeParams(params, &p); perr != nil {
+			return nil, perr
+		}
+		p.Title, p.Body, p.Base = strings.TrimSpace(p.Title), strings.TrimSpace(p.Body), strings.TrimSpace(p.Base)
+		switch {
+		case p.WID == "" || p.Target == "":
+			return nil, bad("缺少工作区或 Git 目标")
+		case p.Title == "":
+			return nil, bad("PR 标题不能为空")
+		case strings.ContainsAny(p.Title, "\r\n") || strings.HasPrefix(p.Base, "-"):
+			return nil, bad("参数格式错误")
+		case len(p.Title) > 256 || len(p.Base) > 256 || len(p.Body) > maxTextBytes:
+			return nil, &Error{Code: CodeTooLarge, Message: "内容过长"}
+		}
+		res, err := h.Backend.PullRequest(ctx, p.WID, p.Target, p.Title, p.Body, p.Base)
 		return res, mapBackendError(err)
 
 	case "workspace.create":

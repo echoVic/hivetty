@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/echoVic/hivetty/client"
@@ -135,25 +136,23 @@ func (a *app) restoreSavedSessionAction() {
 	a.restoringSession = true
 
 	go func() {
-		defer a.update(func() { a.restoringSession = false })
-
 		// 1) 优先尝试由 daemon 恢复它自身持久化文件里的会话。
 		_, daemonList, _ := a.cli.RestoreState()
 		if len(daemonList) == 0 {
 			daemonList, _ = a.cli.ListWorkspaces()
 		}
 
-		// 记录当前已经存活的 (kind|dir) 避免重复创建。
-		aliveByKey := make(map[string]client.Workspace, len(daemonList))
-		for _, ws := range daemonList {
-			k := ws.Kind + "|" + filepath.Clean(strings.TrimSpace(ws.Dir))
-			aliveByKey[k] = ws
-		}
-
+		widMap := matchRestoredWorkspaceIDs(snap, daemonList)
 		var restoredCount int
 		remappedUIs := map[string]*persistedWorkspaceUI{}
 
 		for _, saved := range snap {
+			if id := widMap[saved.ID]; id != "" {
+				if saved.UI != nil {
+					remappedUIs[id] = clonePersistedUI(saved.UI)
+				}
+				continue
+			}
 			dir := strings.TrimSpace(saved.Dir)
 			if dir == "" {
 				continue
@@ -166,14 +165,6 @@ func (a *app) restoreSavedSessionAction() {
 			if kind != "worktree" && kind != "local" {
 				kind = "local"
 			}
-			key := kind + "|" + filepath.Clean(dir)
-			if existing, exists := aliveByKey[key]; exists {
-				if saved.UI != nil {
-					remappedUIs[existing.ID] = clonePersistedUI(saved.UI)
-				}
-				continue
-			}
-
 			agName := strings.TrimSpace(saved.Agent)
 			if agName == "" || agName == "demo" {
 				agName = "shell"
@@ -199,7 +190,7 @@ func (a *app) restoreSavedSessionAction() {
 				continue
 			}
 			restoredCount++
-			aliveByKey[key] = ws
+			widMap[saved.ID] = ws.ID
 
 			tidMap := map[string]string{"agent": "agent"}
 			for _, tm := range saved.Terminals {
@@ -227,27 +218,24 @@ func (a *app) restoreSavedSessionAction() {
 
 		finalList, lErr := a.cli.ListWorkspaces()
 		a.update(func() {
+			a.restoringSession = false
 			if lErr == nil {
+				a.remapRestoredWorkspaceTabs(snap, widMap, finalList)
 				for wid, pui := range remappedUIs {
 					if pui == nil || pui.Root == nil {
 						continue
 					}
 					root, maxSeq := fromPersistedPane(pui.Root)
-					if root != nil {
-						seq := max(pui.PaneSeq, maxSeq)
-						if seq <= 0 {
-							seq = 1
-						}
-						a.workspaceUIs[wid] = &workspaceUI{
-							root:          root,
-							focusedPaneID: pui.FocusedPaneID,
-							zoomedPaneID:  pui.ZoomedPaneID,
-							paneSeq:       seq,
-						}
+					if a.workspaceUIs == nil {
+						a.workspaceUIs = make(map[string]*workspaceUI)
+					}
+					a.workspaceUIs[wid] = &workspaceUI{
+						root:          root,
+						focusedPaneID: pui.FocusedPaneID,
+						zoomedPaneID:  pui.ZoomedPaneID,
+						paneSeq:       max(1, pui.PaneSeq, maxSeq),
 					}
 				}
-				finalList = applyWorkspaceOrder(finalList, a.workspaceOrder)
-				a.workspaces = finalList
 				a.reconcileLoadedLayout(finalList)
 				a.saveLayoutIfChanged()
 			}
@@ -258,6 +246,68 @@ func (a *app) restoreSavedSessionAction() {
 			}
 		})
 	}()
+}
+
+func matchRestoredWorkspaceIDs(saved []persistedSessionWorkspace, live []client.Workspace) map[string]string {
+	matched := make(map[string]string, len(saved))
+	claimed := make(map[string]bool, len(live))
+	// A daemon cold restore reuses IDs. Reserve these before looking for replacements.
+	for _, ws := range live {
+		claimed[ws.ID] = false
+	}
+	for _, ws := range saved {
+		if _, ok := claimed[ws.ID]; ok {
+			matched[ws.ID] = ws.ID
+			claimed[ws.ID] = true
+		}
+	}
+	// Renumbered worktrees have a unique directory. Local shells may share one,
+	// so match their names too and consume each live workspace only once.
+	for _, ws := range saved {
+		if matched[ws.ID] != "" || strings.TrimSpace(ws.Dir) == "" {
+			continue
+		}
+		dir := filepath.Clean(strings.TrimSpace(ws.Dir))
+		for _, candidate := range live {
+			if claimed[candidate.ID] || candidate.Kind != ws.Kind ||
+				filepath.Clean(strings.TrimSpace(candidate.Dir)) != dir ||
+				(ws.Kind != "worktree" && candidate.Name != ws.Name) {
+				continue
+			}
+			matched[ws.ID] = candidate.ID
+			claimed[candidate.ID] = true
+			break
+		}
+	}
+	return matched
+}
+
+func (a *app) remapRestoredWorkspaceTabs(saved []persistedSessionWorkspace, ids map[string]string, live []client.Workspace) {
+	alive := make(map[string]bool, len(live))
+	for _, ws := range live {
+		alive[ws.ID] = true
+	}
+	order := slices.Clone(a.workspaceOrder)
+	for _, ws := range saved {
+		if !slices.Contains(order, ws.ID) {
+			order = append(order, ws.ID)
+		}
+	}
+	for i, wid := range order {
+		if id := ids[wid]; id != "" && id != wid && alive[id] {
+			order[i] = id
+			if tab, ok := a.workspaceTabs[wid]; ok {
+				if _, exists := a.workspaceTabs[id]; !exists {
+					a.workspaceTabs[id] = tab
+				}
+				delete(a.workspaceTabs, wid)
+			}
+			if a.selID == wid {
+				a.selID = id
+			}
+		}
+	}
+	a.workspaceOrder = order
 }
 
 // initTestResumeEnv 确保 tests 可引用 engine 包中的 resume 检查（保留编译一致）。

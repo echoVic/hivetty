@@ -18,12 +18,12 @@
 
 ## 核心特性
 
-- **Workspace 工作区与多仓库分组**：每个工作区可绑定任意本地目录或独立 Git Worktree（`⇧⌘N` 创建时支持自由选择基线分支 `base_branch`）；同时开发多个项目时支持按仓库折叠分组或切换为平铺拖拽排序，侧栏卡片直观呈现路径、Git 分支与脏状态、Diff 计数、监听端口、Agent 状态与 MR/PR 徽标。
+- **Workspace 工作区与多仓库分组**：每个工作区可绑定任意本地目录或独立 Git Worktree（`⇧⌘N` 创建时支持自由选择基线分支 `base_branch`）；同时开发多个项目时支持按仓库折叠分组或切换为平铺拖拽排序。右键侧栏工作区可设标签颜色或固定到顶部。侧栏卡片显示路径、Git 分支与脏状态、Diff 计数、监听端口、Agent 状态与 MR/PR 徽标。
 - **统一分屏 Panel Tab 架构**：终端、Diff 评审、多实例内置 WebView 预览与文件 / Markdown 查看统一纳入递归分屏树的原生标签体系，支持跨窗格拖拽重组、`⌘D` / `⇧⌘D` 任意分屏、`⌘W` 独立关闭与布局持久化。打开 Diff、WebView 或文件预览时自动向右拆出对照分屏（或复用到非主 Agent 的旁侧窗格），关闭右侧全部 Tab 后自动合拢回单屏。
 - **Diff 评审闭环与 Git / PR 集成**：`⇧⌘G` 打开 Diff 面板，提供树形文件筛选、统一 / 并排对比、交互式 Minimap 与改动块跳转；支持单 Hunk 真实还原（`git apply -R`）、行内批注一键回流终端（Send Back）、就地 Commit、调用 `gh pr create` 一键提 PR，以及合并回基线分支与归档清理。
 - **终端 MR / PR 智能链接清洗与便捷直达**：在流式终端输出进入终端网格前实时清洗误吞中文标点或反引号的 OSC 8 超链接，按住 `⌘` 悬停时在底部自动浮出真实目标预览胶囊；同时自动识别 GitLab / GitHub / Gitee / Bitbucket 的 MR 与 PR 链接，在终端顶栏、侧栏卡片与 Diff 底栏常驻可点击与右键打开 / 复制 / 内置 WebView 预览入口。
 - **持久化 Daemon、无损重连与 Session Restore**：终端 PTY 由 `hivettyd` 托管，服务端通过无头 `libghostty-vt`（[engine/vtscreen](engine/vtscreen)）维护完整虚拟屏状态；GUI 重启后无损重连不花屏、不丢会话。同时持久化工作区目录、分屏拓扑与 Agent Session ID，整机或 daemon 重启后可通过 `--resume` 一键续接对话。
-- **主流 CLI Coding Agent 自动扫描与零配置 Hooks**：自动扫描本机已安装的 17+ 主流 CLI Coding Agent（Claude Code / Codex / Gemini CLI / OpenCode 等），支持按需开关接入与在终端中一键安装；`hivettyd` 启动时在用户缓存目录生成无侵入 PATH Shims 与 Hooks，原生支持 **OSC 7501 状态协议**（进度条、`blocked` 分类、子任务状态），配合桌面通知与 `⇧⌘U` 一键跳往待处理工作区。
+- **主流 CLI Coding Agent 自动扫描与零配置 Hooks**：自动扫描本机已安装的 17+ 主流 CLI Coding Agent（Claude Code / Codex / Gemini CLI / OpenCode 等），支持按需开关接入、在终端中一键安装，以及在「设置 → Agent 接入」检查更新。识别到安装渠道时可在终端升级。`hivettyd` 启动时在用户缓存目录生成无侵入 PATH Shims 与 Hooks，原生支持 **OSC 7501 状态协议**（进度条、`blocked` 分类、子任务状态），配合桌面通知与 `⇧⌘U` 一键跳往待处理工作区。
 - **`.hivetty.json` 生命周期、三态外观与贴图直传**：按仓库 `.hivetty.json` / `.hivetty.local.json` 自动执行 `symlink`、`copy` 与异步 `setup` 初始化脚本；支持深色 / 浅色 / 跟随系统三种外观实时切换；终端配色方案可单独选择（内置 600 多套方案，不需要安装 Ghostty；自定义方案放在 `~/.config/hivetty/themes/`，一个文件一套，格式同 Ghostty 主题文件），侧栏、标签栏和各面板跟随方案，外观主题只影响设置这类弹窗；终端 `⌘V` 粘贴截图自动落盘并插入路径，也支持拖入或粘贴 Finder 文件路径。
 - **控制面 CLI 与 Stdio MCP Server**：内置 `hivetty ls / split / run / capture / send / wait`（支持 `HIVETTY_WORKSPACE_ID` 上下文自感知与 `--json`）、`hivettyctl` 与标准 JSON-RPC 2.0 `hivetty mcp` 服务端，便于脚本与 Agent 之间直接派活、读屏与协作。
 - **远程访问（手机控制台）**：在「设置 → 远程访问」开启后用手机扫码配对，即可在手机浏览器里查看各工作区状态与 Agent 的最新回复、新建任务（可以浏览 Mac 家目录下的文件夹选目录）、给 Agent 发消息、查看 Diff 并通过或打回。`hivettyd` 内置独立网关，默认关闭，只监听选定的单个地址，每台设备单独配对、可随时移除。可以直连（推荐配合 Tailscale），也可以经自己部署的中继在任何网络下使用，中继上端到端加密。
@@ -134,7 +134,7 @@ Hivetty 在 Mac 上运行时，可以用手机浏览器给 Agent 派任务、看
 - **配对的设备等于完全控制这台 Mac。** 能给 Agent 发话，就能让它以你的身份执行任何操作。只配对你自己的设备，丢失设备后立即在设置里「移除」。
 - **直连是明文 HTTP。** 走 Tailscale 时由它加密；走普通局域网时，同一网络里的人可能嗅探到访问凭据和代码。
 - 远程访问默认关闭，只监听你选定的那一个地址（默认端口 `18090`）。
-- 手机上看到的是文字：Agent 的最新回复和屏幕文字，不是完整终端。合并、提交和创建 PR 仍在 Mac 上操作。
+- 手机上可以看 Agent 的最新回复和屏幕文字，也可以在 Diff 页暂存并提交全部本地改动，或推送开发分支并在 GitHub 创建草稿 PR。创建 PR 需要 Mac 上的 `gh` 已登录，且工作区的 `origin` 指向 GitHub。完整终端和本地合并在 Mac 上操作。
 - **新目录的信任确认。** Claude Code 在新目录（包括每个新 Worktree）里会先问「是否信任此目录」，默认选中「No, exit」。这时工作区显示「等你确认」，任务描述会先扣住；在手机上按 `↓` 再按 `↵ 回车` 选中「Yes, I trust this folder」后，任务才会发给 Agent。
 - **「允许 / 拒绝」按钮目前只支持 Claude Code。** 其他 Agent 请对照屏幕文字，用页面底部的按键应答。Claude Code 开着 auto mode 时大多数操作不会弹确认。
 - 升级到带这项功能的版本后，需要重启 daemon（或重启电脑）才会生效。

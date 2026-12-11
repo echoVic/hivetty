@@ -117,6 +117,7 @@ type app struct {
 
 	workspaces     []client.Workspace
 	workspaceOrder []string
+	workspaceTabs  map[string]workspaceTabState
 	agents         []client.Agent
 	selID          string
 
@@ -279,6 +280,8 @@ type app struct {
 	agentScan             []engine.AgentScanResult
 	agentScanning         bool
 	agentScanned          bool
+	agentCheckingUpdates  bool
+	agentUpdates          map[string]engine.AgentUpdate
 	agentsShowUninstalled bool
 	disabledAgents        map[string]bool
 
@@ -460,10 +463,7 @@ func (a *app) upsertWorkspace(s client.Workspace) {
 			return
 		}
 	}
-	a.workspaces = append(a.workspaces, s)
-	if !slices.Contains(a.workspaceOrder, s.ID) {
-		a.workspaceOrder = append(a.workspaceOrder, s.ID)
-	}
+	a.setWorkspaceList(append(a.workspaces, s))
 }
 
 func (a *app) removeWorkspaceLocal(sid string) {
@@ -474,6 +474,7 @@ func (a *app) removeWorkspaceLocal(sid string) {
 	delete(a.diffCwd, sid)
 	delete(a.prMap, sid)
 	delete(a.detectedMRs, sid)
+	delete(a.workspaceTabs, sid)
 	a.invalidateDiff(sid)
 	out := a.workspaces[:0]
 	for _, s := range a.workspaces {
@@ -502,6 +503,7 @@ func (a *app) connect() {
 	ctx := a.ctx
 	a.connecting = true
 	a.errMsg = ""
+	hasSavedSessions := len(a.savedSessions) > 0
 
 	go func() {
 		stopFn, err := ensureDaemon(a.cli, a.listenAddr, a.repoDir, a.autostart)
@@ -525,8 +527,8 @@ func (a *app) connect() {
 			return
 		}
 
-		// 终端优先：若 daemon 里还没有任何工作区，自动在当前目录开一个默认 shell 终端！
-		if len(ss) == 0 && herr == nil {
+		// 有可恢复的工作区时保留空状态和会话快照；首次启动仍自动打开 shell。
+		if len(ss) == 0 && herr == nil && !hasSavedSessions {
 			dir := a.repoDir
 			if dir == "" {
 				dir = h.Repo
@@ -563,11 +565,9 @@ func (a *app) connect() {
 				a.repoIsGit = h.Git
 			}
 			a.agents = filterVisibleAgents(ags)
-			ss = applyWorkspaceOrder(ss, a.workspaceOrder)
-			a.workspaces = ss
 			a.reconcileLoadedLayout(ss)
-			a.syncWorkspaceNotifications(ss)
-			a.recordStates(ss, false)
+			a.syncWorkspaceNotifications(a.workspaces)
+			a.recordStates(a.workspaces, false)
 			a.saveLayoutIfChanged()
 			a.refreshSidebarPRs()
 			a.scanAgentsAsync()
@@ -642,15 +642,10 @@ func (a *app) startPolling(ctx context.Context) {
 				}
 				return
 			}
-			ss = applyWorkspaceOrder(ss, a.workspaceOrder)
 			a.connOK = true
 			a.errMsg = ""
-			a.workspaces = ss
-			a.workspaceOrder = workspaceIDs(ss)
-			if a.selID == "" && len(ss) > 0 {
-				a.selID = ss[0].ID
-			}
-			a.syncWorkspaceNotifications(ss)
+			a.setWorkspaceList(ss)
+			a.syncWorkspaceNotifications(a.workspaces)
 			if !a.skipDial && a.cli != nil && a.win != nil && a.win.IsFocused() {
 				if s := a.selWorkspace(); s != nil && s.UnreadCount > 0 {
 					sid := s.ID
@@ -662,7 +657,7 @@ func (a *app) startPolling(ctx context.Context) {
 					}()
 				}
 			}
-			a.recordStates(ss, true)
+			a.recordStates(a.workspaces, true)
 			a.saveLayoutIfChanged()
 			a.refreshSidebarPRs()
 		})
@@ -1287,9 +1282,7 @@ func (a *app) refreshAll() {
 		}
 		ags, _ := a.cli.Agents()
 		a.update(func() {
-			ss = applyWorkspaceOrder(ss, a.workspaceOrder)
-			a.workspaces = ss
-			a.workspaceOrder = workspaceIDs(ss)
+			a.setWorkspaceList(ss)
 			if len(ags) > 0 {
 				a.agents = filterVisibleAgents(ags)
 			}
@@ -1816,22 +1809,27 @@ type workspaceListItem struct {
 func (a *app) workspaceList(t *ui.Theme, grouped bool) {
 	items := ui.NewMemoFunc(func() []workspaceListItem {
 		a.observe()
-		if grouped {
-			rows := buildGroupedSidebarRows(a.workspaces, a.collapsedRepos)
-			out := make([]workspaceListItem, 0, len(rows))
-			for _, row := range rows {
-				if row.isHeader {
-					out = append(out, workspaceListItem{key: "hdr:" + row.group.key, label: row.group.label, header: true})
-				} else {
-					ws := a.workspaces[row.wsIdx]
-					out = append(out, workspaceListItem{key: ws.ID, sid: ws.ID, label: ws.Name})
-				}
+		out := make([]workspaceListItem, 0, len(a.workspaces))
+		appendRow := func(ws client.Workspace) {
+			out = append(out, workspaceListItem{key: ws.ID, sid: ws.ID, label: ws.Name})
+		}
+		if !grouped {
+			for _, ws := range a.workspaces {
+				appendRow(ws)
 			}
 			return out
 		}
-		out := make([]workspaceListItem, 0, len(a.workspaces))
-		for _, ws := range a.workspaces {
-			out = append(out, workspaceListItem{key: ws.ID, sid: ws.ID, label: ws.Name})
+		boundary := a.pinnedWorkspaceCount()
+		for _, ws := range a.workspaces[:boundary] {
+			appendRow(ws)
+		}
+		unpinned := a.workspaces[boundary:]
+		for _, row := range buildGroupedSidebarRows(unpinned, a.collapsedRepos) {
+			if row.isHeader {
+				out = append(out, workspaceListItem{key: "hdr:" + row.group.key, label: row.group.label, header: true})
+			} else {
+				appendRow(unpinned[row.wsIdx])
+			}
 		}
 		return out
 	}, slices.Equal[[]workspaceListItem])
@@ -1846,7 +1844,7 @@ func (a *app) workspaceList(t *ui.Theme, grouped bool) {
 			} {
 				a.observe()
 				key := strings.TrimPrefix(it.key, "hdr:")
-				for _, g := range groupWorkspacesByRepo(a.workspaces) {
+				for _, g := range groupWorkspacesByRepo(a.workspaces[a.pinnedWorkspaceCount():]) {
 					if g.key == key {
 						return struct {
 							count     int
@@ -1881,9 +1879,7 @@ func (a *app) workspaceList(t *ui.Theme, grouped bool) {
 	} else {
 		list.Key("workspace-list")
 		list.Reorder(func(rows []int, to int) {
-			a.workspaces = moveWorkspaces(a.workspaces, rows, to)
-			a.workspaceOrder = workspaceIDs(a.workspaces)
-			a.saveLayoutIfChanged()
+			a.reorderWorkspaceTabs(rows, to)
 			a.publish()
 		})
 	}
@@ -1979,6 +1975,7 @@ func (a *app) repoGroupHeaderRow(t *ui.Theme, group repoGroup, count int) {
 type workspaceCardSnapshot struct {
 	workspace *client.Workspace
 	pr        *client.PRStatus
+	tab       workspaceTabState
 	selected  bool
 	palette   themePalette
 	locale    string
@@ -1987,7 +1984,7 @@ type workspaceCardSnapshot struct {
 func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, sid string) {
 	card := ui.NewMemoFunc(func() workspaceCardSnapshot {
 		a.observe()
-		state := workspaceCardSnapshot{selected: row.Selected(), palette: a.palette(), locale: a.uiLocale.Get()}
+		state := workspaceCardSnapshot{selected: row.Selected(), palette: a.palette(), locale: a.uiLocale.Get(), tab: a.workspaceTabs[sid]}
 		if ws := a.findWorkspace(sid); ws != nil {
 			copy := *ws
 			state.workspace = &copy
@@ -1995,7 +1992,7 @@ func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, sid string) {
 		}
 		return state
 	}, func(x, y workspaceCardSnapshot) bool {
-		if x.selected != y.selected || x.palette != y.palette || x.locale != y.locale || !reflect.DeepEqual(x.pr, y.pr) {
+		if x.selected != y.selected || x.palette != y.palette || x.locale != y.locale || x.tab != y.tab || !reflect.DeepEqual(x.pr, y.pr) {
 			return false
 		}
 		return reflect.DeepEqual(x.workspace, y.workspace)
@@ -2003,12 +2000,12 @@ func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, sid string) {
 	ui.Dynamic(func() {
 		state := card.Get()
 		if state.workspace != nil {
-			a.renderWorkspaceCard(t, state.workspace, state.selected, false)
+			a.renderWorkspaceCard(t, state.workspace, state.tab, state.selected, false)
 		}
 	})
 }
 
-func (a *app) renderWorkspaceCard(t *ui.Theme, s *client.Workspace, sel, hovered bool) {
+func (a *app) renderWorkspaceCard(t *ui.Theme, s *client.Workspace, tab workspaceTabState, sel, hovered bool) {
 	pal := a.palette()
 	tip := trDaemon(s.StateReason.Detail)
 	if s.StateReason.Source != "" {
@@ -2019,15 +2016,20 @@ func (a *app) renderWorkspaceCard(t *ui.Theme, s *client.Workspace, sel, hovered
 	}
 
 	hover := ui.NewSignal(hovered)
+	bg := style.Hex(pal.SidebarBg)
 	attrs := []style.Attr{style.Width(style.Fill), style.Radius(t.Radius), style.Padding(10, 12), style.Hover(style.Background(style.Hex(pal.SurfaceHov)))}
 	switch {
 	case sel:
-		attrs = append(attrs, style.Background(style.Hex(pal.SurfaceSel)), style.BorderWidth(1), style.BorderColor(style.Hex(pal.SelTrack)))
+		bg = style.Hex(pal.SurfaceSel)
+		attrs = append(attrs, style.Background(bg), style.BorderWidth(1), style.BorderColor(style.Hex(pal.SelTrack)))
 	case s.AgentState == "blocked":
-		attrs = append(attrs, style.Background(style.Hex(pal.HoneyBg)), style.BorderWidth(0, 0, 0, 2), style.BorderColor(style.Hex(pal.Honey)))
+		bg = style.Hex(pal.HoneyBg)
+		attrs = append(attrs, style.Background(bg), style.BorderWidth(0, 0, 0, 2), style.BorderColor(style.Hex(pal.Honey)))
 	}
 	card := ui.Row().Key("sb-card-" + s.ID).Style(attrs...).Tooltip(tip).OnHover(hover.Set)
 	card.ContextMenu(func(m *ui.Menu) {
+		a.workspaceTabMenu(m, s.ID)
+		m.Separator()
 		m.Item(tr("新开终端标签页")).OnClick(onUI(a, func() {
 			a.addShellTab(s.ID)
 		}))
@@ -2100,6 +2102,7 @@ func (a *app) renderWorkspaceCard(t *ui.Theme, s *client.Workspace, sel, hovered
 		ui.Column().Style(style.Gap(4), style.Grow(1)).Children(func() {
 			// 第 1 行：粗体工作区标题（支持行内重命名）+ 右侧未读/多标签/评审角标 + 悬浮关闭按钮
 			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+				workspaceTabIndicators(tab, pal, bg, hover.Get)
 				title := s.Name
 				if title == "" {
 					title = s.Branch

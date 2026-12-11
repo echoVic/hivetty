@@ -88,7 +88,11 @@ func RevertDiffHunk(dir, patchText string) error {
 
 // CommitWorkspaceChanges 暂存并提交工作区中的全部本地改动，返回提交短 hash。
 func CommitWorkspaceChanges(dir, message string) (string, error) {
-	dir = strings.TrimSpace(dir)
+	return CommitWorkspaceChangesContext(context.Background(), strings.TrimSpace(dir), message, "", "")
+}
+
+// CommitWorkspaceChangesContext commits the worktree using its normal Git hooks.
+func CommitWorkspaceChangesContext(ctx context.Context, dir, message, branch, expectedHead string) (string, error) {
 	msg := strings.TrimSpace(message)
 	if dir == "" {
 		return "", fmt.Errorf("工作目录不能为空")
@@ -97,17 +101,28 @@ func CommitWorkspaceChanges(dir, message string) (string, error) {
 		return "", fmt.Errorf("提交说明不能为空")
 	}
 
-	addCmd := exec.Command("git", "-C", dir, "add", "-A")
+	addCmd := exec.CommandContext(ctx, "git", "-C", dir, "add", "-A")
 	if out, err := addCmd.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("git add 失败: %s", strings.TrimSpace(string(out)))
 	}
 
-	diffCheck := exec.Command("git", "-C", dir, "diff", "--cached", "--quiet")
-	if err := diffCheck.Run(); err == nil {
+	diffCheck := exec.CommandContext(ctx, "git", "-C", dir, "diff", "--cached", "--quiet")
+	if out, err := diffCheck.CombinedOutput(); err == nil {
 		return "", fmt.Errorf("当前没有可提交的改动")
+	} else if ctx.Err() != nil {
+		return "", ctx.Err()
+	} else if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 {
+		return "", fmt.Errorf("git diff 失败: %s", strings.TrimSpace(string(out)))
+	}
+	if branch != "" {
+		head, _ := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--verify", "HEAD").Output()
+		ref, err := exec.CommandContext(ctx, "git", "-C", dir, "symbolic-ref", "--quiet", "HEAD").Output()
+		if err != nil || strings.TrimSuffix(string(ref), "\n") != "refs/heads/"+branch || strings.TrimSpace(string(head)) != expectedHead {
+			return "", fmt.Errorf("提交前当前分支已变化，请重新检查 Git 改动")
+		}
 	}
 
-	commitCmd := exec.Command("git", "-C", dir, "commit", "-m", msg)
+	commitCmd := exec.CommandContext(ctx, "git", "-C", dir, "commit", "-m", msg)
 	if out, err := commitCmd.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("git commit 失败: %s", strings.TrimSpace(string(out)))
 	}
@@ -165,7 +180,19 @@ func QueryPRStatus(ctx context.Context, dir, branch string) (*PRStatus, error) {
 
 // CreatePullRequest 推送当前分支到 origin 并调用 gh pr create 创建 Pull Request。
 func CreatePullRequest(ctx context.Context, dir, title, body, baseBranch string) (*PRStatus, error) {
-	dir = strings.TrimSpace(dir)
+	return createPullRequest(ctx, strings.TrimSpace(dir), title, body, baseBranch, nil)
+}
+
+// DraftPullRequestSource specifies the reviewed commit and where it will be pushed.
+type DraftPullRequestSource struct {
+	Branch, Commit, Origin, Repo string
+}
+
+func CreateDraftPullRequest(ctx context.Context, dir, title, body, baseBranch string, source DraftPullRequestSource) (*PRStatus, error) {
+	return createPullRequest(ctx, dir, title, body, baseBranch, &source)
+}
+
+func createPullRequest(ctx context.Context, dir, title, body, baseBranch string, draft *DraftPullRequestSource) (*PRStatus, error) {
 	title = strings.TrimSpace(title)
 	body = strings.TrimSpace(body)
 	baseBranch = strings.TrimSpace(baseBranch)
@@ -179,24 +206,40 @@ func CreatePullRequest(ctx context.Context, dir, title, body, baseBranch string)
 		return nil, fmt.Errorf("未检测到 gh CLI（请先执行 brew install gh && gh auth login）")
 	}
 
-	brCmd := exec.Command("git", "-C", dir, "rev-parse", "--abbrev-ref", "HEAD")
-	brOut, err := brCmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("读取当前分支失败: %w", err)
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	branch := strings.TrimSpace(string(brOut))
+	var branch string
+	if draft == nil {
+		brCmd := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--abbrev-ref", "HEAD")
+		brOut, err := brCmd.Output()
+		if err != nil {
+			return nil, fmt.Errorf("读取当前分支失败: %w", err)
+		}
+		branch = strings.TrimSpace(string(brOut))
+	} else {
+		branch = draft.Branch
+	}
 	if branch == "" || branch == "HEAD" || branch == baseBranch {
 		return nil, fmt.Errorf("请先切出独立开发分支再创建 PR（当前分支 %s）", branch)
 	}
 
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	pushCtx, cancelPush := context.WithTimeout(ctx, 30*time.Second)
 	defer cancelPush()
-	pushCmd := exec.CommandContext(pushCtx, "git", "-C", dir, "push", "-u", "origin", "HEAD")
+	pushArgs := []string{"-C", dir, "push", "-u", "origin", "HEAD"}
+	if draft != nil {
+		pushArgs = []string{"-C", dir, "push", "--", draft.Origin, draft.Commit + ":refs/heads/" + branch}
+	}
+	pushCmd := exec.CommandContext(pushCtx, "git", pushArgs...)
+	if draft != nil {
+		pushCmd.Env = append(pushCmd.Environ(), "GIT_TERMINAL_PROMPT=0")
+	}
 	if out, err := pushCmd.CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("git push 失败: %s", strings.TrimSpace(string(out)))
+		message := strings.TrimSpace(string(out))
+		if draft != nil {
+			message = strings.ReplaceAll(message, draft.Origin, "github.com/"+draft.Repo)
+		}
+		return nil, fmt.Errorf("git push 失败: %s", message)
 	}
 
 	prCtx, cancelPR := context.WithTimeout(ctx, 30*time.Second)
@@ -205,17 +248,28 @@ func CreatePullRequest(ctx context.Context, dir, title, body, baseBranch string)
 	if baseBranch != "" {
 		args = append(args, "--base", baseBranch)
 	}
+	if draft != nil {
+		args = append(args, "--draft", "--head", branch, "--repo", "github.com/"+draft.Repo)
+	}
 	prCmd := exec.CommandContext(prCtx, "gh", args...)
 	prCmd.Dir = dir
+	if draft != nil {
+		prCmd.Env = append(prCmd.Environ(), "GH_PROMPT_DISABLED=1")
+	}
 	out, err := prCmd.CombinedOutput()
 	if err != nil {
+		if draft != nil {
+			return nil, fmt.Errorf("分支已推送，创建草稿 PR 失败: %s", strings.TrimSpace(string(out)))
+		}
 		return nil, fmt.Errorf("gh pr create 失败: %s", strings.TrimSpace(string(out)))
 	}
-	if st, _ := QueryPRStatus(ctx, dir, branch); st != nil {
-		return st, nil
+	if draft == nil {
+		if st, _ := QueryPRStatus(ctx, dir, branch); st != nil {
+			return st, nil
+		}
 	}
 	outText := strings.TrimSpace(string(out))
-	st := &PRStatus{State: "OPEN", Title: title, URL: outText}
+	st := &PRStatus{State: "OPEN", Title: title, URL: outText, IsDraft: draft != nil}
 	if m := prURLRe.FindStringSubmatch(outText); len(m) == 2 {
 		st.URL = m[0]
 		_, _ = fmt.Sscanf(m[1], "%d", &st.Number)

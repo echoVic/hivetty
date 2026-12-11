@@ -155,6 +155,7 @@ type persistedLayout struct {
 	Version         int                             `json:"version"`
 	SelectedWID     string                          `json:"selected_wid,omitempty"`
 	WorkspaceOrder  []string                        `json:"workspace_order,omitempty"`
+	WorkspaceTabs   map[string]workspaceTabState    `json:"workspace_tabs,omitempty"`
 	LastDir         string                          `json:"last_dir,omitempty"`
 	SidebarOpen     *bool                           `json:"sidebar_open,omitempty"`
 	SidebarGrouped  *bool                           `json:"sidebar_grouped,omitempty"`
@@ -336,11 +337,29 @@ func (a *app) snapshotLayout() persistedLayout {
 			}
 		}
 	}
-	if len(a.workspaces) > 0 {
+	if len(a.workspaces) > 0 && !a.restoringSession {
 		a.savedSessions = a.captureSessionSnapshots()
 	}
 	if len(a.savedSessions) > 0 {
 		out.SavedSessions = slices.Clone(a.savedSessions)
+	}
+	if len(a.workspaceTabs) > 0 {
+		out.WorkspaceTabs = make(map[string]workspaceTabState, len(a.workspaceTabs))
+		for _, ws := range a.workspaces {
+			if tab, ok := a.workspaceTabs[ws.ID]; ok {
+				out.WorkspaceTabs[ws.ID] = tab
+			}
+		}
+		for _, saved := range a.savedSessions {
+			if tab, ok := a.workspaceTabs[saved.ID]; ok {
+				out.WorkspaceTabs[saved.ID] = tab
+			}
+		}
+		for wid := range a.workspaceTabs {
+			if _, kept := out.WorkspaceTabs[wid]; !kept {
+				delete(a.workspaceTabs, wid)
+			}
+		}
 	}
 	return out
 }
@@ -434,6 +453,9 @@ func (a *app) loadLayoutState() {
 	if len(st.WorkspaceOrder) > 0 {
 		a.workspaceOrder = slices.Clone(st.WorkspaceOrder)
 	}
+	for wid, tab := range st.WorkspaceTabs {
+		a.storeWorkspaceTab(wid, tab)
+	}
 	if len(st.Workspaces) > 0 {
 		if a.workspaceUIs == nil {
 			a.workspaceUIs = map[string]*workspaceUI{}
@@ -496,6 +518,7 @@ func parsePanelTabSeq(id string) int {
 }
 
 func (a *app) reconcileLoadedLayout(wsList []client.Workspace) {
+	a.setWorkspaceList(wsList)
 	alive := make(map[string]bool, len(wsList))
 	for _, ws := range wsList {
 		alive[ws.ID] = true
@@ -510,16 +533,9 @@ func (a *app) reconcileLoadedLayout(wsList []client.Workspace) {
 			a.closeWorkspacePanelTabs(wid)
 		}
 	}
-	if a.selID != "" && !alive[a.selID] {
-		a.selID = ""
+	for i := range a.workspaces {
+		a.workspaceViewState(&a.workspaces[i])
 	}
-	if a.selID == "" && len(wsList) > 0 {
-		a.selID = wsList[0].ID
-	}
-	for i := range wsList {
-		a.workspaceViewState(&wsList[i])
-	}
-	a.workspaceOrder = workspaceIDs(wsList)
 }
 
 func (a *app) saveLayoutIfChanged() {

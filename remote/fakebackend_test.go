@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"sync"
@@ -95,6 +96,14 @@ func (f *fakeBackend) Diff(wid string) (DiffView, error) {
 
 func (f *fakeBackend) Review(wid, verdict, note string) error {
 	return f.record("Review %s %s %s", wid, verdict, note)
+}
+
+func (f *fakeBackend) Commit(_ context.Context, wid, target, message string) (CommitResult, error) {
+	return CommitResult{Hash: "abcd123"}, f.record("Commit %s %s %s", wid, target, message)
+}
+
+func (f *fakeBackend) PullRequest(_ context.Context, wid, target, title, body, base string) (PullRequestResult, error) {
+	return PullRequestResult{URL: "https://github.com/example/repo/pull/1"}, f.record("PR %s %s %s %s %s", wid, target, title, body, base)
 }
 
 func (f *fakeBackend) Options() Options {

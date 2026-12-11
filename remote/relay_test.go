@@ -736,6 +736,18 @@ func TestRelayAgainstRealWorker(t *testing.T) {
 	if got := resp["result"].(map[string]any)["files"].([]any)[0].(map[string]any)["text"]; got != rg.fb.diffText {
 		t.Fatal("大消息内容不完整")
 	}
+	phone.write(map[string]any{"id": 3, "method": "workspace.commit", "params": map[string]string{
+		"wid": "ws-1", "target": "reviewed-target", "message": "Commit over relay",
+	}})
+	if res := phone.mustRead(); res["id"] != float64(3) || res["error"] != nil || rg.fb.lastCall() != "Commit ws-1 reviewed-target Commit over relay" {
+		t.Fatalf("encrypted relay commit: response=%v call=%q", res, rg.fb.lastCall())
+	}
+	phone.write(map[string]any{"id": 4, "method": "workspace.pr", "params": map[string]string{
+		"wid": "ws-1", "target": "reviewed-target", "title": "Draft over relay", "base": "main",
+	}})
+	if res := phone.mustRead(); res["id"] != float64(4) || res["error"] != nil || rg.fb.lastCall() != "PR ws-1 reviewed-target Draft over relay  main" {
+		t.Fatalf("encrypted relay PR: response=%v call=%q", res, rg.fb.lastCall())
+	}
 
 	// 两台手机同时在线，互不串线。
 	second, err := dialRelayPhone(t, link)

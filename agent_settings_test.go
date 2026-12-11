@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/echoVic/hivetty/client"
+	"github.com/echoVic/hivetty/engine"
 )
 
 func TestAgentSettingsModalScanToggleAndCollapse(t *testing.T) {
@@ -63,6 +64,36 @@ func TestAgentSettingsModalScanToggleAndCollapse(t *testing.T) {
 	tt.Click("展开 ▾")
 	if !tt.HasText("Kimi Code") {
 		t.Fatalf("重新展开后应展示 Kimi Code")
+	}
+}
+
+func TestAgentSettingsShowsAvailableUpdates(t *testing.T) {
+	a := newTestWorkbench()
+	a.agents = []client.Agent{
+		{Name: "claude", Available: true},
+		{Name: "codex", Available: true},
+	}
+	a.openAgentSettingsModal()
+	tt := ui.NewTester(a.view, 1240, 760)
+	if !tt.HasText("检查更新") {
+		t.Fatal("update check action missing")
+	}
+	a.agentUpdates = map[string]engine.AgentUpdate{
+		"claude": {Latest: "2.0.0", Available: true, Command: "claude update"},
+		"codex":  {Latest: "1.2.0", Available: true},
+	}
+	a.publish()
+	tt.Frame()
+	for _, text := range []string{"可更新至 2.0.0", "可更新至 1.2.0", "升级", "升级说明"} {
+		if !tt.HasText(text) {
+			t.Fatalf("update information %q missing", text)
+		}
+	}
+	if err := tt.Click("升级"); err != nil {
+		t.Fatal(err)
+	}
+	if a.fontOpen {
+		t.Fatal("update action did not hand off to the terminal workflow")
 	}
 }
 

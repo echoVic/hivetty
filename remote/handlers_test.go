@@ -31,6 +31,8 @@ func TestHandlersRouteToBackend(t *testing.T) {
 		{"workspace.key", `{"wid":"ws-1","key":"ctrl-u"}`, "SendKey ws-1 ctrl-u 0"},
 		{"workspace.key", `{"wid":"ws-1","key":"allow","permission_seq":4}`, "SendKey ws-1 allow 4"},
 		{"workspace.diff", `{"wid":"ws-1"}`, "Diff ws-1"},
+		{"workspace.commit", `{"wid":"ws-1","target":"target-1","message":" Fix login "}`, "Commit ws-1 target-1 Fix login"},
+		{"workspace.pr", `{"wid":"ws-1","target":"target-1","title":" Fix login ","body":" details ","base":" main "}`, "PR ws-1 target-1 Fix login details main"},
 		{"workspace.review", `{"wid":"ws-1","verdict":"approved"}`, "Review ws-1 approved "},
 		{"workspace.review", `{"wid":"ws-1","verdict":"rejected","note":"变量名改一下"}`, "Review ws-1 rejected 变量名改一下"},
 		{"options.get", ``, "Options"},
@@ -57,6 +59,11 @@ func TestHandlersRejectBadInputWithoutCallingBackend(t *testing.T) {
 		{"workspace.key", `{"wid":"ws-1","key":"deny"}`, CodeBadParams},
 		{"workspace.review", `{"wid":"ws-1","verdict":"merged"}`, CodeBadParams},
 		{"workspace.review", `{"wid":"ws-1","verdict":"rejected","note":"  "}`, CodeBadParams},
+		{"workspace.commit", `{"wid":"ws-1","message":"Fix login"}`, CodeBadParams},
+		{"workspace.commit", `{"wid":"ws-1","target":"target-1","message":" "}`, CodeBadParams},
+		{"workspace.commit", `{"wid":"ws-1","target":"target-1","message":"` + strings.Repeat("a", 9<<10) + `"}`, CodeTooLarge},
+		{"workspace.pr", `{"wid":"ws-1","target":"target-1","title":" "}`, CodeBadParams},
+		{"workspace.pr", `{"wid":"ws-1","target":"target-1","title":"Fix","base":"--head"}`, CodeBadParams},
 		{"workspace.create", `{"repo_id":"r1","agent":"claude","prompt":""}`, CodeBadParams},
 		{"workspace.create", `{"repo_id":"","agent":"claude","prompt":"x"}`, CodeBadParams},
 		{"workspace.create", `{"repo_id":"r1","agent":"","prompt":"x"}`, CodeBadParams},
@@ -131,10 +138,12 @@ func TestHandlersFolderErrorsKeepTheirMessage(t *testing.T) {
 	}
 }
 
-func TestHandlersAlwaysAdvertiseFolders(t *testing.T) {
+func TestHandlersAdvertiseFoldersAndGit(t *testing.T) {
 	for _, h := range []*Handlers{{Backend: newFakeBackend()}, {Backend: newFakeBackend(), Images: NewImageStore(t.TempDir())}} {
-		if !slices.Contains(h.Features(), FeatureFolders) {
-			t.Fatalf("握手应声明 %q: %v", FeatureFolders, h.Features())
+		for _, feature := range []string{FeatureFolders, FeatureGit} {
+			if !slices.Contains(h.Features(), feature) {
+				t.Fatalf("握手应声明 %q: %v", feature, h.Features())
+			}
 		}
 	}
 }

@@ -26,6 +26,7 @@
   // connGen 每次（重新）连接加一：切换 Mac 后，旧连接迟到的回调凭它认出自己已经过期。
   let link = null, pendingPair = null, nextId = 1, retry = 0, retryTimer = null, detailTimer = null, toastTimer = null, connGen = 0;
   let detailJSON = '', renderedRoute = '', pollTick = 0, waitSeq = 0;
+  let gitDraft = null, gitResult = null, gitPending = null;
 
   // h 创建元素。子节点里的字符串一律成为文本节点，daemon 发来的内容不会被当成 HTML 解析。
   function h(tag, attrs, ...kids) {
@@ -132,6 +133,7 @@
     link = null;
     if (old) old.close();
     Object.assign(state, { notice: '', list: [], detail: null, diff: null, options: null, drafts: {}, screenOpen: {}, features: [], attach: {}, newTask: newDraft(), picker: newPicker() });
+    gitDraft = gitResult = gitPending = null;
     detailJSON = '';
     if (location.hash && location.hash !== '#/') history.replaceState(null, '', location.pathname);
     state.route = parseRoute();
@@ -568,9 +570,22 @@
     if (state.conn !== 'online') return;
     const r = state.route;
     if (r.name === 'detail') loadDetail();
-    else if (r.name === 'diff') rpc('workspace.diff', { wid: r.wid }).then((d) => { state.diff = d; render(); }).catch((e) => toast(e.message || t('加载失败')));
+    else if (r.name === 'diff' || r.name === 'commit' || r.name === 'pr') loadDiff(r);
     else if (r.name === 'new' || r.name === 'pick') rpc('options.get').then((o) => { state.options = o; render(); }).catch((e) => toast(e.message || t('加载失败')));
     else if (r.name === 'browse') loadFolders(lastFolder(), true);
+  }
+
+  function loadDiff(route) {
+    return rpc('workspace.diff', { wid: route.wid }).then((d) => {
+      if (state.route !== route) return;
+      state.diff = d;
+      render();
+    }).catch((e) => {
+      if (state.route !== route) return;
+      if (e.code === 'not_found') { location.hash = '#/'; return; }
+      state.diff = { files: [], err: td(e.message || t('加载失败')) };
+      render();
+    });
   }
 
   // ---------- 路由 ----------
@@ -578,6 +593,7 @@
   function parseRoute() {
     const hash = location.hash || '#/';
     let m;
+    if ((m = hash.match(/^#\/w\/([^/]+)\/diff\/(commit|pr)$/))) return { name: m[2], wid: decodeURIComponent(m[1]) };
     if ((m = hash.match(/^#\/w\/([^/]+)\/diff$/))) return { name: 'diff', wid: decodeURIComponent(m[1]) };
     if ((m = hash.match(/^#\/w\/([^/]+)$/))) return { name: 'detail', wid: decodeURIComponent(m[1]) };
     if (hash === '#/new') return { name: 'new' };
@@ -597,7 +613,10 @@
       folderSeq++;
       state.picker = newPicker();
     }
+    const prev = state.route;
     state.route = parseRoute();
+    const target = prev.name === 'diff' && prev.wid === state.route.wid && state.diff && state.diff.git;
+    gitDraft = (state.route.name === 'commit' || state.route.name === 'pr') ? { expected: target && target.target } : null;
     state.detail = null;
     detailJSON = '';
     state.diff = null;
@@ -821,7 +840,15 @@
     if (!d) body.push(h('p', { class: 'empty' }, t('加载中…')));
     else {
       if (d.err) body.push(h('p', { class: 'warn' }, d.err));
-      if (!d.files.length) body.push(h('p', { class: 'empty' }, t('没有改动。')));
+      if (gitResult && gitResult.wid === wid) body.push(gitStatus(gitResult));
+      if (state.features.includes('git') && d.git) {
+        const path = widHash(wid) + '/diff/';
+        body.push(h('section', { class: 'git-card', 'aria-label': 'Git' }, gitTargetLine(d.git),
+          h('div', { class: 'row' },
+            d.git.can_commit ? h('a', { class: 'button', href: path + 'commit' }, t('提交改动')) : null,
+            d.git.can_pr ? h('a', { class: 'button', href: path + 'pr' }, t('创建草稿 PR')) : null)));
+      }
+      if (!d.err && !d.files.length) body.push(h('p', { class: 'empty' }, t('没有改动。')));
       for (const f of d.files) body.push(fileBlock(f));
     }
     const done = () => { location.hash = widHash(wid); };
@@ -838,6 +865,105 @@
     const s = summaryOf(wid) || {};
     return page(t('改动 · ') + (s.name || wid), widHash(wid), h('main', null, body),
       h('footer', { class: 'composer' }, note, h('div', { class: 'row' }, approve, reject)));
+  }
+
+  function gitTargetLine(git, pr) {
+    return h('p', { class: 'git-target' }, h('strong', null, pr ? git.github : git.repo),
+      h('code', null, git.branch || t('游离 HEAD')));
+  }
+
+  function gitStatus(result) {
+    const children = [result.message];
+    if (/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(result.url || '')) {
+      children.push(' ', h('a', { href: result.url, target: '_blank', rel: 'noopener noreferrer' }, t('打开 PR')));
+    }
+    return h('p', { class: result.error ? 'warn' : 'git-result', role: 'status' }, children);
+  }
+
+  function viewGitAction() {
+    const { wid, name } = state.route, back = widHash(wid) + '/diff';
+    const commit = name === 'commit', label = commit ? t('提交改动') : t('创建草稿 PR');
+    const target = state.features.includes('git') && state.diff && state.diff.git;
+    const s = summaryOf(wid) || {};
+    if (!state.diff) return page(label, back, h('main', null, h('p', { class: 'empty' }, t('加载中…'))));
+    if (!target || !(commit ? target.can_commit : target.can_pr)) {
+      return page(label, back, h('main', null, h('p', { class: 'warn' }, state.diff.err || t('当前工作区无法执行这项 Git 操作'))));
+    }
+
+    if (!gitDraft || gitDraft.message === undefined) {
+      const expected = (gitDraft && gitDraft.expected) || target.target;
+      gitDraft = { expected, message: '', title: s.name || '', body: '', base: target.base, error: '', submitting: false, stale: false };
+    }
+    const d = gitDraft;
+    if (d.expected !== target.target && !d.stale) {
+      d.stale = true;
+      d.error = [d.error, t('Git 目标已变化，请刷新改动后重试')].filter(Boolean).join(' ');
+    }
+    const field = (key, title, max, rows = 0) => {
+      const id = 'git-' + key;
+      const input = h(rows ? 'textarea' : 'input', { id: id, name: key, rows: rows || null, maxlength: max,
+        required: key !== 'body', oninput: () => { d[key] = input.value; } });
+      input.value = d[key];
+      return [h('label', { for: id }, title), input];
+    };
+    const fields = commit ? field('message', t('提交说明'), 8192, 3) : [
+      ...field('title', t('PR 标题'), 256), ...field('base', t('目标分支'), 256), ...field('body', t('PR 描述（选填）'), 32768, 4),
+    ];
+    const hint = commit ? t('本次会暂存并提交这个工作区的全部本地改动，包括未跟踪文件。')
+      : t('推送当前分支中已提交的改动到 origin，然后在 GitHub 创建草稿 PR。');
+    const submit = h('button', { class: 'primary', type: 'submit', disabled: !!gitPending || d.stale || state.conn !== 'online' },
+      d.submitting ? t('正在执行…') : label);
+    const error = h('p', { class: 'warn', role: 'alert', hidden: !d.error }, d.error);
+    const cancel = h('a', { class: 'button', href: back }, d.stale || d.submitting ? t('返回改动') : t('取消'));
+    const form = h('form', { class: 'git-card git-form', onsubmit: (e) => {
+      e.preventDefault();
+      if (gitPending || d.stale || state.conn !== 'online') return;
+      if (!(commit ? d.message : d.title).trim()) {
+        error.textContent = commit ? t('提交说明不能为空') : t('PR 标题不能为空');
+        error.hidden = false;
+        return;
+      }
+      d.error = '';
+      error.hidden = true;
+      d.submitting = submit.disabled = true;
+      submit.textContent = t('正在执行…');
+      cancel.textContent = t('返回改动');
+      const operation = gitPending = { wid };
+      const params = commit ? { message: d.message } : { title: d.title, base: d.base, body: d.body };
+      rpc('workspace.' + name, { wid: wid, target: d.expected, ...params }, 80000).then((result) => {
+        if (gitPending !== operation) return;
+        gitPending = null;
+        gitResult = commit ? { wid: wid, message: t('已提交') + (result.hash ? ' ' + result.hash : '') }
+          : { wid: wid, url: result.url, message: result.existing ? t('这个分支已有一个打开的 PR') : t('草稿 PR 已创建') };
+        refreshList();
+        if (gitDraft === d) location.hash = back;
+        else if (state.route.wid === wid && state.route.name === 'diff') loadDiff(state.route);
+        else { toast(gitResult.message); render(); }
+      }).catch((e) => {
+        if (gitPending !== operation) return;
+        d.error = td(e.message || t('操作失败'));
+        if (gitDraft !== d) {
+          gitPending = null;
+          gitResult = { wid, message: d.error, error: true };
+          toast(d.error);
+          if (state.route.wid === wid && state.route.name === 'diff') loadDiff(state.route);
+          else render();
+          return;
+        }
+        d.stale = e.code === 'stale' || e.code === 'timeout' || e.code === 'offline';
+        // A failed commit can still have staged files. Refresh the target before another attempt.
+        const refresh = !d.stale && state.conn === 'online' && e.code !== 'not_found' ? loadDiff(state.route) : Promise.resolve();
+        refresh.finally(() => {
+          if (gitPending !== operation) return;
+          gitPending = null;
+          d.submitting = false;
+          if (e.code === 'not_found' && gitDraft === d) location.hash = '#/';
+          else render();
+        });
+      });
+    } }, gitTargetLine(target, !commit), h('p', { class: 'meta' }, hint), fields, error,
+      h('div', { class: 'row git-actions' }, submit, cancel));
+    return page(label, back, h('main', null, form));
   }
 
   function viewNew() {
@@ -964,6 +1090,7 @@
     if (state.conn === 'unpaired' || state.conn === 'outdated' || state.conn === 'unsupported') view = viewNotice();
     else if (state.route.name === 'detail') view = viewDetail();
     else if (state.route.name === 'diff') view = viewDiff();
+    else if (state.route.name === 'commit' || state.route.name === 'pr') view = viewGitAction();
     else if (state.route.name === 'new') view = viewNew();
     else if (state.route.name === 'pick') view = viewPick();
     else if (state.route.name === 'browse') view = viewBrowse();
