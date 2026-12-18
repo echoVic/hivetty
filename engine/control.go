@@ -373,6 +373,7 @@ func (m *WorkspaceManager) RestartWithOptions(wid string, opts RestartOptions) (
 	newEpoch := s.Epoch + 1
 	oldSID := old.AgentSessionID
 	oldResumeAg := old.ResumeAgent
+	oldPermMode := old.PermissionMode
 	wsName := s.Name
 	wsAgent := s.Agent
 	baseArgv := append([]string(nil), s.argv...)
@@ -383,12 +384,16 @@ func (m *WorkspaceManager) RestartWithOptions(wid string, opts RestartOptions) (
 	spawnEnv := baseEnv
 	sid := strings.TrimSpace(opts.SessionID)
 	resumeAg := ""
+	permMode := ""
 	resumed := false
 
 	if opts.Resume || sid != "" {
 		if sid == "" {
 			sid = oldSID
 			resumeAg = oldResumeAg
+		}
+		if sid == oldSID {
+			permMode = oldPermMode
 		}
 		if sid == "" {
 			exAg, exID := ExtractAgentSessionID(stripANSI(old.PTY.Scrollback()))
@@ -408,7 +413,7 @@ func (m *WorkspaceManager) RestartWithOptions(wid string, opts RestartOptions) (
 		}
 		if sid != "" && SupportsNativeResume(resumeAg) {
 			if ag, ok := m.lookupAgent(resumeAg); ok && ag.Available() {
-				spawnArgv, spawnEnv = buildResumeInteractiveCommand(ag, wsName, sid, DefaultShell())
+				spawnArgv, spawnEnv = buildResumeInteractiveCommand(ag, wsName, sid, permMode, DefaultShell())
 				resumed = true
 			}
 		}
@@ -420,9 +425,9 @@ func (m *WorkspaceManager) RestartWithOptions(wid string, opts RestartOptions) (
 		return nil, fmt.Errorf("重启主终端: %w", err)
 	}
 
-	nextSID, nextResumeAg := "", ""
+	nextSID, nextResumeAg, nextPermMode := "", "", ""
 	if resumed {
-		nextSID, nextResumeAg = sid, resumeAg
+		nextSID, nextResumeAg, nextPermMode = sid, resumeAg, permMode
 	}
 
 	now := time.Now()
@@ -436,6 +441,7 @@ func (m *WorkspaceManager) RestartWithOptions(wid string, opts RestartOptions) (
 		Gen:            old.Gen + 1,
 		AgentSessionID: nextSID,
 		ResumeAgent:    nextResumeAg,
+		PermissionMode: nextPermMode,
 		Resumed:        resumed,
 		lastState:      AgentStateIdle,
 		CreatedAt:      now,

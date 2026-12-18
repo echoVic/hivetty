@@ -61,6 +61,8 @@ type WorkspaceTerminal struct {
 	Gen            int // 主终端每次重启 +1，客户端据此重连
 	AgentSessionID string
 	ResumeAgent    string
+	// PermissionMode 是 AgentSessionID 那个 Claude 会话最近一次上报的权限模式，接回对话时沿用。
+	PermissionMode string
 	Resumed        bool
 	CreatedAt      time.Time
 
@@ -676,7 +678,7 @@ func (m *WorkspaceManager) Create(req CreateWorkspaceRequest) (*Workspace, error
 		}
 		if SupportsNativeResume(rAgName) {
 			if rAg, ok := m.lookupAgent(rAgName); ok && rAg.Available() {
-				argv, env = buildResumeInteractiveCommand(rAg, name, sid, DefaultShell())
+				argv, env = buildResumeInteractiveCommand(rAg, name, sid, "", DefaultShell())
 				initSessionID = sid
 				initResumeAgent = rAgName
 				initResumed = true
@@ -1014,6 +1016,7 @@ func (m *WorkspaceManager) ApplyHookEvent(ev HookEvent) (bool, error) {
 	if sid := strings.TrimSpace(ev.SessionID); sid != "" && target != nil {
 		if target.AgentSessionID != sid {
 			target.AgentSessionID = sid
+			target.PermissionMode = "" // 换了会话，旧会话的模式不再适用
 			sessionChanged = true
 		}
 		rAg := strings.TrimSpace(ev.Agent)
@@ -1030,6 +1033,11 @@ func (m *WorkspaceManager) ApplyHookEvent(ev HookEvent) (bool, error) {
 			target.ResumeAgent = rAg
 			sessionChanged = true
 		}
+	}
+	// 只有部分 hook 事件带权限模式，没带的不动已记下的值。
+	if pm := strings.TrimSpace(ev.PermissionMode); pm != "" && target != nil && target.AgentSessionID != "" && target.PermissionMode != pm {
+		target.PermissionMode = pm
+		sessionChanged = true
 	}
 	if ev.ClearRead {
 		s.unread = 0

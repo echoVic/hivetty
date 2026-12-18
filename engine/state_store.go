@@ -49,6 +49,7 @@ type PersistedTerminal struct {
 	Dir            string    `json:"dir,omitempty"`
 	AgentSessionID string    `json:"agent_session_id,omitempty"`
 	ResumeAgent    string    `json:"resume_agent,omitempty"`
+	PermissionMode string    `json:"permission_mode,omitempty"`
 	CreatedAt      time.Time `json:"created_at"`
 }
 
@@ -125,6 +126,7 @@ func (m *WorkspaceManager) snapshotState() PersistedDaemonState {
 			}
 			sid := t.AgentSessionID
 			rAg := t.ResumeAgent
+			permMode := t.PermissionMode // 只跟着 hook 报来的会话走，从屏幕上认出来的会话没有
 			if sid == "" && t.PTY != nil {
 				if exAg, exID := ExtractAgentSessionID(stripANSI(t.PTY.Scrollback())); exID != "" {
 					sid = exID
@@ -151,6 +153,7 @@ func (m *WorkspaceManager) snapshotState() PersistedDaemonState {
 				Dir:            tDir,
 				AgentSessionID: sid,
 				ResumeAgent:    rAg,
+				PermissionMode: permMode,
 				CreatedAt:      t.CreatedAt,
 			})
 		}
@@ -308,9 +311,11 @@ func (m *WorkspaceManager) restoreState(st PersistedDaemonState, adopt *adoption
 
 		mainSID := pw.AgentSessionID
 		mainResumeAg := pw.ResumeAgent
+		mainPermMode := ""
 		if mainPT != nil {
 			if mainPT.AgentSessionID != "" {
 				mainSID = mainPT.AgentSessionID
+				mainPermMode = mainPT.PermissionMode
 			}
 			if mainPT.ResumeAgent != "" {
 				mainResumeAg = mainPT.ResumeAgent
@@ -324,7 +329,7 @@ func (m *WorkspaceManager) restoreState(st PersistedDaemonState, adopt *adoption
 		mainResumed := false
 		if mainSID != "" && SupportsNativeResume(mainResumeAg) {
 			if rAg, ok := m.lookupAgent(mainResumeAg); ok && rAg.Available() {
-				spawnArgv, spawnEnv = buildResumeInteractiveCommand(rAg, pw.Name, mainSID, DefaultShell())
+				spawnArgv, spawnEnv = buildResumeInteractiveCommand(rAg, pw.Name, mainSID, mainPermMode, DefaultShell())
 				mainResumed = true
 			}
 		}
@@ -355,6 +360,7 @@ func (m *WorkspaceManager) restoreState(st PersistedDaemonState, adopt *adoption
 			PTY:            ps,
 			AgentSessionID: mainSID,
 			ResumeAgent:    mainResumeAg,
+			PermissionMode: mainPermMode,
 			Resumed:        mainResumed,
 			lastState:      AgentStateIdle,
 			CreatedAt:      mainCreated,
@@ -402,7 +408,7 @@ func (m *WorkspaceManager) restoreState(st PersistedDaemonState, adopt *adoption
 			auxResumed := false
 			if pt.AgentSessionID != "" && SupportsNativeResume(pt.ResumeAgent) {
 				if rAg, ok := m.lookupAgent(pt.ResumeAgent); ok && rAg.Available() {
-					auxCmd, auxEnv = buildResumeInteractiveCommand(rAg, pw.Name, pt.AgentSessionID, DefaultShell())
+					auxCmd, auxEnv = buildResumeInteractiveCommand(rAg, pw.Name, pt.AgentSessionID, pt.PermissionMode, DefaultShell())
 					auxResumed = true
 				}
 			}
@@ -439,6 +445,7 @@ func (m *WorkspaceManager) restoreState(st PersistedDaemonState, adopt *adoption
 				PTY:            auxPS,
 				AgentSessionID: pt.AgentSessionID,
 				ResumeAgent:    pt.ResumeAgent,
+				PermissionMode: pt.PermissionMode,
 				Resumed:        auxResumed,
 				lastState:      AgentStateIdle,
 				CreatedAt:      auxCreated,

@@ -47,8 +47,22 @@ func ExtractAgentSessionID(text string) (agentName, sessionID string) {
 	return "", ""
 }
 
+// claudePermissionArgs 把 Claude Code 的权限模式换成接回对话时要带的启动参数。
+// 只恢复用户为整个会话选的模式：计划模式是一次性的，auto、dontAsk 不一定在每个账号上可用，
+// 带上不认的模式 claude 会起不来，所以都不带。
+func claudePermissionArgs(mode string) []string {
+	switch strings.TrimSpace(mode) {
+	case "bypassPermissions":
+		return []string{"--dangerously-skip-permissions"}
+	case "acceptEdits":
+		return []string{"--permission-mode", "acceptEdits"}
+	}
+	return nil
+}
+
 // buildResumeInteractiveCommand 构建带原生 session_id 续接参数的交互式启动命令（并按需包装 KeepShell）。
-func buildResumeInteractiveCommand(ag Agent, wsName, sessionID, shellBin string) ([]string, []string) {
+// permissionMode 是会话原来的权限模式（见 HookEvent.PermissionMode），只对 Claude 生效。
+func buildResumeInteractiveCommand(ag Agent, wsName, sessionID, permissionMode, shellBin string) ([]string, []string) {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
 		return buildInteractiveCommand(ag, wsName, shellBin)
@@ -57,7 +71,7 @@ func buildResumeInteractiveCommand(ag Agent, wsName, sessionID, shellBin string)
 	var baseArgv []string
 	switch strings.ToLower(strings.TrimSpace(ag.Name)) {
 	case "claude":
-		baseArgv = []string{ag.Bin, "--resume", sessionID}
+		baseArgv = append(append([]string{ag.Bin}, claudePermissionArgs(permissionMode)...), "--resume", sessionID)
 	case "codex":
 		baseArgv = []string{ag.Bin, "resume", sessionID}
 	case "opencode":

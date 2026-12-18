@@ -33,12 +33,12 @@ func TestExtractAgentSessionIDAndResumeCmd(t *testing.T) {
 		t.Fatal("SupportsNativeResume 判断异常")
 	}
 
-	argv, _ := buildResumeInteractiveCommand(Agent{Name: "claude", Bin: "claude"}, "w", "sess-1", "/bin/sh")
+	argv, _ := buildResumeInteractiveCommand(Agent{Name: "claude", Bin: "claude"}, "w", "sess-1", "", "/bin/sh")
 	joined := strings.Join(argv, " ")
 	if !strings.Contains(joined, "--resume") || !strings.Contains(joined, "sess-1") {
 		t.Fatalf("claude resume argv 缺少参数: %v", argv)
 	}
-	argvCodex, _ := buildResumeInteractiveCommand(Agent{Name: "codex", Bin: "codex"}, "w", "thread-2", "/bin/sh")
+	argvCodex, _ := buildResumeInteractiveCommand(Agent{Name: "codex", Bin: "codex"}, "w", "thread-2", "", "/bin/sh")
 	joinedCodex := strings.Join(argvCodex, " ")
 	if !strings.Contains(joinedCodex, "resume") || !strings.Contains(joinedCodex, "thread-2") {
 		t.Fatalf("codex resume argv 缺少参数: %v", argvCodex)

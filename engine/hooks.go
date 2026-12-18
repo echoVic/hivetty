@@ -39,6 +39,9 @@ type HookEvent struct {
 	PermissionInput string `json:"permission_input,omitempty"`
 	// NoPush 表示这条通知只在 Mac 上显示，不推到手机（子 agent 做完、做完后闲置的提醒）。
 	NoPush bool `json:"no_push,omitempty"`
+	// PermissionMode 是 Claude Code 当前的权限模式（hook 输入里的 permission_mode），
+	// 接回对话时据此恢复原来的模式（见 claudePermissionArgs）。空表示这次事件没带。
+	PermissionMode string `json:"permission_mode,omitempty"`
 }
 
 var claudeHookEvents = []string{
@@ -119,6 +122,7 @@ func ParseClaudeHookPayload(eventArg string, stdin []byte) HookEvent {
 		Title                string          `json:"title"`
 		LastAssistantMessage string          `json:"last_assistant_message"`
 		SessionID            string          `json:"session_id"`
+		PermissionMode       string          `json:"permission_mode"`
 	}
 	if trimmed := bytes.TrimSpace(stdin); len(trimmed) > 0 {
 		_ = json.Unmarshal(trimmed, &payload)
@@ -130,8 +134,9 @@ func ParseClaudeHookPayload(eventArg string, stdin []byte) HookEvent {
 	tool := strings.TrimSpace(payload.ToolName)
 
 	ev := HookEvent{
-		Agent:     "claude",
-		SessionID: strings.TrimSpace(payload.SessionID),
+		Agent:          "claude",
+		SessionID:      strings.TrimSpace(payload.SessionID),
+		PermissionMode: strings.TrimSpace(payload.PermissionMode),
 	}
 	switch evName {
 	case "SessionStart":
