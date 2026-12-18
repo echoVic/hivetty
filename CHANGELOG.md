@@ -2,6 +2,13 @@
 
 All notable changes to Hivetty will be documented in this file.
 
+## [0.5.1] - 2026-12-18
+
+### Fixed
+
+- **daemon 升级反复失败**：后台 daemon 是从另一份 Hivetty（比如开发构建、挪过位置的应用）启动的时候，不中断会话的升级只会换回那一份程序，版本永远对不上，每次连上都失败一次，弹窗里的版本号也一直不变。现在升级会换成当前这个应用的程序；对不认这个请求的旧 daemon，交接后仍不是新版本时会说明它来自另一份程序并改为提供重启。升级失败后弹窗显示 daemon 实际的版本，连上时也不再自动重试。
+- **恢复的 Claude Code 会话保留权限模式**：daemon 重启或终端重启后接回 Claude Code 对话时，原来用 `--dangerously-skip-permissions`（bypass permissions）或 `acceptEdits` 模式开的会话会以同样的模式接回，不再退回默认模式。模式从 Claude Code 的 hook 里记录，更新后要等会话再上报一次 hook 事件（比如执行一次工具调用）才会记下。
+
 ## [0.5.0] - 2026-12-11
 
 ### Added
