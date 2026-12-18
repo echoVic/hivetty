@@ -27,6 +27,8 @@ type HealthInfo struct {
 	// ExeChanged 表示 daemon 启动之后磁盘上的程序文件被换掉了（应用更新或重新构建），
 	// 即使版本号相同也需要升级：这样的 daemon 启动的终端在受保护目录里会出权限问题。
 	ExeChanged bool `json:"exe_changed,omitempty"`
+	// Exe 是 daemon 运行的程序路径。0.5.0 及更早的 daemon 不报，也不认升级请求里的目标程序。
+	Exe string `json:"exe,omitempty"`
 }
 
 // StateReason 解释一次 agent_state 判定的依据。
@@ -207,11 +209,16 @@ func (c *Client) HealthInfo() (HealthInfo, error) {
 	return h, err
 }
 
-// UpgradeDaemon 让 daemon 原地换成磁盘上当前的程序，终端里的进程不重启。
+// UpgradeDaemon 让 daemon 原地换成 exe 这个程序（空表示 daemon 自己启动时的那一份），终端里的进程不重启。
+// 旧 daemon 不认 exe，总是换成自己启动时的那一份。
 // 成功时 daemon 进程被替换，这次请求的连接会断开，所以连接中断不算失败；
 // 调用方之后用 HealthInfo 确认版本。daemon 明确拒绝时返回它给的原因。
-func (c *Client) UpgradeDaemon() error {
-	resp, err := c.HTTP.Post(c.Base+"/api/v1/daemon/upgrade", "application/json", strings.NewReader("{}"))
+func (c *Client) UpgradeDaemon(exe string) error {
+	body, err := json.Marshal(map[string]string{"exe": exe})
+	if err != nil {
+		return err
+	}
+	resp, err := c.HTTP.Post(c.Base+"/api/v1/daemon/upgrade", "application/json", bytes.NewReader(body))
 	if err != nil {
 		return nil
 	}

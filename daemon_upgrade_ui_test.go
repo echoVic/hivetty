@@ -23,8 +23,10 @@ type fakeDaemon struct {
 	handoff     int
 	exeChanged  bool
 	upgrades    int
-	upgradeErr  string // 非空时升级请求返回这个错误
-	upgradeTo   string // 升级请求成功后报的版本
+	upgradeErr  string   // 非空时升级请求返回这个错误
+	upgradeTo   string   // 升级请求成功后报的版本
+	exe         string   // health 里报的程序路径；空表示不报（0.5.0 及更早的 daemon）
+	upgradeExes []string // 每次升级请求里界面要求换成的程序
 	closedTerms int
 	keptClosed  []string // 以「保留 Worktree」方式关闭的工作区
 }
@@ -34,18 +36,26 @@ func (f *fakeDaemon) serve(t *testing.T) *httptest.Server {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "repo": "/tmp/demo-repo", "version": f.version, "handoff": f.handoff, "exe_changed": f.exeChanged})
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "repo": "/tmp/demo-repo", "version": f.version, "handoff": f.handoff, "exe_changed": f.exeChanged, "exe": f.exe})
 	})
 	mux.HandleFunc("POST /api/v1/daemon/upgrade", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.upgrades++
+		var body struct {
+			Exe string `json:"exe"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.upgradeExes = append(f.upgradeExes, body.Exe)
 		if f.upgradeErr != "" {
 			http.Error(w, f.upgradeErr, http.StatusInternalServerError)
 			return
 		}
 		f.version = f.upgradeTo
 		f.exeChanged = false
+		if f.exe != "" && body.Exe != "" {
+			f.exe = body.Exe
+		}
 	})
 	mux.HandleFunc("DELETE /api/v1/workspaces/{wid}", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -352,5 +362,111 @@ func TestDirtyWorktreeDialogOffersCloseKeepingWorktree(t *testing.T) {
 	}
 	if len(fd.keptClosed) != 1 || fd.keptClosed[0] != "s-1" {
 		t.Fatalf("应以保留 Worktree 的方式关闭 s-1，实际 %v", fd.keptClosed)
+	}
+}
+
+func (f *fakeDaemon) upgradeCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.upgrades
+}
+
+// 升级时让 daemon 换成这个应用自己的程序：daemon 可能是从另一份 Hivetty（开发构建、旧位置）启动的。
+func TestDaemonUpgradeAsksForAppsOwnProgram(t *testing.T) {
+	own, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fd := &fakeDaemon{version: "0.0.1", handoff: 1, upgradeTo: applicationVersion(), exe: "/elsewhere/Hivetty.app/Contents/MacOS/Hivetty"}
+	srv := fd.serve(t)
+	a := newTestWorkbench()
+	a.cli = client.New(srv.URL)
+	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+	tt := ui.NewTester(a.view, 1100, 700)
+
+	a.daemonConnected(client.HealthInfo{Version: "0.0.1", Handoff: 1, Exe: fd.exe})
+	waitUpgradeDone(t, a, tt)
+	if len(fd.upgradeExes) != 1 || !sameExecutable(fd.upgradeExes[0], own) {
+		t.Fatalf("升级请求应带上应用自己的程序 %q，实际 %q", own, fd.upgradeExes)
+	}
+	if a.daemonOutdated() || !sameExecutable(a.daemonExe, own) {
+		t.Fatalf("升级后 daemon 应是应用自己的程序：落后=%v 路径=%q", a.daemonOutdated(), a.daemonExe)
+	}
+}
+
+// 旧 daemon 不认升级请求里的程序路径，只会换回自己启动时的那一份。交接成功了版本却还不对，
+// 说明那一份不是这个版本：重试没有用，要说明原因、改为提供重启，也不在重连时再自动试。
+func TestHandoffOntoAnotherCopyOffersRestart(t *testing.T) {
+	old := daemonUpgradeWait
+	daemonUpgradeWait = 300 * time.Millisecond
+	t.Cleanup(func() { daemonUpgradeWait = old })
+
+	fd := &fakeDaemon{version: "0.0.1", handoff: 1, upgradeTo: "0.0.2"}
+	srv := fd.serve(t)
+	a := newTestWorkbench()
+	a.cli = client.New(srv.URL)
+	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+	tt := ui.NewTester(a.view, 1100, 700)
+
+	a.daemonConnected(client.HealthInfo{Version: "0.0.1", Handoff: 1})
+	waitUpgradeDone(t, a, tt)
+	if fd.upgradeCount() != 1 {
+		t.Fatalf("应先试一次不中断会话的升级，实际 %d 次", fd.upgradeCount())
+	}
+	if a.daemonVersion != "0.0.2" {
+		t.Fatalf("界面应记下 daemon 现在的版本，实际 %q", a.daemonVersion)
+	}
+	if !a.daemonOutdated() || !a.daemonUpgradeOpen {
+		t.Fatalf("仍落后时应弹窗：落后=%v 弹窗=%v", a.daemonOutdated(), a.daemonUpgradeOpen)
+	}
+	a.publish()
+	tt.Frame()
+	text := strings.Join(tt.Texts(), "\n")
+	if !strings.Contains(text, "v0.0.2") || !strings.Contains(text, "另一份 Hivetty") || !tt.HasText("重启 daemon") {
+		t.Fatalf("弹窗应说明 daemon 来自另一份程序、只能重启，文本: %q", tt.Texts())
+	}
+
+	// 重连（比如窗口重开）时不再自动交接，只提示重启。
+	a.daemonUpgradeOpen = false
+	a.daemonConnected(client.HealthInfo{Version: "0.0.2", Handoff: 1})
+	if a.daemonUpgrading || fd.upgradeCount() != 1 || !a.daemonUpgradeOpen {
+		t.Fatalf("重连时不应再自动交接：升级中=%v 请求=%d 弹窗=%v", a.daemonUpgrading, fd.upgradeCount(), a.daemonUpgradeOpen)
+	}
+
+	// 换了一个 daemon 进程（重启过）之后，按新的情况重新判断。
+	a.daemonUpgradeOpen = false
+	a.daemonConnected(client.HealthInfo{Version: "0.0.2", Handoff: 1, PID: 4242})
+	waitUpgradeDone(t, a, tt)
+	if fd.upgradeCount() != 2 {
+		t.Fatalf("新的 daemon 进程应重新尝试不中断会话的升级，实际 %d 次", fd.upgradeCount())
+	}
+}
+
+// daemon 拒绝交接时，重连不再自动重试，避免每次连上都报一次错。
+func TestRefusedUpgradeIsNotRetriedOnReconnect(t *testing.T) {
+	fd := &fakeDaemon{version: "0.0.1", handoff: 1, upgradeErr: "终端 ws-1/agent 无法交接"}
+	srv := fd.serve(t)
+	a := newTestWorkbench()
+	a.cli = client.New(srv.URL)
+	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+	tt := ui.NewTester(a.view, 1100, 700)
+
+	a.daemonConnected(client.HealthInfo{Version: "0.0.1", Handoff: 1})
+	waitUpgradeDone(t, a, tt)
+	a.daemonConnected(client.HealthInfo{Version: "0.0.1", Handoff: 1})
+	if a.daemonUpgrading || fd.upgradeCount() != 1 {
+		t.Fatalf("被拒绝过的升级不应在重连时自动重试：升级中=%v 请求=%d", a.daemonUpgrading, fd.upgradeCount())
+	}
+	if !a.daemonOutdated() {
+		t.Fatalf("仍应保留升级入口")
+	}
+	// 用户手动点升级仍会再试（不需要重启）。
+	a.publish()
+	tt.Frame()
+	if err := tt.Click("升级 daemon"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText("升级后台 daemon") {
+		t.Fatalf("手动升级仍走不中断会话的升级，文本: %q", tt.Texts())
 	}
 }

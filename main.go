@@ -213,11 +213,17 @@ type app struct {
 	langChoice string
 
 	daemonChecked     bool
+	daemonPID         int
 	daemonVersion     string
 	daemonHandoff     int
 	daemonExeChanged  bool
+	daemonExe         string // daemon 运行的程序；旧 daemon 不报，为空
 	daemonUpgrading   bool
 	daemonUpgradeOpen bool
+	// daemonNeedsRestart：交接做完了 daemon 还不是应用的版本（它是从另一份 Hivetty 启动的），只能重启。
+	// daemonUpgradeFailed：这个 daemon 进程升级失败过，连上时不再自动重试。换了 daemon 进程就清掉。
+	daemonNeedsRestart  bool
+	daemonUpgradeFailed bool
 
 	// 脏 Worktree 归档警告弹窗
 	dirtyArchiveOpen bool

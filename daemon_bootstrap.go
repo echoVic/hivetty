@@ -366,12 +366,12 @@ func runDaemonMode(addr, repoFlag string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	upgrades := make(chan chan error)
+	upgrades := make(chan daemonUpgradeRequest)
 	exeAtStart := statOwnExecutable()
 	server.SetHealthInfo(func() map[string]any {
 		return map[string]any{
 			"version": applicationVersion(), "handoff": engine.HandoffVersion, "pid": os.Getpid(),
-			"exe_changed": exeAtStart.changed(),
+			"exe_changed": exeAtStart.changed(), "exe": exeAtStart.path,
 		}
 	})
 	routes := append(remoteRoutes(ctx, wm, listenAddr), daemonUpgradeRoute(upgrades))
@@ -397,11 +397,11 @@ func runDaemonMode(addr, repoFlag string) error {
 			return srv.Shutdown(shutCtx)
 		case err := <-errCh:
 			return err
-		case reply := <-upgrades:
+		case req := <-upgrades:
 			// 成功时本进程已被新程序替换，不会走到下一行。
-			err := execNewDaemon(wm, ln, listenAddr)
+			err := execNewDaemon(wm, ln, listenAddr, req.exe)
 			log.Printf("hivettyd: 升级交接没有成功，继续运行: %v", err)
-			reply <- err
+			req.reply <- err
 		}
 	}
 }

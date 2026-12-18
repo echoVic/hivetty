@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -23,6 +25,10 @@ import (
 // 而是冻结所有终端、把状态写进一个交接文件，然后原地 exec 成磁盘上的新程序：
 // 进程号不变（launchd 任务照旧），PTY 和监听端口的 fd 留给新程序，终端里的进程不受影响。
 // 新程序启动时发现交接文件，就把终端接回来而不是重新启动它们（见 engine.DaemonHandoff）。
+//
+// 换成哪个程序由界面决定：界面在请求里带上它自己的程序路径。daemon 可能是从另一份 Hivetty
+// 启动的（开发构建、挪过位置的应用），换回自己启动时的那一份就永远到不了界面的版本。
+// 旧界面不带路径，这时换成 daemon 自己启动时的那一份。
 //
 // exec 之前的每一步失败都会撤销，daemon 照常运行；exec 之后新程序起不来才会丢会话，
 // 所以 exec 之前先让新程序自报一次它认的交接格式。
@@ -81,29 +87,67 @@ func daemonHandoffCheckLine() string {
 	return fmt.Sprintf("hivetty-handoff %d %s", engine.HandoffVersion, applicationVersion())
 }
 
+// daemonUpgradeRequest 是一次升级请求。exe 是要换成的程序，空表示 daemon 自己启动时的那一份。
+type daemonUpgradeRequest struct {
+	exe   string
+	reply chan error
+}
+
 // daemonUpgradeRoute 挂上本机的升级入口。请求在交接失败时返回原因；
 // 交接成功时进程已被替换，连接直接断开。
-func daemonUpgradeRoute(upgrades chan<- chan error) func(*http.ServeMux) {
+func daemonUpgradeRoute(upgrades chan<- daemonUpgradeRequest) func(*http.ServeMux) {
 	return func(mux *http.ServeMux) {
 		mux.HandleFunc("POST /api/v1/daemon/upgrade", func(w http.ResponseWriter, r *http.Request) {
-			reply := make(chan error, 1)
+			// 浏览器发起的跨站请求一定带 Origin，本机的界面不带：网页不能让 daemon 换程序。
+			if r.Header.Get("Origin") != "" {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			var body struct {
+				Exe string `json:"exe"`
+			}
+			if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+				http.Error(w, "升级请求不是 JSON: "+err.Error(), http.StatusBadRequest)
+				return
+			}
+			if body.Exe != "" && !filepath.IsAbs(body.Exe) {
+				http.Error(w, "升级请求里的程序路径必须是绝对路径", http.StatusBadRequest)
+				return
+			}
+			req := daemonUpgradeRequest{exe: body.Exe, reply: make(chan error, 1)}
 			select {
-			case upgrades <- reply:
+			case upgrades <- req:
 			case <-r.Context().Done():
 				return
 			}
-			if err := <-reply; err != nil {
+			if err := <-req.reply; err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 			}
 		})
 	}
 }
 
-// execNewDaemon 把本进程原地换成磁盘上的程序，终端和监听端口交给它。只在失败时返回。
-func execNewDaemon(wm *engine.WorkspaceManager, ln net.Listener, listenAddr string) error {
-	exe, err := os.Executable()
+// daemonUpgradeTarget 决定升级换成哪个程序：请求指定了就用它（必须是绝对路径），否则用本进程的程序。
+func daemonUpgradeTarget(exe string) (string, error) {
+	if exe == "" {
+		own, err := os.Executable()
+		if err != nil {
+			return "", fmt.Errorf("找不到程序自身的路径: %w", err)
+		}
+		return own, nil
+	}
+	if !filepath.IsAbs(exe) {
+		return "", fmt.Errorf("升级的目标程序必须是绝对路径: %s", exe)
+	}
+	return filepath.Clean(exe), nil
+}
+
+// execNewDaemon 把本进程原地换成 target 那个程序（空表示本进程自己的程序），终端和监听端口交给它。
+// 只在失败时返回。
+func execNewDaemon(wm *engine.WorkspaceManager, ln net.Listener, listenAddr, target string) error {
+	exe, err := daemonUpgradeTarget(target)
 	if err != nil {
-		return fmt.Errorf("找不到程序自身的路径: %w", err)
+		return err
 	}
 	if err := checkNewDaemon(exe); err != nil {
 		return err
@@ -166,12 +210,12 @@ func checkNewDaemon(exe string) error {
 	defer cancel()
 	out, err := exec.CommandContext(ctx, exe, "-daemon-handoff-check").Output()
 	if err != nil {
-		return fmt.Errorf("磁盘上的程序不支持升级交接（%s）: %v", exe, err)
+		return fmt.Errorf("目标程序不支持升级交接（%s）: %v", exe, err)
 	}
 	fields := strings.Fields(string(out))
 	want := fmt.Sprint(engine.HandoffVersion)
 	if len(fields) < 2 || fields[0] != "hivetty-handoff" || fields[1] != want {
-		return fmt.Errorf("磁盘上的程序认的交接格式是 %q，本进程是 %s，需要重启 daemon 才能升级", strings.TrimSpace(string(out)), want)
+		return fmt.Errorf("目标程序认的交接格式是 %q，本进程是 %s，需要重启 daemon 才能升级", strings.TrimSpace(string(out)), want)
 	}
 	return nil
 }
