@@ -2,6 +2,12 @@
 
 All notable changes to Hivetty will be documented in this file.
 
+## [0.5.2] - 2026-12-19
+
+### Fixed
+
+- **手机上正确显示「Mac 不在线」**：通过中继访问时，Mac 断开和中继的连接（关闭远程访问、修改中继设置或 daemon 退出）后，已打开的手机控制台有时显示「已断开，重连中…」，而不是「Mac 不在线，重试中…」。现在会稳定显示后者。中继不需要重新部署。
+
 ## [0.5.1] - 2026-12-18
 
 ### Fixed
