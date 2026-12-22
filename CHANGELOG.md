@@ -2,6 +2,15 @@
 
 All notable changes to Hivetty will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- **SSH 工作区显示远端 Agent 状态并发通知**：新版 Claude Code 在远端运行时，侧栏直接显示工作中、等确认和已完成，做完或等确认时发通知（开了手机推送也会收到），不用设置。Codex、旧版 Claude Code，或者在远端 tmux 里使用时，右键侧栏的 SSH 工作区选「接入远端 Agent 状态…」，Hivetty 会在那台机器的配置里加上 hook；Codex 只报完成。hook 只上报状态和工具名，不发送对话内容；原配置有备份，可以随时移除。
+- **SSH 工作区可以粘贴图片和文件**：粘贴截图、拖入文件，或从手机发图片时，先传到远端的 `~/.cache/hivetty/uploads`，再插入远端路径。一次最多 50 MB，一周后自动清理。
+
+接入 hook 和上传文件在后台连接远端，需要能用密钥或 Kerberos 免密登录。
+
 ## [0.5.3] - 2026-12-22
 
 ### Added

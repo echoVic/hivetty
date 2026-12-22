@@ -56,9 +56,6 @@ func TestSSHWorkspaceIgnoresRemotePathsAndSessions(t *testing.T) {
 	if _, err := m.Diff(w.ID); !errors.Is(err, ErrSSHUnsupported) {
 		t.Fatalf("Diff 应拒绝，实际 %v", err)
 	}
-	if err := m.Input(w.ID, "", InputRequest{Images: []string{"/tmp/a.png"}}); !errors.Is(err, ErrSSHUnsupported) {
-		t.Fatalf("图片应拒绝，实际 %v", err)
-	}
 	// 退出事件发出时，退出处理已经看过屏幕内容了。
 	events, unsub := m.SubscribeEvents()
 	defer unsub()

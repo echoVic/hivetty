@@ -152,6 +152,9 @@ func (m *WorkspaceManager) watchStateTransitions(stop <-chan struct{}) {
 							Data:        evData,
 						})
 					}
+					if changed && prev != "" {
+						m.notifySSHAgent(w, tm, cur, reason)
+					}
 				}
 			}
 		}

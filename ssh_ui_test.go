@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"github.com/echoVic/hivetty/client"
+	"github.com/echoVic/hivetty/engine"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 )
@@ -195,7 +198,7 @@ func TestRestoreSSHSession(t *testing.T) {
 	}
 }
 
-func TestSSHWorkspaceRefusesLocalFilePaste(t *testing.T) {
+func TestSSHPasteNeedsUpload(t *testing.T) {
 	files, err := transfer.FileData("/tmp/a.png")
 	if err != nil {
 		t.Fatal(err)
@@ -494,5 +497,85 @@ func TestNewWorkspaceTitleStaysOnOneLine(t *testing.T) {
 	title, ok := tt.Find("新建 Worktree / Agent 工作区")
 	if !ok || title.H > 24 {
 		t.Fatalf("标题换行了: ok=%v %+v", ok, title)
+	}
+}
+
+func TestSSHPasteUploadsAndInsertsRemotePaths(t *testing.T) {
+	a := newSSHTestWorkbench()
+	tt := ui.NewTester(a.view, 1240, 760)
+	var gotHost string
+	var gotPaths []string
+	a.sshUpload = func(_ context.Context, host string, paths []string) ([]string, error) {
+		gotHost, gotPaths = host, paths
+		return []string{"/home/me/a b.png", "/home/me/c.png"}, nil
+	}
+	pasted := make(chan string, 1)
+	a.uploadToSSH("s-ssh", []string{"/tmp/a b.png", "/tmp/c.png"}, func(s string) { pasted <- s })
+	deadline := time.Now().Add(3 * time.Second)
+	for len(pasted) == 0 && time.Now().Before(deadline) {
+		tt.Frame()
+		time.Sleep(5 * time.Millisecond)
+	}
+	if len(pasted) == 0 {
+		t.Fatal("没有粘贴")
+	}
+	if got := <-pasted; got != "'/home/me/a b.png' /home/me/c.png " || gotHost != "me@dev" || !slices.Equal(gotPaths, []string{"/tmp/a b.png", "/tmp/c.png"}) {
+		t.Errorf("粘贴 %q，上传 %s %v", got, gotHost, gotPaths)
+	}
+	a.sshUpload = func(context.Context, string, []string) ([]string, error) { return nil, errors.New("boom") }
+	a.uploadToSSH("s-ssh", []string{"/tmp/c.png"}, func(string) { t.Error("失败时不应粘贴") })
+	for deadline = time.Now().Add(3 * time.Second); !tt.HasText("上传失败") && time.Now().Before(deadline); {
+		tt.Frame()
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !tt.HasText("上传失败") {
+		t.Errorf("没有提示失败: %q", tt.Texts())
+	}
+}
+
+func TestSSHHooksAskBeforeChangingRemote(t *testing.T) {
+	a := newSSHTestWorkbench()
+	calls := make(chan bool, 2)
+	a.sshSetHooks = func(_ context.Context, host string, enable bool) (engine.SSHAgentHooks, error) {
+		if host != "me@dev" {
+			t.Errorf("host = %s", host)
+		}
+		calls <- enable
+		return engine.SSHAgentHooks{Claude: true, CodexCustom: true}, nil
+	}
+	tt := ui.NewTester(a.view, 1240, 760)
+	a.askSSHHooks("me@dev", true)
+	a.publish()
+	tt.Frame()
+	if !tt.HasText("在 me@dev 上接入 Agent 状态？") || len(calls) != 0 {
+		t.Fatalf("应先确认: %q", tt.Texts())
+	}
+	if err := tt.Click("接入"); err != nil {
+		t.Fatal(err)
+	}
+	want := sshHooksDone("me@dev", engine.SSHAgentHooks{Claude: true, CodexCustom: true})
+	for deadline := time.Now().Add(3 * time.Second); !tt.HasText(want) && time.Now().Before(deadline); {
+		tt.Frame()
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !tt.HasText(want) || !strings.Contains(want, "Claude Code") || !strings.Contains(want, "没有改动") || !<-calls || a.sshHooksBusy {
+		t.Errorf("没有显示结果: %q", tt.Texts())
+	}
+}
+
+func TestSSHHooksMenuOnlyOnSSHWorkspaces(t *testing.T) {
+	a := newSSHTestWorkbench()
+	tt := ui.NewTester(a.view, 1240, 760)
+	for card, want := range map[string]bool{"SSH · me@dev · ~/work": true, "feat/login": false} {
+		if err := tt.RightClick(card); err != nil {
+			t.Fatal(err)
+		}
+		menu := tt.Menu()
+		for _, item := range []string{"接入远端 Agent 状态…", "移除远端 Agent 状态…"} {
+			if len(menu) == 0 || slices.Contains(menu, item) != want {
+				t.Errorf("%s 的菜单 = %q", card, menu)
+			}
+		}
+		tt.CloseMenu()
 	}
 }

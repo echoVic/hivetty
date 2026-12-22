@@ -601,17 +601,27 @@ func (a *app) dialTermEntry(e *termEntry, wsDir string) {
 				return false
 			},
 			OnPaste: func(d transfer.Data) bool {
-				if pasteNeedsLocalFile(d) && a.refuseSSH(sid, tr("SSH 工作区暂不支持粘贴图片或文件")) {
+				paste := func(s string) {
+					if a.termViews[key] == e && e.term != nil {
+						e.term.Paste(s)
+					}
+				}
+				if isSSHWorkspace(a.findWorkspace(sid)) && pasteNeedsLocalFile(d) {
+					a.uploadToSSH(sid, pasteFiles(d), paste)
 					return true
 				}
-				return handleTerminalPaste(d, func(s string) {
+				return handleTerminalPaste(d, paste)
+			},
+			OnDrop: func(paths []string) bool {
+				if !isSSHWorkspace(a.findWorkspace(sid)) {
+					return false
+				}
+				a.uploadToSSH(sid, paths, func(s string) {
 					if a.termViews[key] == e && e.term != nil {
 						e.term.Paste(s)
 					}
 				})
-			},
-			OnDrop: func([]string) bool {
-				return a.refuseSSH(sid, tr("SSH 工作区暂不支持粘贴图片或文件"))
+				return true
 			},
 			OnTitle: func(title string) {
 				title = strings.TrimSpace(title)

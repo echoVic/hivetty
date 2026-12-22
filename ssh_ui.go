@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/echoVic/hivetty/client"
 	"github.com/echoVic/hivetty/engine"
@@ -42,6 +44,133 @@ func pasteNeedsLocalFile(d transfer.Data) bool {
 	}
 	png, err := d.Read(transfer.PNG)
 	return err == nil && len(png) > 0
+}
+
+// pasteFiles 取出剪贴板里的文件；只有图片时先存成临时 PNG。
+func pasteFiles(d transfer.Data) []string {
+	if files, err := d.Files(); err == nil && len(files) > 0 {
+		return files
+	}
+	png, err := d.Read(transfer.PNG)
+	if err != nil || len(png) == 0 {
+		return nil
+	}
+	path, err := saveClipboardPNG(pasteImageDir(), png)
+	if err != nil {
+		return nil
+	}
+	return []string{path}
+}
+
+// uploadToSSH 把本机文件传到远端，再把远端路径交给 paste。
+func (a *app) uploadToSSH(wid string, paths []string, paste func(string)) {
+	ws := a.findWorkspace(wid)
+	if ws == nil || len(paths) == 0 {
+		return
+	}
+	upload := a.sshUpload
+	if upload == nil {
+		upload = engine.UploadSSHFiles
+	}
+	host := ws.SSHHost
+	a.notify(trf("正在上传到 %s…", host))
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		remote, err := upload(ctx, host, paths)
+		a.update(func() {
+			if err != nil {
+				a.notifyErr(tr("上传失败"), err)
+				return
+			}
+			quoted := make([]string, len(remote))
+			for i, p := range remote {
+				quoted[i] = shellQuotePath(p)
+			}
+			paste(strings.Join(quoted, " ") + " ")
+		})
+	}()
+}
+
+func (a *app) askSSHHooks(host string, enable bool) {
+	if a.sshHooksBusy {
+		return
+	}
+	a.sshHooksHost, a.sshHooksEnable, a.sshHooksOpen = host, enable, true
+}
+
+// sshHooksAlert 在改动远端配置之前说明会改什么。
+func (a *app) sshHooksAlert() {
+	open := binding(a, &a.sshHooksOpen)
+	a.trackOverlay(&a.sshHooksOpen, func() {})
+	ui.Show(open.Get, func() {
+		title := func() string {
+			a.observe()
+			if a.sshHooksEnable {
+				return trf("在 %s 上接入 Agent 状态？", a.sshHooksHost)
+			}
+			return trf("从 %s 上移除 Agent 状态？", a.sshHooksHost)
+		}
+		message := func() string {
+			a.observe()
+			if a.sshHooksEnable {
+				return tr("新版 Claude Code 会自己上报状态，不用接入；Codex、旧版 Claude Code 或在远端 tmux 里使用时才需要。\n\n会在远端安装 ~/.hivetty/agent-status，并在 ~/.claude/settings.json 和 ~/.codex/config.toml 里加上调用它的 hook，原文件备份为 .hivetty-bak。只上报状态和工具名，不发送对话内容。需要能免密登录。")
+			}
+			return tr("会从远端的 ~/.claude/settings.json 和 ~/.codex/config.toml 里去掉 Hivetty 加的 hook，其余设置不变。")
+		}
+		action := tr("接入")
+		if !a.sshHooksEnable {
+			action = tr("移除")
+		}
+		ui.AlertDialog(open, title, message,
+			ui.AlertButton{Label: tr("取消")},
+			ui.AlertButton{Label: action, OnClick: onUI(a, a.applySSHHooks)},
+		)
+	})
+}
+
+func (a *app) applySSHHooks() {
+	set := a.sshSetHooks
+	if set == nil {
+		set = engine.SetSSHAgentHooks
+	}
+	host, enable := a.sshHooksHost, a.sshHooksEnable
+	a.sshHooksBusy = true
+	a.notify(trf("正在连接 %s…", host))
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		res, err := set(ctx, host, enable)
+		a.update(func() {
+			a.sshHooksBusy = false
+			switch {
+			case err != nil:
+				a.notifyErr(tr("修改远端 Agent 配置失败"), err)
+			case !enable:
+				a.notify(trf("已从 %s 上移除 Agent 状态", host))
+			default:
+				a.notify(sshHooksDone(host, res))
+			}
+		})
+	}()
+}
+
+func sshHooksDone(host string, res engine.SSHAgentHooks) string {
+	var names []string
+	if res.Claude {
+		names = append(names, "Claude Code")
+	}
+	if res.Codex {
+		names = append(names, "Codex")
+	}
+	if len(names) == 0 {
+		return trf("%s 的 Codex 已有自定义 notify，没有改动", host)
+	}
+	msg := trf("已在 %s 上接入 %s，新开的会话生效", host, strings.Join(names, " / "))
+	if res.CodexCustom {
+		msg += tr("；Codex 已有自定义 notify，没有改动")
+	}
+	return msg
 }
 
 // agentInstallWorkspace 是承载 Agent 安装、升级命令的工作区。命令针对这台 Mac，

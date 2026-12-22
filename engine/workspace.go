@@ -1189,6 +1189,10 @@ func (s *Workspace) DetectTerminalState(t *WorkspaceTerminal) (string, StateReas
 	cmdRunning, hasCmdDone, cmdExit, cmdDoneAt, cmdDur := t.PTY.CommandState()
 	progRoot, progSubs := t.PTY.ProgramStatus()
 
+	if s.Kind == WorkspaceKindSSH && sshAgentStatusStale(progRoot, lastIn, lastOut, now) {
+		t.PTY.ClearProgramStatus(progRoot.State)
+		progRoot = nil
+	}
 	if progRoot != nil {
 		if (progRoot.State == AgentStateDone || progRoot.State == AgentStateError) &&
 			!lastIn.IsZero() && lastIn.After(progRoot.UpdatedAt) &&

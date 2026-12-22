@@ -196,17 +196,19 @@ func (m *WorkspaceManager) Input(wid, tid string, req InputRequest) error {
 	if err != nil {
 		return err
 	}
-	if len(req.Images) > 0 { // 图片是本机路径，远端读不到
-		if err := s.RequireLocal(); err != nil {
-			return err
-		}
-	}
 	term, err := s.Terminal(tid)
 	if err != nil {
 		return err
 	}
 	if exited, _ := term.PTY.Exited(); exited {
 		return fmt.Errorf("终端 %s/%s 已退出", s.ID, term.ID)
+	}
+	if len(req.Images) > 0 && s.Kind == WorkspaceKindSSH { // 图片是本机路径，先传到远端
+		ctx, cancel := context.WithTimeout(context.Background(), sshInputUploadTimeout)
+		defer cancel()
+		if req.Images, err = UploadSSHFiles(ctx, s.SSHHost, req.Images); err != nil {
+			return err
+		}
 	}
 	if req.Interrupt {
 		if err := term.PTY.Interrupt(); err != nil {
