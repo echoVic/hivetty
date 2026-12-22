@@ -183,6 +183,10 @@ type app struct {
 	fDirRepoRoot           string
 	fDirBaseBranch         string
 	fDirBranches           []string
+	fSSHHost               string
+	fRemoteDir             string
+	sshConfigHosts         []string // ~/.ssh/config 里的主机，每次打开弹窗时重新读
+	sshRecentHosts         []string // 最近成功创建过工作区的主机，新的在前
 
 	// 工作区重命名弹窗（⇧⌘R）
 	renameOpen bool

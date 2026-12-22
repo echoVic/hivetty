@@ -295,3 +295,204 @@ func TestSSHWorkspacePaletteHasNoDiffCommand(t *testing.T) {
 		}
 	}
 }
+
+func TestSSHHostSuggestions(t *testing.T) {
+	a := newTestWorkbench()
+	a.sshRecentHosts = []string{"me@old", "dev"}
+	a.sshConfigHosts = []string{"dev", "build", "b1", "b2", "b3", "b4", "b5", "b6"}
+	if got := a.sshHostSuggestions(""); len(got) != 8 || got[0] != "me@old" || got[1] != "dev" || got[2] != "build" {
+		t.Errorf("空输入: %q", got)
+	}
+	if got := a.sshHostSuggestions(" BUI "); !slices.Equal(got, []string{"build"}) {
+		t.Errorf("过滤: %q", got)
+	}
+}
+
+func TestRememberSSHHostPersists(t *testing.T) {
+	a := newTestWorkbench()
+	a.layoutPath = filepath.Join(t.TempDir(), "layout.json")
+	for _, h := range []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "5"} {
+		a.rememberSSHHost(h)
+	}
+	b := newTestWorkbench()
+	b.layoutPath = a.layoutPath
+	b.loadLayoutState()
+	want := []string{"5", "11", "10", "9", "8", "7", "6", "4", "3", "2"}
+	if !slices.Equal(b.sshRecentHosts, want) {
+		t.Fatalf("最近主机 = %q, want %q", b.sshRecentHosts, want)
+	}
+}
+
+func TestCreateSSHWorkspaceFromModal(t *testing.T) {
+	got := make(chan client.CreateWorkspaceRequest, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req client.CreateWorkspaceRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		got <- req
+		_ = json.NewEncoder(w).Encode(client.Workspace{ID: "s-new", Name: "dev", Kind: "ssh", SSHHost: req.SSHHost, Agent: "shell"})
+	}))
+	t.Cleanup(srv.Close)
+	a := newTestWorkbench()
+	a.cli = client.New(strings.TrimPrefix(srv.URL, "http://"))
+	a.sshConfigHosts = []string{"dev"}
+	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+	tt := ui.NewTester(a.view, 1100, 760)
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyN)
+	tt.Click("SSH 主机")
+	tt.Frame()
+	if a.fKind != 2 || !tt.HasText("远端目录（可选）") || tt.HasText("项目目录") || tt.HasText("初始 Prompt（可选）") {
+		t.Fatalf("SSH 表单异常: kind=%d %q", a.fKind, tt.Texts())
+	}
+	tt.Click("dev")
+	a.fRemoteDir = " ~/work "
+	a.submitNewWorkspace()
+
+	select {
+	case req := <-got:
+		if req.Kind != "ssh" || req.Agent != "shell" || req.SSHHost != "dev" || req.RemoteDir != "~/work" || req.Dir != "" {
+			t.Fatalf("请求异常: %+v", req)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("没有发出创建请求")
+	}
+	for i := 0; i < 100 && a.createOpen; i++ {
+		time.Sleep(10 * time.Millisecond)
+		tt.Frame()
+	}
+	if a.createOpen || a.selID != "s-new" || !slices.Equal(a.sshRecentHosts, []string{"dev"}) {
+		t.Fatalf("创建后状态异常: open=%v sel=%q recent=%q", a.createOpen, a.selID, a.sshRecentHosts)
+	}
+}
+
+func TestCreateSSHWorkspaceFailureKeepsModal(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "SSH 主机无效"})
+	}))
+	t.Cleanup(srv.Close)
+	a := newTestWorkbench()
+	a.cli = client.New(strings.TrimPrefix(srv.URL, "http://"))
+	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+	tt := ui.NewTester(a.view, 1100, 760)
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyN)
+	tt.Click("SSH 主机")
+	tt.Frame()
+	a.fSSHHost = "bad host"
+	a.submitNewWorkspace()
+	for i := 0; i < 500 && a.fErr == ""; i++ {
+		time.Sleep(10 * time.Millisecond)
+		tt.Frame()
+	}
+	tt.Frame()
+	if !a.createOpen || a.fErr != "SSH 主机无效" || !tt.HasText("SSH 主机无效") {
+		t.Fatalf("失败后弹窗应保留错误: open=%v err=%q %q", a.createOpen, a.fErr, tt.Texts())
+	}
+	if a.fSSHHost != "bad host" || len(a.sshRecentHosts) != 0 {
+		t.Fatalf("失败后状态异常: host=%q recent=%q", a.fSSHHost, a.sshRecentHosts)
+	}
+}
+
+func TestSSHSubmitDisabledWhileHostEmpty(t *testing.T) {
+	a := newTestWorkbench()
+	a.sshConfigHosts = []string{"build"}
+	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+	tt := ui.NewTester(a.view, 1100, 760)
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyN)
+	tt.Click("SSH 主机")
+	check := func(disabled bool) {
+		t.Helper()
+		tt.Frame()
+		button, ok := tt.AccessByRole(ui.RoleButton, "创建并进入终端")
+		if !ok || button.Disabled != disabled {
+			t.Fatalf("host=%q: ok=%v Disabled=%v", a.fSSHHost, ok, button.Disabled)
+		}
+	}
+	check(true)
+	onUI(a, func() { a.fSSHHost = "  " })()
+	check(true)
+	tt.Click("build")
+	check(false)
+}
+
+func TestSSHModeSwitchBackRestoresFields(t *testing.T) {
+	a := newTestWorkbench()
+	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+	tt := ui.NewTester(a.view, 1100, 760)
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyN)
+	for _, mode := range []string{"本地目录", "Worktree 隔离"} {
+		tt.Click("SSH 主机")
+		tt.Frame()
+		tt.Click(mode)
+		tt.Frame()
+		for _, want := range []string{"项目目录", "Agent / 终端", "初始 Prompt（可选）", "✓ Git 仓库（默认分支 main）"} {
+			if !tt.HasText(want) {
+				t.Errorf("%s: 缺少 %q: %q", mode, want, tt.Texts())
+			}
+		}
+		if tt.HasText("远端目录（可选）") {
+			t.Errorf("%s: 还显示着 SSH 字段", mode)
+		}
+	}
+	// 重新打开弹窗回到默认模式。
+	tt.Click("SSH 主机")
+	tt.Click("取消")
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyN)
+	if a.fKind != 0 {
+		t.Errorf("重开后 kind = %d", a.fKind)
+	}
+}
+
+// 表单各字段之间的间距一致，没有主机建议时也不能多出空白。
+func TestSSHFormSpacing(t *testing.T) {
+	for _, hosts := range [][]string{nil, {"build"}} {
+		a := newTestWorkbench()
+		a.sshConfigHosts = hosts
+		attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+		tt := ui.NewTester(a.view, 1100, 760)
+		tt.Key(ui.Cmd|ui.Shift, ui.KeyN)
+		tt.Click("SSH 主机")
+		tt.Frame()
+		find := func(role ui.AccessRole, name string) ui.Rect {
+			t.Helper()
+			info, ok := tt.AccessByRole(role, name)
+			if !ok {
+				t.Fatalf("找不到 %q: %+v", name, tt.AccessAll())
+			}
+			return info.Bounds
+		}
+		caption := func(text string) ui.Rect {
+			t.Helper()
+			r, ok := tt.Find(text)
+			if !ok {
+				t.Fatalf("找不到 %q: %q", text, tt.Texts())
+			}
+			return r
+		}
+		above := find(ui.RoleTextField, "主机")
+		if len(hosts) > 0 {
+			chip := find(ui.RoleButton, "build")
+			if gap := chip.Y - (above.Y + above.H); gap != 6 {
+				t.Errorf("主机输入框到建议 = %v", gap)
+			}
+			above = chip
+		}
+		dir := find(ui.RoleTextField, "远端目录（可选）")
+		name := caption("名称（可选）")
+		if first, second := caption("远端目录（可选）").Y-(above.Y+above.H), name.Y-(dir.Y+dir.H); first != 12 || second != 12 {
+			t.Errorf("hosts=%q: 字段间距 = %v, %v，应为 12", hosts, first, second)
+		}
+	}
+}
+
+// 加了第三个模式后，弹窗标题仍应排在一行里。
+func TestNewWorkspaceTitleStaysOnOneLine(t *testing.T) {
+	a := newTestWorkbench()
+	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+	tt := ui.NewTester(a.view, 1100, 760)
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyN)
+	tt.Frame()
+	title, ok := tt.Find("新建 Worktree / Agent 工作区")
+	if !ok || title.H > 24 {
+		t.Fatalf("标题换行了: ok=%v %+v", ok, title)
+	}
+}

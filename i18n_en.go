@@ -299,8 +299,16 @@ var enMessages = map[string]string{
 	"刷新 ":    "Refresh ",
 	"Worktree 有未提交改动，无法归档": "The worktree has uncommitted changes and cannot be archived",
 
-	"SSH 工作区暂不支持粘贴图片或文件": "SSH workspaces can't take pasted images or files yet",
-	"SSH 工作区暂不支持 Diff":   "SSH workspaces don't support diffs yet",
+	"SSH 工作区暂不支持粘贴图片或文件":                  "SSH workspaces can't take pasted images or files yet",
+	"SSH 工作区暂不支持 Diff":                    "SSH workspaces don't support diffs yet",
+	"SSH 主机":                              "SSH host",
+	"请填写 SSH 主机":                          "Enter an SSH host",
+	"主机":                                  "Host",
+	"~/.ssh/config 里的主机，或 user@host:port": "A host from ~/.ssh/config, or user@host:port",
+	"远端目录（可选）":                            "Remote folder (optional)",
+	"留空进入远端家目录":                           "Leave empty for the remote home folder",
+	"留空用主机名":                              "Leave empty to use the host name",
+	"用系统 ssh 连接，密码等在终端里输入":                "Connects with the system ssh; enter passwords in the terminal",
 
 	"查看 Diff 评审":                  "Open diff review",
 	"切换工作区栏":                      "Toggle workspace sidebar",

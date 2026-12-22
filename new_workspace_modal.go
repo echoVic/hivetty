@@ -42,6 +42,7 @@ func (a *app) openCreate() {
 	if a.fAgent == "" {
 		a.fAgent = a.defaultModalAgent()
 	}
+	a.loadSSHConfigHosts()
 }
 
 func (a *app) openCreateWithAgent(agent string) {
@@ -232,6 +233,10 @@ func agentChipLabel(ag client.Agent) string {
 }
 
 func (a *app) submitNewWorkspace() {
+	if a.fKind == createKindSSH {
+		a.submitSSHWorkspace()
+		return
+	}
 	agName := parseAgentOption(a.fAgent)
 	if agName == "" {
 		a.fErr = tr("请选择一个 Agent 或 Shell")
@@ -316,6 +321,9 @@ func (a *app) newWorkspaceModal(_ *ui.Theme) {
 	branch := binding(a, &a.fBranch)
 	prompt := binding(a, &a.fPrompt)
 	errText := binding(a, &a.fErr)
+	sshHost := binding(a, &a.fSSHHost)
+	remoteDir := binding(a, &a.fRemoteDir)
+	isSSH := func() bool { return kind.Get() == createKindSSH }
 	muted := s.TextColor(s.Palette.TextMuted)
 	close := func() { a.createOpen = false }
 	a.trackOverlay(&a.createOpen, a.invalidateModalDirProbe)
@@ -332,55 +340,57 @@ func (a *app) newWorkspaceModal(_ *ui.Theme) {
 		return "main"
 	}
 	ui.Dialog(open, func(panel ui.Element) {
-		a.styleFormDialog(panel, func() float32 { return 540 })
+		a.styleFormDialog(panel, func() float32 { return 640 })
 		ui.Row().Style(s.Width(s.Fill), s.Padding(14, 18, 12, 18), s.Gap(10), s.Align(s.Center), s.BorderColor(s.Palette.Border), s.BorderWidth(0, 0, 1, 0)).Children(func() {
 			ui.Text(a.localeText("新建 Worktree / Agent 工作区")).Style(s.FontSize(15), s.FontWeight(s.Weight(uiWeightSemibold)), s.Grow(1))
-			reactiveSegmented(kind, false, a.localeText("Worktree 隔离"), a.localeText("本地目录")).Key("ns-kind").Label(a.localeText("工作区模式")).OnChange(onUI(a, func() {}))
+			reactiveSegmented(kind, false, a.localeText("Worktree 隔离"), a.localeText("本地目录"), a.localeText("SSH 主机")).Key("ns-kind").Label(a.localeText("工作区模式")).OnChange(onUI(a, func() {}))
 			a.formCloseButton("ns-close", "关闭", "关闭 (Esc)", close)
 		})
 		ui.Column().Style(s.Width(s.Fill), s.Padding(14, 18, 14, 18), s.Gap(12)).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-				var caption ui.Element
-				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-					caption = ui.Text(a.localeText("项目目录")).Style(s.FontSize(12), s.FontWeight(s.Weight(uiWeightMedium)), muted)
-					ui.Spacer()
-					ui.Text(func() string {
-						a.observe()
-						switch {
-						case a.fDirProbing != "":
-							return tr("检测中…")
-						case a.fDirChecked == "":
-							return ""
-						case !a.fDirIsGit:
-							return tr("非 Git 目录 · 仅本地模式")
-						}
-						cleanDir := a.modalDir(dir.Get())
-						if a.fDirRepoRoot != "" && a.fDirRepoRoot != cleanDir {
-							if resolved, err := filepath.EvalSymlinks(cleanDir); err != nil || a.fDirRepoRoot != resolved {
-								return trf("✓ Git 仓库（主仓库 %s · %s）", a.shortHomePath(a.fDirRepoRoot), baseName())
+			ui.Show(isSSH, func() { a.sshWorkspaceFields(sshHost, remoteDir) }, func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+					var caption ui.Element
+					ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+						caption = ui.Text(a.localeText("项目目录")).Style(s.FontSize(12), s.FontWeight(s.Weight(uiWeightMedium)), muted)
+						ui.Spacer()
+						ui.Text(func() string {
+							a.observe()
+							switch {
+							case a.fDirProbing != "":
+								return tr("检测中…")
+							case a.fDirChecked == "":
+								return ""
+							case !a.fDirIsGit:
+								return tr("非 Git 目录 · 仅本地模式")
 							}
-						}
-						return trf("✓ Git 仓库（默认分支 %s）", baseName())
-					}).Style(s.FontSize(11), s.SingleLine(true), s.TextColor(func() s.Color {
-						a.observe()
-						if a.fDirProbing != "" || a.fDirChecked == "" {
-							return s.Palette.TextMuted
-						}
-						if a.fDirIsGit {
-							return s.Hex(a.dialogPalette().Success)
-						}
-						return s.Hex(a.dialogPalette().Warn)
-					}))
+							cleanDir := a.modalDir(dir.Get())
+							if a.fDirRepoRoot != "" && a.fDirRepoRoot != cleanDir {
+								if resolved, err := filepath.EvalSymlinks(cleanDir); err != nil || a.fDirRepoRoot != resolved {
+									return trf("✓ Git 仓库（主仓库 %s · %s）", a.shortHomePath(a.fDirRepoRoot), baseName())
+								}
+							}
+							return trf("✓ Git 仓库（默认分支 %s）", baseName())
+						}).Style(s.FontSize(11), s.SingleLine(true), s.TextColor(func() s.Color {
+							a.observe()
+							if a.fDirProbing != "" || a.fDirChecked == "" {
+								return s.Palette.TextMuted
+							}
+							if a.fDirIsGit {
+								return s.Hex(a.dialogPalette().Success)
+							}
+							return s.Hex(a.dialogPalette().Warn)
+						}))
+					})
+					ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+						ui.TextInput(dir).Placeholder(func() string { a.observe(); return a.repoDir }).OnChange(onUI(a, func() {
+							a.invalidateModalDirProbe()
+							a.probeModalDir(a.fDir)
+						})).Key("ns-dir").LabelledBy(caption).Style(s.Grow(1))
+						ui.Button(a.localeText("选择目录…")).Key("ns-browse").Style(s.Height(30), s.Radius(radiusSm), s.FontSize(12)).OnClick(onUI(a, a.pickModalDirectory))
+					})
 				})
-				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-					ui.TextInput(dir).Placeholder(func() string { a.observe(); return a.repoDir }).OnChange(onUI(a, func() {
-						a.invalidateModalDirProbe()
-						a.probeModalDir(a.fDir)
-					})).Key("ns-dir").LabelledBy(caption).Style(s.Grow(1))
-					ui.Button(a.localeText("选择目录…")).Key("ns-browse").Style(s.Height(30), s.Radius(radiusSm), s.FontSize(12)).OnClick(onUI(a, a.pickModalDirectory))
-				})
+				a.workspaceAgentChips(agent)
 			})
-			a.workspaceAgentChips(agent)
 			ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Start)).Children(func() {
 				ui.Box().Style(s.Grow(1)).Children(func() {
 					reactiveField(a.localeText("名称（可选）"), func(caption ui.Element) {
@@ -388,6 +398,9 @@ func (a *app) newWorkspaceModal(_ *ui.Theme) {
 							a.observe()
 							if kind.Get() == 0 {
 								return tr("留空自动命名")
+							}
+							if isSSH() {
+								return tr("留空用主机名")
 							}
 							return tr("留空按目录自动命名")
 						}).Key("ns-name").AutoFocus().LabelledBy(caption).Style(s.Width(s.Fill))
@@ -412,9 +425,11 @@ func (a *app) newWorkspaceModal(_ *ui.Theme) {
 					})
 				})
 			})
-			reactiveField(a.localeText("初始 Prompt（可选）"), func(caption ui.Element) {
-				ui.TextArea(prompt).Placeholder(a.localeText("终端就绪后自动预填至输入框，不自动回车…")).Key("ns-prompt").LabelledBy(caption).
-					Style(s.Font(func() string { a.observe(); return a.codeFontFamily() }), s.FontSize(12), s.LineHeight(1.45), s.Height(64), s.Width(s.Fill))
+			ui.Show(func() bool { return !isSSH() }, func() {
+				reactiveField(a.localeText("初始 Prompt（可选）"), func(caption ui.Element) {
+					ui.TextArea(prompt).Placeholder(a.localeText("终端就绪后自动预填至输入框，不自动回车…")).Key("ns-prompt").LabelledBy(caption).
+						Style(s.Font(func() string { a.observe(); return a.codeFontFamily() }), s.FontSize(12), s.LineHeight(1.45), s.Height(64), s.Width(s.Fill))
+				})
 			})
 			ui.Show(func() bool { return errText.Get() != "" }, func() {
 				ui.Text(errText).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
@@ -424,6 +439,9 @@ func (a *app) newWorkspaceModal(_ *ui.Theme) {
 			s.Background(func() s.Color { a.observe(); return s.Hex(a.dialogPalette().SidebarBg) }), s.BorderColor(s.Palette.Border), s.BorderWidth(1, 0, 0, 0)).Children(func() {
 			ui.Text(func() string {
 				a.observe()
+				if isSSH() {
+					return tr("用系统 ssh 连接，密码等在终端里输入")
+				}
 				if kind.Get() != 0 {
 					return tr("⌘N 秒开本地终端 · Esc 关闭")
 				}
@@ -436,6 +454,9 @@ func (a *app) newWorkspaceModal(_ *ui.Theme) {
 			ui.Button(a.localeText("取消")).Key("ns-cancel").OnClick(onUI(a, close))
 			ui.PrimaryButton(a.localeText("创建并进入终端")).Key("ns-submit").Disabled(func() bool {
 				a.observe()
+				if isSSH() {
+					return strings.TrimSpace(sshHost.Get()) == ""
+				}
 				return kind.Get() == 0 && a.fDirChecked != "" && !a.fDirIsGit
 			}).OnClick(onUI(a, a.submitNewWorkspace))
 		})
