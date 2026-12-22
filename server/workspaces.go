@@ -56,6 +56,8 @@ type WorkspaceJSON struct {
 	DiffDel        int                           `json:"diff_del,omitempty"`
 	DiffFiles      int                           `json:"diff_files,omitempty"`
 	Dir            string                        `json:"dir"`
+	SSHHost        string                        `json:"ssh_host,omitempty"`
+	RemoteDir      string                        `json:"remote_dir,omitempty"`
 	Cwd            string                        `json:"cwd,omitempty"`
 	DirEntries     []engine.DirEntry             `json:"dir_entries,omitempty"`
 	Ports          []int                         `json:"ports,omitempty"`
@@ -100,7 +102,7 @@ func ToWorkspaceJSON(w *engine.Workspace) WorkspaceJSON {
 	out := WorkspaceJSON{
 		ID: info.ID, Name: info.Name, Branch: info.Branch, BaseBranch: info.BaseBranch, RepoRoot: info.RepoRoot, Dirty: info.Dirty,
 		DiffAdd: info.DiffAdd, DiffDel: info.DiffDel, DiffFiles: info.DiffFiles,
-		Dir: info.Dir, Cwd: info.Cwd, DirEntries: info.DirEntries,
+		Dir: info.Dir, SSHHost: info.SSHHost, RemoteDir: info.RemoteDir, Cwd: info.Cwd, DirEntries: info.DirEntries,
 		Ports: info.Ports, StatusText: info.StatusText,
 		UnreadCount: info.UnreadCount, LastNotify: info.LastNotify,
 		Agent: info.Agent, Alive: info.Alive, ExitCode: info.ExitCode, Kind: info.Kind, Epoch: info.Epoch,
@@ -125,6 +127,18 @@ func AddWorkspaceRoutes(mux *http.ServeMux, wm *engine.WorkspaceManager) {
 		ws, err := wm.Get(r.PathValue("wid"))
 		if err != nil {
 			writeErr(w, http.StatusNotFound, err)
+			return nil, false
+		}
+		return ws, true
+	}
+	// localWorkspace 与 workspace 相同，但拒绝没有本机目录的 SSH 工作区。
+	localWorkspace := func(w http.ResponseWriter, r *http.Request) (*engine.Workspace, bool) {
+		ws, ok := workspace(w, r)
+		if !ok {
+			return nil, false
+		}
+		if err := ws.RequireLocal(); err != nil {
+			writeErr(w, http.StatusConflict, err)
 			return nil, false
 		}
 		return ws, true
@@ -168,6 +182,8 @@ func AddWorkspaceRoutes(mux *http.ServeMux, wm *engine.WorkspaceManager) {
 			Dir             string `json:"dir"`
 			ResumeSessionID string `json:"resume_session_id"`
 			ResumeAgent     string `json:"resume_agent"`
+			SSHHost         string `json:"ssh_host,omitempty"`
+			RemoteDir       string `json:"remote_dir,omitempty"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("body 必须为 JSON: %w", err))
@@ -207,6 +223,7 @@ func AddWorkspaceRoutes(mux *http.ServeMux, wm *engine.WorkspaceManager) {
 		ws, err := wm.Create(engine.CreateWorkspaceRequest{
 			Name: body.Name, Agent: body.Agent, Branch: body.Branch, BaseBranch: body.BaseBranch, Prompt: body.Prompt, Kind: body.Kind, Dir: body.Dir,
 			ResumeSessionID: body.ResumeSessionID, ResumeAgent: body.ResumeAgent,
+			SSHHost: body.SSHHost, RemoteDir: body.RemoteDir,
 		})
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
@@ -625,7 +642,7 @@ func AddWorkspaceRoutes(mux *http.ServeMux, wm *engine.WorkspaceManager) {
 	})
 
 	mux.HandleFunc("GET "+prefix+"/{wid}/diff", func(w http.ResponseWriter, r *http.Request) {
-		ws, ok := workspace(w, r)
+		ws, ok := localWorkspace(w, r)
 		if !ok {
 			return
 		}
@@ -683,7 +700,7 @@ func AddWorkspaceRoutes(mux *http.ServeMux, wm *engine.WorkspaceManager) {
 	})
 
 	mux.HandleFunc("POST "+prefix+"/{wid}/merge", func(w http.ResponseWriter, r *http.Request) {
-		ws, ok := workspace(w, r)
+		ws, ok := localWorkspace(w, r)
 		if !ok {
 			return
 		}
@@ -704,7 +721,7 @@ func AddWorkspaceRoutes(mux *http.ServeMux, wm *engine.WorkspaceManager) {
 	})
 
 	mux.HandleFunc("POST "+prefix+"/{wid}/diff/revert-hunk", func(w http.ResponseWriter, r *http.Request) {
-		ws, ok := workspace(w, r)
+		ws, ok := localWorkspace(w, r)
 		if !ok {
 			return
 		}
@@ -725,7 +742,7 @@ func AddWorkspaceRoutes(mux *http.ServeMux, wm *engine.WorkspaceManager) {
 	})
 
 	mux.HandleFunc("POST "+prefix+"/{wid}/git/commit", func(w http.ResponseWriter, r *http.Request) {
-		ws, ok := workspace(w, r)
+		ws, ok := localWorkspace(w, r)
 		if !ok {
 			return
 		}
@@ -749,7 +766,7 @@ func AddWorkspaceRoutes(mux *http.ServeMux, wm *engine.WorkspaceManager) {
 	})
 
 	mux.HandleFunc("GET "+prefix+"/{wid}/git/pr", func(w http.ResponseWriter, r *http.Request) {
-		ws, ok := workspace(w, r)
+		ws, ok := localWorkspace(w, r)
 		if !ok {
 			return
 		}
@@ -763,7 +780,7 @@ func AddWorkspaceRoutes(mux *http.ServeMux, wm *engine.WorkspaceManager) {
 	})
 
 	mux.HandleFunc("POST "+prefix+"/{wid}/git/pr", func(w http.ResponseWriter, r *http.Request) {
-		ws, ok := workspace(w, r)
+		ws, ok := localWorkspace(w, r)
 		if !ok {
 			return
 		}

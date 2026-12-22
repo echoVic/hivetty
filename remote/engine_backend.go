@@ -125,22 +125,29 @@ func agentLabel(name string) string {
 func (b *EngineBackend) summarize(ws *engine.Workspace) (WorkspaceSummary, engine.WorkspaceInfo, string, *engine.PermissionRequest) {
 	info := ws.Info()
 	lastMsg, perm := ws.AgentReply()
-	repo := info.RepoRoot
-	if repo == "" {
-		repo = info.Dir
-	}
 	last := firstLine(lastMsg, 120)
 	if last == "" && info.LastNotify != nil {
 		last = firstLine(info.LastNotify.Body, 120)
 	}
 	agent := workingAgent(info)
 	return WorkspaceSummary{
-		WID: info.ID, Name: info.Name, Repo: filepath.Base(repo), Branch: info.Branch,
+		WID: info.ID, Name: info.Name, Repo: summaryRepo(info), Branch: info.Branch,
 		Agent: agent, AgentLabel: agentLabel(agent),
 		State: info.AgentState, StateDetail: info.StateReason.Detail, StateAt: info.StateReason.At,
 		LastLine: last, DiffAdd: info.DiffAdd, DiffDel: info.DiffDel,
 		ReviewState: info.ReviewState, Alive: info.Alive,
 	}, info, lastMsg, perm
+}
+
+// summaryRepo 是手机上显示的仓库名；SSH 工作区显示主机。
+func summaryRepo(info engine.WorkspaceInfo) string {
+	if info.Kind == engine.WorkspaceKindSSH {
+		return "SSH · " + info.SSHHost
+	}
+	if info.RepoRoot != "" {
+		return filepath.Base(info.RepoRoot)
+	}
+	return filepath.Base(info.Dir)
 }
 
 func (b *EngineBackend) get(wid string) (*engine.Workspace, error) {
@@ -362,6 +369,9 @@ func (b *EngineBackend) Diff(wid string) (DiffView, error) {
 	ws, err := b.get(wid)
 	if err != nil {
 		return DiffView{}, err
+	}
+	if ws.RequireLocal() != nil {
+		return DiffView{Files: []DiffFileView{}}, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()

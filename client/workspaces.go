@@ -103,6 +103,8 @@ type Workspace struct {
 	DiffDel        int                    `json:"diff_del,omitempty"`
 	DiffFiles      int                    `json:"diff_files,omitempty"`
 	Dir            string                 `json:"dir"`
+	SSHHost        string                 `json:"ssh_host,omitempty"`
+	RemoteDir      string                 `json:"remote_dir,omitempty"`
 	Cwd            string                 `json:"cwd,omitempty"`
 	DirEntries     []DirEntry             `json:"dir_entries,omitempty"`
 	Ports          []int                  `json:"ports,omitempty"`
@@ -141,6 +143,8 @@ type CreateWorkspaceRequest struct {
 	Dir             string `json:"dir,omitempty"`
 	ResumeSessionID string `json:"resume_session_id,omitempty"`
 	ResumeAgent     string `json:"resume_agent,omitempty"`
+	SSHHost         string `json:"ssh_host,omitempty"`
+	RemoteDir       string `json:"remote_dir,omitempty"`
 }
 
 // PRStatus 描述工作区分支关联的 Pull Request 状态。

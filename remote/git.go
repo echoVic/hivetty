@@ -105,6 +105,9 @@ func (r *gitSnapshotReader) Read(p []byte) (int, error) {
 }
 
 func inspectGitTarget(ctx context.Context, ws *engine.Workspace) *gitTarget {
+	if ws.RequireLocal() != nil {
+		return nil
+	}
 	dir := ws.EffectiveDir()
 	root, err := gitRead(ctx, dir, "rev-parse", "--show-toplevel")
 	if err != nil || root == "" {
