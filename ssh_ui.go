@@ -437,14 +437,17 @@ func (a *app) submitSSHWorkspace() {
 	}()
 }
 
-func (a *app) sshWorkspaceFields(host, remoteDir *ui.Signal[string]) {
+func (a *app) sshWorkspaceFields(host, remoteDir *ui.Signal[string], focus bool) {
 	suggestions := func() []string {
 		a.observe()
 		return a.sshHostSuggestions(host.Get())
 	}
 	reactiveField(a.localeText("主机"), func(caption ui.Element) {
-		ui.TextInput(host).Placeholder(a.localeText("~/.ssh/config 里的主机，或 user@host:port")).
+		in := ui.TextInput(host).Placeholder(a.localeText("~/.ssh/config 里的主机，或 user@host:port")).
 			Key("ns-ssh-host").LabelledBy(caption).Style(s.Width(s.Fill))
+		if focus {
+			in.AutoFocus()
+		}
 		// 没有建议时不建这一行，空行也会占一份间距。
 		ui.Show(func() bool { return len(suggestions()) > 0 }, func() {
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {

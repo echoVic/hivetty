@@ -774,3 +774,75 @@ func TestSSHSidebarShowsRemoteBranch(t *testing.T) {
 		t.Error("采集失败应保留原来的数字")
 	}
 }
+
+func TestSSHEntryPoints(t *testing.T) {
+	const item = "连接 SSH 主机…"
+	a := newTestWorkbench()
+	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+	tt := ui.NewTester(a.view, 1240, 760)
+	opened := func(from string) {
+		t.Helper()
+		tt.Frame()
+		if !a.createOpen || a.fKind != createKindSSH || !tt.HasText("远端目录（可选）") {
+			t.Fatalf("%s 没有直接打开 SSH 表单: open=%v kind=%d", from, a.createOpen, a.fKind)
+		}
+		tt.Type("me@dev")
+		onUI(a, func() {
+			if a.fSSHHost != "me@dev" || a.fName != "" {
+				t.Errorf("%s 打开后光标应在主机上: host=%q name=%q", from, a.fSSHHost, a.fName)
+			}
+			a.fSSHHost, a.fName = "", ""
+		})()
+		onUI(a, func() { a.createOpen = false })()
+		tt.Frame()
+	}
+
+	if err := tt.Click("新建工作区选项"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click(item); err != nil {
+		t.Fatalf("箭头菜单: %v %q", err, tt.Texts())
+	}
+	opened("箭头菜单")
+
+	if err := tt.RightClick("新建工作区"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem(item); err != nil {
+		t.Fatalf("右键菜单: %v %q", err, tt.Menu())
+	}
+	opened("右键菜单")
+
+	found := false
+	for _, it := range a.paletteItems("ssh") {
+		if it.id == "cmd-new-ssh" {
+			found = true
+			onUI(a, it.run)()
+		}
+	}
+	if !found {
+		t.Fatal("命令面板搜 ssh 应能找到")
+	}
+	opened("命令面板")
+
+	// 上次开过 SSH，不影响 ⇧⌘N 的默认选项。
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyN)
+	tt.Frame()
+	if a.fKind == createKindSSH {
+		t.Error("⇧⌘N 不应停在 SSH")
+	}
+	tt.Type("task")
+	onUI(a, func() {
+		if a.fName != "task" {
+			t.Errorf("⇧⌘N 的光标仍应在名称上: %q", a.fName)
+		}
+		a.fName = ""
+	})()
+	onUI(a, func() { a.createOpen = false; a.workspaces, a.selID = nil, "" })()
+	tt.Frame()
+	if err := tt.Click(item); err != nil {
+		t.Fatalf("空白页: %v %q", err, tt.Texts())
+	}
+	opened("空白页")
+}

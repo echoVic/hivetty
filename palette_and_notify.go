@@ -112,6 +112,11 @@ func (a *app) paletteItems(query string) []paletteItem {
 			run: a.openCreate,
 		},
 		{
+			id: "cmd-new-ssh", kind: "command",
+			title: tr("连接 SSH 主机…"), subtitle: tr("登录开发机或虚拟机，新建 SSH 工作区"), shortcut: "",
+			run: a.openCreateSSH,
+		},
+		{
 			id: "cmd-split-h", kind: "command",
 			title: tr("左右分屏"), subtitle: tr("在当前窗格右侧拆分新终端"), shortcut: "⌘D",
 			run: func() { a.splitFocusedPane(splitHorizontal) },

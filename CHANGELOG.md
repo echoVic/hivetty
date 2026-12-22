@@ -2,6 +2,12 @@
 
 All notable changes to Hivetty will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- **SSH 入口更好找**：左下角「＋ Worktree」旁的箭头菜单、顶部「＋」的右键菜单、命令面板和没有工作区时的空白页，都加了「连接 SSH 主机…」，点开直接填主机。原来只能按 `⇧⌘N` 打开弹窗，再切到「SSH 主机」。
+
 ## [0.5.6] - 2026-12-22
 
 ### Added

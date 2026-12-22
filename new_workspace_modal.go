@@ -45,6 +45,19 @@ func (a *app) openCreate() {
 	a.loadSSHConfigHosts()
 }
 
+// openCreateSSH 打开同一个弹窗，直接停在「SSH 主机」。
+func (a *app) openCreateSSH() {
+	a.openCreate()
+	a.fKind = createKindSSH
+}
+
+// newWorkspaceMenu 是各处「新建」菜单共用的几种工作区。
+func (a *app) newWorkspaceMenu(m *ui.Menu) {
+	m.Item(tr("新建本地终端 (⌘N)")).OnClick(onUI(a, a.quickNewWorkspace))
+	m.Item(tr("新建 Worktree / Agent… (⇧⌘N)")).OnClick(onUI(a, a.openCreate))
+	m.Item(tr("连接 SSH 主机…")).OnClick(onUI(a, a.openCreateSSH))
+}
+
 func (a *app) openCreateWithAgent(agent string) {
 	a.openCreate()
 	if strings.TrimSpace(agent) != "" {
@@ -341,13 +354,15 @@ func (a *app) newWorkspaceModal(_ *ui.Theme) {
 	}
 	ui.Dialog(open, func(panel ui.Element) {
 		a.styleFormDialog(panel, func() float32 { return 640 })
+		// 从 SSH 入口打开时光标放在主机上。之后再切换模式不抢光标，免得打断键盘操作。
+		startSSH := kind.Peek() == createKindSSH
 		ui.Row().Style(s.Width(s.Fill), s.Padding(14, 18, 12, 18), s.Gap(10), s.Align(s.Center), s.BorderColor(s.Palette.Border), s.BorderWidth(0, 0, 1, 0)).Children(func() {
 			ui.Text(a.localeText("新建 Worktree / Agent 工作区")).Style(s.FontSize(15), s.FontWeight(s.Weight(uiWeightSemibold)), s.Grow(1))
 			reactiveSegmented(kind, false, a.localeText("Worktree 隔离"), a.localeText("本地目录"), a.localeText("SSH 主机")).Key("ns-kind").Label(a.localeText("工作区模式")).OnChange(onUI(a, func() {}))
 			a.formCloseButton("ns-close", "关闭", "关闭 (Esc)", close)
 		})
 		ui.Column().Style(s.Width(s.Fill), s.Padding(14, 18, 14, 18), s.Gap(12)).Children(func() {
-			ui.Show(isSSH, func() { a.sshWorkspaceFields(sshHost, remoteDir) }, func() {
+			ui.Show(isSSH, func() { a.sshWorkspaceFields(sshHost, remoteDir, startSSH) }, func() {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
 					var caption ui.Element
 					ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
@@ -394,7 +409,7 @@ func (a *app) newWorkspaceModal(_ *ui.Theme) {
 			ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Start)).Children(func() {
 				ui.Box().Style(s.Grow(1)).Children(func() {
 					reactiveField(a.localeText("名称（可选）"), func(caption ui.Element) {
-						ui.TextInput(name).Placeholder(func() string {
+						in := ui.TextInput(name).Placeholder(func() string {
 							a.observe()
 							if kind.Get() == 0 {
 								return tr("留空自动命名")
@@ -403,7 +418,10 @@ func (a *app) newWorkspaceModal(_ *ui.Theme) {
 								return tr("留空用主机名")
 							}
 							return tr("留空按目录自动命名")
-						}).Key("ns-name").AutoFocus().LabelledBy(caption).Style(s.Width(s.Fill))
+						}).Key("ns-name").LabelledBy(caption).Style(s.Width(s.Fill))
+						if !startSSH {
+							in.AutoFocus()
+						}
 					})
 				})
 				ui.Show(func() bool { return kind.Get() == 0 }, func() {

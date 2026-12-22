@@ -1729,7 +1729,8 @@ func (a *app) titleBarControls(t *ui.Theme, active func() bool) {
 		}
 		return style.Transparent
 	}))
-	button("tb-new", iconPlus, "新建工作区", "秒开新终端工作区 ⌘N", a.quickNewWorkspace).
+	button("tb-new", iconPlus, "新建工作区", "秒开新终端工作区 ⌘N（右键可连接 SSH 主机）", a.quickNewWorkspace).
+		ContextMenu(a.newWorkspaceMenu).
 		Disabled(func() bool { a.observe(); return !a.connOK })
 
 	unread := ui.NewMemo(func() int { a.observe(); return a.totalUnread() })
@@ -1925,8 +1926,7 @@ func (a *app) sidebarFooter(t *ui.Theme) {
 		wtBtn.Button.Style(style.FontSize(11), style.TextColor(t.TextMuted), style.Padding(0, 8)).Tooltip(a.localeText("新建 Worktree / Agent 工作区 ⇧⌘N"))
 		wtBtn.Arrow.Label(a.localeText("新建工作区选项")).Style(style.Padding(0, 5)).Tooltip(a.localeText("选择新建工作区方式"))
 		wtBtn.Arrow.PopoverMenuButton(func(m *ui.Menu) {
-			m.Item(tr("新建本地终端 (⌘N)")).OnClick(onUI(a, a.quickNewWorkspace))
-			m.Item(tr("新建 Worktree / Agent… (⇧⌘N)")).OnClick(onUI(a, a.openCreate))
+			a.newWorkspaceMenu(m)
 			var available []string
 			for _, ag := range a.visibleSelectableAgents() {
 				if ag.Available && ag.Name != "" && ag.Name != "shell" && !strings.EqualFold(strings.TrimSpace(ag.Name), "demo") {
@@ -2482,6 +2482,7 @@ func (a *app) emptyMainArea(t *ui.Theme) {
 						ui.PrimaryButton(tr("＋ 新建工作区")).Key("empty-new-ws").OnClick(onUI(a, a.quickNewWorkspace))
 					}
 					ui.Button(tr("新建 Worktree / Agent…")).Key("empty-new-wt").OnClick(onUI(a, a.openCreate))
+					ui.Button(tr("连接 SSH 主机…")).Key("empty-new-ssh").OnClick(onUI(a, a.openCreateSSH))
 				})
 			})
 			return
