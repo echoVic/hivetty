@@ -111,6 +111,9 @@ func (a *app) loadDiff(sid string) {
 				return
 			}
 			a.diffMap[sid] = &d
+			if sshHost != "" && d.Err == "" && a.sshPRBranch[sid] != d.Branch {
+				delete(a.prMap, sid) // 远端换了分支，之前的 PR 不再对应
+			}
 			a.clearDiffStates(sid)
 			if a.diffFile[sid] == "" && len(d.Files) > 0 {
 				a.diffFile[sid] = d.Files[0].Path
@@ -400,8 +403,7 @@ func (a *app) diffPanelBody(_ *ui.Theme, s *client.Workspace) {
 				}
 			})
 			ui.Show(func() bool { a.observe(); return len(a.savedComments(sid)) > 0 }, func() { a.sendBackBar(sid) })
-			// 远端 Diff 只读：提交、PR、还原和批注都要在远端做。
-			ui.Show(func() bool { return !isSSHWorkspace(ws()) }, func() { a.diffGitActionBar(sid) })
+			a.diffGitActionBar(sid)
 		})
 		ui.Show(func() bool { cur := ws(); return cur != nil && cur.Kind == "worktree" }, func() { a.reviewFooter(sid) })
 	})
@@ -629,7 +631,7 @@ func (a *app) diffGitActionBar(sid string) {
 		ui.TextInput(msg).Placeholder(a.localeText("提交说明 (Commit)…")).OnSubmit(commit).OnChange(onUI(a, func() {})).
 			Key("diff-commit-msg").Style(style.Grow(1))
 		ui.Button(a.localeText("提交")).Key("diff-commit-btn").Style(style.Height(26), style.Radius(radiusSm), style.FontSize(11)).
-			Disabled(func() bool { return strings.TrimSpace(msg.Get()) == "" }).Tooltip("git add -A && git commit").OnClick(commit)
+			Disabled(func() bool { a.observe(); return strings.TrimSpace(msg.Get()) == "" || a.sshGitBusy[sid] }).Tooltip("git add -A && git commit").OnClick(commit)
 		ui.Show(func() bool { return pr.Get().URL != "" }, func() {
 			open := func(url string) {
 				if !a.skipDial && url != "" {
@@ -655,7 +657,8 @@ func (a *app) diffGitActionBar(sid string) {
 		ui.Show(func() bool {
 			a.observe()
 			cur := ws()
-			return cur != nil && pr.Get().URL == "" && cur.Branch != "" && cur.Branch != "main" && cur.Branch != "master" && cur.Branch != "HEAD"
+			branch := a.diffBranch(cur)
+			return cur != nil && pr.Get().URL == "" && branch != "" && branch != "main" && branch != "master" && branch != "HEAD"
 		}, func() {
 			ui.Button(a.localeText("提 PR…")).Key("diff-create-pr").Style(style.Height(26), style.Radius(radiusSm), style.FontSize(11)).
 				Tooltip(a.localeText("推送分支并调用 gh pr create 创建 Pull Request")).OnClick(onUI(a, func() { a.openPRModal(ws()) }))
@@ -665,9 +668,6 @@ func (a *app) diffGitActionBar(sid string) {
 
 func (a *app) wireDiffAnnotations(sid, file string, pd *parsedFileDiff) {
 	st := pd.state
-	if isSSHWorkspace(a.findWorkspace(sid)) {
-		return
-	}
 	comment := func(r editor.DiffLineRange) {
 		onUI(a, func() { a.addCommentAt(sid, file, pd, r) })()
 	}
@@ -1197,6 +1197,11 @@ func (a *app) sendBackBar(sid string) {
 			ui.Text(func() string { a.observe(); return fmt.Sprintf(label(), len(a.savedComments(sid))) }).
 				Style(style.FontSize(12), style.FontWeight(style.Weight(uiWeightSemibold)), style.TextColor(style.Palette.Accent))
 			ui.Spacer()
+			// 远端 agent 不一定检测得到，留一条自己粘贴的路。
+			ui.Show(func() bool { a.observe(); return isSSHWorkspace(a.findWorkspace(sid)) }, func() {
+				ui.Button(a.localeText("复制")).Key("sb-copy").Style(style.Height(24), style.Radius(radiusSm), style.FontSize(11)).
+					Tooltip(a.localeText("复制批注，自己粘贴给远端 Agent")).OnClick(onUI(a, func() { a.copyComments(sid) }))
+			})
 			ui.Button(a.localeText("清空")).Key("sb-clear").Style(style.Height(24), style.Radius(radiusSm), style.FontSize(11)).
 				OnClick(onUI(a, func() { a.comments[sid] = nil }))
 		})
@@ -1209,7 +1214,7 @@ func (a *app) sendBackBar(sid string) {
 	})
 }
 
-func (a *app) triggerSendBack(sid string, saved []*diffComment, submit bool) {
+func sendBackComments(saved []*diffComment) []client.SendBackComment {
 	comments := make([]client.SendBackComment, 0, len(saved))
 	for _, cm := range saved {
 		side := "new"
@@ -1220,6 +1225,11 @@ func (a *app) triggerSendBack(sid string, saved []*diffComment, submit bool) {
 			File: cm.File, Line: cm.FileLine, Side: side, Snippet: cm.Snippet, Body: cm.Body,
 		})
 	}
+	return comments
+}
+
+func (a *app) triggerSendBack(sid string, saved []*diffComment, submit bool) {
+	comments := sendBackComments(saved)
 	count := len(comments)
 	go func() {
 		updated, err := a.cli.SendBackWorkspace(sid, client.SendBackRequest{

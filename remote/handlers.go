@@ -107,6 +107,8 @@ type DiffView struct {
 	Del   int            `json:"del"`
 	Err   string         `json:"err,omitempty"`
 	Git   *GitView       `json:"git,omitempty"`
+	// ReadOnly 表示只能看，手机上不显示评审按钮（SSH 工作区）。
+	ReadOnly bool `json:"read_only,omitempty"`
 }
 
 type GitView struct {

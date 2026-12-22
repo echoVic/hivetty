@@ -19,7 +19,7 @@
 ## 核心特性
 
 - **Workspace 工作区与多仓库分组**：每个工作区可绑定任意本地目录或独立 Git Worktree（`⇧⌘N` 创建时支持自由选择基线分支 `base_branch`）；同时开发多个项目时支持按仓库折叠分组或切换为平铺拖拽排序。右键侧栏工作区可设标签颜色或固定到顶部。侧栏卡片显示路径、Git 分支与脏状态、Diff 计数、监听端口、Agent 状态与 MR/PR 徽标。
-- **SSH 终端**：`⇧⌘N` 选「SSH 主机」，从 `~/.ssh/config` 选一台或直接填 `user@host:port`，即可登录开发机或虚拟机；新标签和分屏连同一台主机，断线后按回车重连。认证交给系统 `ssh`，密钥、Kerberos、跳板机配置照常生效，Hivetty 不保存密码。只在 `.zshrc` 里设置的 ssh agent、Kerberos 环境变量可能传不到 SSH 工作区，请在 `~/.ssh/config` 里用 `IdentityAgent` 指定 agent。远端的新版 Claude Code 会直接显示状态并发通知；能免密登录时，还可以查看远端仓库的 Diff（只读）、粘贴或拖入图片和文件（自动传到远端），并在右键菜单里接入 Codex 的状态。
+- **SSH 终端**：`⇧⌘N` 选「SSH 主机」，从 `~/.ssh/config` 选一台或直接填 `user@host:port`，即可登录开发机或虚拟机；新标签和分屏连同一台主机，断线后按回车重连。认证交给系统 `ssh`，密钥、Kerberos、跳板机配置照常生效，Hivetty 不保存密码。只在 `.zshrc` 里设置的 ssh agent、Kerberos 环境变量可能传不到 SSH 工作区，请在 `~/.ssh/config` 里用 `IdentityAgent` 指定 agent。远端的新版 Claude Code 会直接显示状态并发通知；能免密登录时，还可以在 Diff 面板里查看、批注、还原和提交远端仓库的改动，用远端的 `gh` 提 PR，把远端端口接到本机打开，粘贴或拖入图片和文件（自动传到远端），并在右键菜单里接入 Codex 的状态。
 - **统一分屏 Panel Tab 架构**：终端、Diff 评审、多实例内置 WebView 预览与文件 / Markdown 查看统一纳入递归分屏树的原生标签体系，支持跨窗格拖拽重组、`⌘D` / `⇧⌘D` 任意分屏、`⌘W` 独立关闭与布局持久化。打开 Diff、WebView 或文件预览时自动向右拆出对照分屏（或复用到非主 Agent 的旁侧窗格），关闭右侧全部 Tab 后自动合拢回单屏。
 - **Diff 评审闭环与 Git / PR 集成**：`⇧⌘G` 打开 Diff 面板，提供树形文件筛选、统一 / 并排对比、交互式 Minimap 与改动块跳转；支持单 Hunk 真实还原（`git apply -R`）、行内批注一键回流终端（Send Back）、就地 Commit、调用 `gh pr create` 一键提 PR，以及合并回基线分支与归档清理。
 - **终端 MR / PR 智能链接清洗与便捷直达**：在流式终端输出进入终端网格前实时清洗误吞中文标点或反引号的 OSC 8 超链接，按住 `⌘` 悬停时在底部自动浮出真实目标预览胶囊；同时自动识别 GitLab / GitHub / Gitee / Bitbucket 的 MR 与 PR 链接，在终端顶栏、侧栏卡片与 Diff 底栏常驻可点击与右键打开 / 复制 / 内置 WebView 预览入口。

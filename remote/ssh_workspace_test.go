@@ -38,7 +38,7 @@ func TestSSHWorkspaceHasNoGitOnPhone(t *testing.T) {
 	if got := inspectGitTarget(ctx, ws); got != nil {
 		t.Errorf("SSH 工作区不应有 Git: %+v", got)
 	}
-	if diff, err := b.Diff(ws.ID); err != nil || diff.Git != nil || diff.Files == nil || len(diff.Files) != 0 {
+	if diff, err := b.Diff(ws.ID); err != nil || diff.Git != nil || !diff.ReadOnly || diff.Err == "" || diff.Files == nil || len(diff.Files) != 0 {
 		t.Fatalf("Diff = %+v, %v", diff, err)
 	}
 	// 拿同一目录当本机工作区时的合法 Target 去提交，只有 SSH 这一层能拦住。
@@ -81,5 +81,28 @@ func TestSSHWorkspaceHasNoGitOnPhone(t *testing.T) {
 	}
 	if got := summaryRepo(ws.Info()); got != "SSH · me@dev" {
 		t.Fatalf("summaryRepo = %q", got)
+	}
+}
+
+func TestSSHWorkspaceDiffOnPhone(t *testing.T) {
+	bin, far := t.TempDir(), t.TempDir()
+	// 远端命令在本机的另一个家目录里执行。
+	fake := "#!/bin/sh\n[ \"$1\" = -G ] && exit 0\n[ \"$1\" = -T ] || exec cat\nwhile [ \"$1\" != -- ]; do shift; done\nshift 2\nHOME=" + far + "; export HOME; cd\nexec /bin/sh -c \"$*\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	gitRun(t, far, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(far, "far.txt"), []byte("remote\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b, wm, _ := newEngineBackendForTest(t)
+	ws, err := wm.Create(engine.CreateWorkspaceRequest{Kind: engine.WorkspaceKindSSH, SSHHost: "me@dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	diff, err := b.Diff(ws.ID)
+	if err != nil || diff.Err != "" || !diff.ReadOnly || diff.Git != nil || len(diff.Files) != 1 || diff.Files[0].Path != "far.txt" || diff.Add != 1 {
+		t.Fatalf("Diff = %+v, %v", diff, err)
 	}
 }

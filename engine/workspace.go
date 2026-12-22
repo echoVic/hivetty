@@ -2062,16 +2062,15 @@ func (m *WorkspaceManager) SendBack(wid string, comments []SendBackComment, note
 	if err != nil {
 		return nil, err
 	}
-	// 意见会贴进主终端，SSH 终端的另一头是远端 shell，贴过去就被执行了。
-	if err := s.RequireLocal(); err != nil {
-		return nil, err
-	}
 	if len(comments) == 0 && strings.TrimSpace(note) == "" {
 		return nil, fmt.Errorf("没有可回传的批注或备注")
 	}
 	main := s.main()
 	if exited, _ := main.PTY.Exited(); exited {
 		return nil, fmt.Errorf("主终端已退出，请先重启工作区再回传")
+	}
+	if s.Kind == WorkspaceKindSSH && !s.remoteAgentReady(main) {
+		return nil, ErrNoRemoteAgent
 	}
 	payload := bracketedPaste(FormatSendBack(comments, note))
 	if submit {

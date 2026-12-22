@@ -43,19 +43,14 @@ func RevertDiffHunk(dir, patchText string) error {
 		patchText += "\n"
 	}
 
-	if patchNullFrom.MatchString(patchText) {
-		if m := patchNewPath.FindStringSubmatch(patchText); len(m) == 2 {
-			rel := filepath.Clean(strings.TrimSpace(m[1]))
-			if rel != "" && rel != "." && !filepath.IsAbs(rel) && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != ".." {
-				lsCmd := exec.Command("git", "-C", dir, "ls-files", "--error-unmatch", "--", rel)
-				if lsCmd.Run() != nil {
-					target := filepath.Join(dir, rel)
-					if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
-						return fmt.Errorf("移除新建文件失败: %w", err)
-					}
-					return nil
-				}
+	if rel := newFileInPatch(patchText); rel != "" {
+		lsCmd := exec.Command("git", "-C", dir, "ls-files", "--error-unmatch", "--", rel)
+		if lsCmd.Run() != nil {
+			target := filepath.Join(dir, rel)
+			if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
+				return fmt.Errorf("移除新建文件失败: %w", err)
 			}
+			return nil
 		}
 	}
 
@@ -84,6 +79,19 @@ func RevertDiffHunk(dir, patchText string) error {
 		}
 	}
 	return nil
+}
+
+// newFileInPatch 返回 patch 新建的文件相对仓库的路径；不是新建文件或路径越界时为空。
+func newFileInPatch(patchText string) string {
+	m := patchNewPath.FindStringSubmatch(patchText)
+	if len(m) != 2 || !patchNullFrom.MatchString(patchText) {
+		return ""
+	}
+	rel := filepath.Clean(strings.TrimSpace(m[1]))
+	if rel == "." || !filepath.IsLocal(rel) {
+		return ""
+	}
+	return rel
 }
 
 // CommitWorkspaceChanges 暂存并提交工作区中的全部本地改动，返回提交短 hash。

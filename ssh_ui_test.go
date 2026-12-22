@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -231,20 +232,22 @@ func TestAgentInstallTargetSkipsSSH(t *testing.T) {
 	}
 }
 
-func TestSSHDiffIsReadOnly(t *testing.T) {
+func TestSSHDiffGitActions(t *testing.T) {
 	a := newSSHTestWorkbench()
 	a.cli = client.New("127.0.0.1:1") // 走到 daemon 就会失败
 	attachFakeTerm(t, a, "s-ssh", "agent", "ready\n")
 	const patch = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n"
-	fail := false
+	fail, branch := false, "feat/remote"
+	var loads atomic.Int32
 	a.sshDiff = func(_ context.Context, host, dir string) (engine.DiffResult, error) {
 		if host != "me@dev" || dir != "~/work" {
 			t.Errorf("采集 %s %s", host, dir)
 		}
+		loads.Add(1)
 		if fail {
 			return engine.DiffResult{}, errors.New("me@dev 上没有目录 ~/work")
 		}
-		return engine.DiffResult{Branch: "feat/remote", Add: 1, Del: 1, Text: patch, Files: []engine.DiffFile{{Path: "a.txt", Add: 1, Del: 1, Content: patch}}}, nil
+		return engine.DiffResult{Branch: branch, BaseBranch: "origin/main", Add: 1, Del: 1, Text: patch, Files: []engine.DiffFile{{Path: "a.txt", Add: 1, Del: 1, Content: patch}}}, nil
 	}
 	tt := ui.NewTester(a.view, 1240, 760)
 	waitText := func(want string) {
@@ -262,15 +265,84 @@ func TestSSHDiffIsReadOnly(t *testing.T) {
 	}
 	waitText("feat/remote")
 	waitText("a.txt")
-	for _, action := range []string{"提交", "提 PR…", "✔ 通过", "↩ 还原", "批注"} {
-		if tt.HasText(action) {
-			t.Errorf("只读 Diff 不应有 %q: %q", action, tt.Texts())
+	if tt.HasText("✔ 通过") {
+		t.Error("SSH 工作区没有评审合并")
+	}
+
+	type call struct{ host, dir, branch, arg string }
+	calls := make(chan call, 4)
+	release := make(chan error)
+	a.sshCommit = func(_ context.Context, host, dir, branch, msg string) (string, error) {
+		calls <- call{host, dir, branch, msg}
+		return "abc123", <-release
+	}
+	a.sshRevert = func(_ context.Context, host, dir, patch string) error {
+		calls <- call{host, dir, "", patch}
+		return errors.New("远端的文件已经变了，请刷新 Diff 后重试")
+	}
+	a.sshPR = func(_ context.Context, host, dir, branch, title, body, base string) (*engine.PRStatus, error) {
+		calls <- call{host, dir, branch, title + "|" + base}
+		return &engine.PRStatus{Number: 7, URL: "https://github.com/o/r/pull/7", State: "OPEN"}, nil
+	}
+	want := func(w call) {
+		t.Helper()
+		select {
+		case got := <-calls:
+			if got != w {
+				t.Errorf("调用 %+v, want %+v", got, w)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("没有调用 %+v", w)
 		}
 	}
-	pd := a.diffFor("s-ssh", a.diffMap["s-ssh"].Files[0])
-	if pd == nil || pd.state.HunkActions || pd.state.OnGutterButton != nil {
-		t.Error("只读 Diff 不应能还原或批注")
+
+	onUI(a, func() { a.diffCommitMsg = "remote work" })()
+	for _, err := range []error{errors.New("git commit 失败: lint"), nil} {
+		onUI(a, func() {
+			a.commitWorkspaceAction(a.findWorkspace("s-ssh"))
+			a.commitWorkspaceAction(a.findWorkspace("s-ssh"))
+		})()
+		want(call{"me@dev", "~/work", "feat/remote", "remote work"})
+		before := loads.Load()
+		release <- err
+		for deadline := time.Now().Add(3 * time.Second); loads.Load() == before && time.Now().Before(deadline); {
+			tt.Frame()
+			time.Sleep(5 * time.Millisecond)
+		}
+		if loads.Load() == before {
+			t.Error("提交后应重新采集 Diff")
+		}
+		waitText("a.txt")
+		if (a.diffCommitMsg == "") != (err == nil) {
+			t.Errorf("err=%v 时提交说明是 %q", err, a.diffCommitMsg)
+		}
 	}
+	select {
+	case c := <-calls:
+		t.Errorf("提交中不应再提交: %+v", c)
+	default:
+	}
+
+	onUI(a, func() { a.revertDiffHunkAction("s-ssh", "a.txt", a.diffFor("s-ssh", a.diffMap["s-ssh"].Files[0]), 0) })()
+	want(call{"me@dev", "~/work", "", "--- a/a.txt\n+++ b/a.txt\n@@ -1,1 +1,1 @@\n-old\n+new\n"})
+
+	waitText("提 PR…")
+	onUI(a, func() { a.openPRModal(a.findWorkspace("s-ssh")); a.createPullRequestAction() })()
+	want(call{"me@dev", "~/work", "feat/remote", "feat/remote|main"})
+	for deadline := time.Now().Add(3 * time.Second); a.prMap["s-ssh"] == nil && time.Now().Before(deadline); {
+		tt.Frame()
+		time.Sleep(5 * time.Millisecond)
+	}
+	if pr := a.prMap["s-ssh"]; pr == nil || pr.Number != 7 {
+		t.Fatalf("PR = %+v", pr)
+	}
+	branch = "feat/other"
+	onUI(a, func() { a.invalidateDiff("s-ssh"); a.loadDiff("s-ssh") })()
+	waitText("feat/other")
+	if a.prMap["s-ssh"] != nil {
+		t.Error("远端换了分支，不应还显示之前的 PR")
+	}
+
 	fail = true
 	onUI(a, func() { a.invalidateDiff("s-ssh"); a.loadDiff("s-ssh") })()
 	waitText("没有目录 ~/work")
@@ -557,5 +629,81 @@ func TestSSHHooksMenuOnlyOnSSHWorkspaces(t *testing.T) {
 			}
 		}
 		tt.CloseMenu()
+	}
+}
+
+func TestSSHPortForward(t *testing.T) {
+	a := newSSHTestWorkbench()
+	attachFakeTerm(t, a, "s-ssh", "agent", "ready\n")
+	a.sshPorts.list = func(_ context.Context, host string) ([]engine.SSHPort, error) {
+		return []engine.SSHPort{{Port: 5173, Process: "node"}, {Port: 8080}}, nil
+	}
+	starts := 0
+	done := make(chan struct{})
+	a.sshPorts.start = func(_ context.Context, host string, port int) (*engine.SSHForward, error) {
+		starts++
+		if port == 8080 {
+			return nil, errors.New("me@dev 拒绝连接")
+		}
+		return &engine.SSHForward{Host: host, RemotePort: port, LocalPort: 45173, Done: done}, nil
+	}
+	tt := ui.NewTester(a.view, 1240, 760)
+	wait := func(what string, ok func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(3 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("没等到%s: %q", what, tt.Texts())
+			}
+			tt.Frame()
+		}
+	}
+	click := func(label string) {
+		t.Helper()
+		wait(label, func() bool { return tt.HasText(label) })
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	open := onUI(a, func() { a.openSSHPorts(a.findWorkspace("s-ssh")) })
+
+	open()
+	click("8080")
+	wait("失败原因", func() bool { return tt.HasText("me@dev 拒绝连接") })
+	click("5173 · node")
+	wait("侧栏端口", func() bool { return tt.HasText(":45173") })
+	web := 0
+	for _, pt := range a.workspacePanelMap("s-ssh") {
+		if pt.Kind == panelTabWeb && pt.WebURL == "http://127.0.0.1:45173" {
+			web++
+		}
+	}
+	if web != 1 || a.sshPorts.open {
+		t.Errorf("应关掉弹窗并打开网页: web=%d open=%v", web, a.sshPorts.open)
+	}
+	open()
+	click("5173 · node")
+	if starts != 2 {
+		t.Errorf("已有的隧道应复用，实际建了 %d 次", starts)
+	}
+	onUI(a, func() { a.sshPorts.input = "99999"; a.submitSSHPort() })()
+	if a.sshPorts.err == "" || starts != 2 {
+		t.Error("无效端口应提示")
+	}
+	// 网页标签的标题也是 :45173，所以数次数。
+	shown := func() int {
+		n := 0
+		for _, text := range tt.Texts() {
+			if text == ":45173" {
+				n++
+			}
+		}
+		return n
+	}
+	tt.Frame()
+	before := shown()
+	close(done)
+	wait("断开后去掉端口", func() bool { return shown() < before })
+	if ports := a.sidebarPorts(a.findWorkspace("s-ssh")); len(ports) != 0 {
+		t.Errorf("还留着端口 %v", ports)
 	}
 }

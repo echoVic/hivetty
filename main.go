@@ -240,6 +240,12 @@ type app struct {
 	// 测试里换成假的，不去连真的主机。
 	sshSetHooks func(ctx context.Context, host string, enable bool) (engine.SSHAgentHooks, error)
 	sshDiff     func(ctx context.Context, host, remoteDir string) (engine.DiffResult, error)
+	sshCommit   func(ctx context.Context, host, remoteDir, branch, message string) (string, error)
+	sshRevert   func(ctx context.Context, host, remoteDir, patch string) error
+	sshPR       func(ctx context.Context, host, remoteDir, branch, title, body, base string) (*engine.PRStatus, error)
+	sshPorts    sshPortsState
+	sshGitBusy  map[string]bool   // 正在提交或还原的工作区
+	sshPRBranch map[string]string // prMap 里的 PR 属于哪个远端分支
 	sshUpload   func(ctx context.Context, host string, paths []string) ([]string, error)
 
 	// 连接与反馈
@@ -485,6 +491,7 @@ func (a *app) upsertWorkspace(s client.Workspace) {
 }
 
 func (a *app) removeWorkspaceLocal(sid string) {
+	a.stopSSHForwards(sid)
 	a.closeWorkspaceTermEntries(sid)
 	a.closeWorkspacePanelTabs(sid)
 	delete(a.workspaceUIs, sid)
@@ -1490,6 +1497,7 @@ func (a *app) view() {
 	a.daemonUpgradeDialog()
 	a.dirtyArchiveAlert()
 	a.sshHooksAlert()
+	a.sshPortsModal()
 }
 
 func (a *app) sidebarDivider(open *ui.Signal[bool]) {
@@ -2006,6 +2014,7 @@ func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, sid string) {
 		state := workspaceCardSnapshot{selected: row.Selected(), palette: a.palette(), locale: a.uiLocale.Get(), tab: a.workspaceTabs[sid]}
 		if ws := a.findWorkspace(sid); ws != nil {
 			copy := *ws
+			copy.Ports = a.sidebarPorts(ws)
 			state.workspace = &copy
 			state.pr = a.workspacePrimaryPR(sid)
 		}
@@ -2063,6 +2072,10 @@ func (a *app) renderWorkspaceCard(t *ui.Theme, s *client.Workspace, tab workspac
 			a.openDiffTab(s.ID)
 		}))
 		if isSSHWorkspace(s) {
+			m.Item(tr("打开远端端口…")).OnClick(onUI(a, func() { a.openSSHPorts(s) }))
+			for _, f := range a.sshPorts.forwards[s.ID] {
+				m.Item(trf("断开端口 %d", f.RemotePort)).OnClick(onUI(a, func() { a.stopSSHForward(s.ID, f) }))
+			}
 			m.Item(tr("接入远端 Agent 状态…")).OnClick(onUI(a, func() { a.askSSHHooks(s.SSHHost, true) }))
 			m.Item(tr("移除远端 Agent 状态…")).OnClick(onUI(a, func() { a.askSSHHooks(s.SSHHost, false) }))
 		}

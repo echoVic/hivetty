@@ -44,6 +44,110 @@ func (a *app) fetchSSHDiff(host, remoteDir string) client.Diff {
 	return d
 }
 
+// diffBranch 是 Diff 对应的分支；SSH 工作区的分支只有采集过 Diff 才知道。
+func (a *app) diffBranch(s *client.Workspace) string {
+	if s == nil {
+		return ""
+	}
+	if !isSSHWorkspace(s) {
+		return s.Branch
+	}
+	if d := a.diffMap[s.ID]; d != nil {
+		return d.Branch
+	}
+	return ""
+}
+
+// runSSHGit 在后台改动远端仓库，同一个工作区一次只跑一个。成功或失败都重新采集 Diff：
+// 失败时远端也可能已经改了一半（比如暂存了但 hook 拒绝提交，或者改完才断线）。
+func (a *app) runSSHGit(sid, failed string, run func(ctx context.Context) (string, error)) {
+	if a.sshGitBusy[sid] {
+		a.notify(tr("上一个远端 Git 操作还没完成"))
+		return
+	}
+	if a.sshGitBusy == nil {
+		a.sshGitBusy = map[string]bool{}
+	}
+	a.sshGitBusy[sid] = true
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		done, err := run(ctx)
+		a.update(func() {
+			delete(a.sshGitBusy, sid)
+			if err != nil {
+				a.notifyErr(failed, err)
+			} else {
+				a.notify(done)
+			}
+			a.invalidateDiff(sid)
+			a.loadDiff(sid)
+		})
+	}()
+}
+
+func (a *app) commitSSH(ws *client.Workspace, msg string) {
+	commit := a.sshCommit
+	if commit == nil {
+		commit = engine.SSHCommit
+	}
+	sid, host, dir, branch := ws.ID, ws.SSHHost, ws.RemoteDir, a.diffBranch(ws)
+	a.runSSHGit(sid, tr("提交改动失败"), func(ctx context.Context) (string, error) {
+		hash, err := commit(ctx, host, dir, branch, msg)
+		if err == nil {
+			a.update(func() {
+				if strings.TrimSpace(a.diffCommitMsg) == msg {
+					a.diffCommitMsg = ""
+				}
+			})
+		}
+		return trf("已提交 %s · %s", hash, msg), err
+	})
+}
+
+func (a *app) revertSSHHunk(ws *client.Workspace, file, patch string, hunkIdx int) {
+	revert := a.sshRevert
+	if revert == nil {
+		revert = engine.SSHRevertHunk
+	}
+	host, dir := ws.SSHHost, ws.RemoteDir
+	a.runSSHGit(ws.ID, tr("还原改动块失败"), func(ctx context.Context) (string, error) {
+		return trf("已还原 %s 改动块 #%d", shortPath(file), hunkIdx+1), revert(ctx, host, dir, patch)
+	})
+}
+
+func (a *app) createSSHPullRequest(host, dir, branch, title, body, base string) (*client.PRStatus, error) {
+	create := a.sshPR
+	if create == nil {
+		create = engine.SSHCreatePullRequest
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	pr, err := create(ctx, host, dir, branch, title, body, base)
+	if err != nil {
+		return nil, err
+	}
+	return &client.PRStatus{Number: pr.Number, URL: pr.URL, State: pr.State, Title: pr.Title}, nil
+}
+
+func (a *app) copyComments(sid string) {
+	saved := sendBackComments(a.savedComments(sid))
+	comments := make([]engine.SendBackComment, len(saved))
+	for i, c := range saved {
+		comments[i] = engine.SendBackComment(c)
+	}
+	engine.SetUILanguage(currentLang())
+	ui.Current().WriteClipboardThen(engine.FormatSendBack(comments, ""), func(err error) {
+		a.update(func() {
+			if err != nil {
+				a.notifyErr(tr("复制失败"), err)
+				return
+			}
+			a.notify(tr("已复制批注"))
+		})
+	})
+}
+
 // pasteNeedsLocalFile 判断这次粘贴会不会插入本机文件路径（规则与 handleTerminalPaste 一致）。
 func pasteNeedsLocalFile(d transfer.Data) bool {
 	if files, err := d.Files(); err == nil && len(files) > 0 {

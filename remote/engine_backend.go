@@ -371,7 +371,7 @@ func (b *EngineBackend) Diff(wid string) (DiffView, error) {
 		return DiffView{}, err
 	}
 	if ws.RequireLocal() != nil {
-		return DiffView{Files: []DiffFileView{}}, nil
+		return sshDiffView(ws), nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -385,15 +385,34 @@ func (b *EngineBackend) Diff(wid string) (DiffView, error) {
 	if err != nil {
 		return DiffView{}, err
 	}
-	view := DiffView{Files: make([]DiffFileView, 0, len(res.Files)), Add: res.Add, Del: res.Del, Err: res.Err}
+	view := newDiffView(res)
 	if target != nil {
 		view.Git = &target.GitView
 	}
+	return view, nil
+}
+
+func newDiffView(res engine.DiffResult) DiffView {
+	view := DiffView{Files: make([]DiffFileView, 0, len(res.Files)), Add: res.Add, Del: res.Del, Err: res.Err}
 	for _, f := range res.Files {
 		text, cut := truncateUTF8(f.Content, maxDiffFileBytes)
 		view.Files = append(view.Files, DiffFileView{Path: f.Path, Add: f.Add, Del: f.Del, Text: text, Truncated: cut})
 	}
-	return view, nil
+	return view
+}
+
+// sshDiffView 连到远端采集。手机等 15 秒就报超时，得赶在它之前给出结果。
+func sshDiffView(ws *engine.Workspace) DiffView {
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	info := ws.Info()
+	res, err := engine.SSHDiff(ctx, info.SSHHost, info.RemoteDir)
+	if err != nil {
+		res.Err = err.Error()
+	}
+	view := newDiffView(res)
+	view.ReadOnly = true
+	return view
 }
 
 func (b *EngineBackend) Review(wid, verdict, note string) error {

@@ -780,7 +780,9 @@
       h('summary', null, t('屏幕文字'), h('span', { class: 'wait' }, t(' · 等待终端…'))), h('pre', { class: 'screen' }, d.screen_text || t('（空）')));
     screen.addEventListener('toggle', () => { state.screenOpen[wid] = screen.open; });
     out.push(screen);
-    out.push(h('a', { class: 'button wide', href: widHash(wid) + '/diff' }, t('查看改动  +') + d.diff_add + ' −' + d.diff_del));
+    // 远端改动数不会主动去取，不显示成 +0 −0。
+    if ((d.repo || '').startsWith('SSH · ')) out.push(h('a', { class: 'button wide', href: widHash(wid) + '/diff' }, t('查看远端改动')));
+    else out.push(h('a', { class: 'button wide', href: widHash(wid) + '/diff' }, t('查看改动  +') + d.diff_add + ' −' + d.diff_del));
     return out;
   }
 
@@ -839,7 +841,7 @@
     const body = [];
     if (!d) body.push(h('p', { class: 'empty' }, t('加载中…')));
     else {
-      if (d.err) body.push(h('p', { class: 'warn' }, d.err));
+      if (d.err) body.push(h('p', { class: 'warn' }, td(d.err)));
       if (gitResult && gitResult.wid === wid) body.push(gitStatus(gitResult));
       if (state.features.includes('git') && d.git) {
         const path = widHash(wid) + '/diff/';
@@ -863,6 +865,8 @@
       act(rpc('workspace.review', { wid: wid, verdict: 'approved', note: '' }).then(done), t('已通过，合并请在 Mac 上操作'));
     } }, t('通过'));
     const s = summaryOf(wid) || {};
+    // 还没加载完时不知道能不能评审，先不显示按钮；SSH 工作区只能看。
+    if (!d || d.read_only) return page(t('改动 · ') + (s.name || wid), widHash(wid), h('main', null, body));
     return page(t('改动 · ') + (s.name || wid), widHash(wid), h('main', null, body),
       h('footer', { class: 'composer' }, note, h('div', { class: 'row' }, approve, reject)));
   }

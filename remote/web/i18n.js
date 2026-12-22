@@ -80,6 +80,7 @@
     "发送": "Send",
     "这个文件的改动太大，只显示了开头，完整内容请在 Mac 上查看。": "This file's change is too large; only the beginning is shown. See the rest on the Mac.",
     "没有改动。": "No changes.",
+    "查看远端改动": "View remote changes",
     "写清楚要改什么，会直接发给 agent": "Say what should change; it goes straight to the agent",
     "打回说明": "What to change",
     "发送打回意见": "Send back with comments",

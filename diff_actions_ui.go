@@ -65,6 +65,10 @@ func (a *app) revertDiffHunkAction(sid, file string, pd *parsedFileDiff, hunkIdx
 		return
 	}
 	s := a.findWorkspace(sid)
+	if isSSHWorkspace(s) {
+		a.revertSSHHunk(s, file, patchText, hunkIdx)
+		return
+	}
 	dir := liveWorkspaceDir(s)
 
 	if a.skipDial || a.cli == nil {
@@ -116,6 +120,10 @@ func (a *app) commitWorkspaceAction(s *client.Workspace) {
 	msg := strings.TrimSpace(a.diffCommitMsg)
 	if msg == "" {
 		a.notify(tr("请先输入提交说明 (Commit Message)"))
+		return
+	}
+	if isSSHWorkspace(s) {
+		a.commitSSH(s, msg)
 		return
 	}
 	sid := s.ID
@@ -172,6 +180,9 @@ func (a *app) openPRModal(s *client.Workspace) {
 		a.prTitle = strings.TrimSpace(s.Branch)
 	}
 	a.prBase = workspaceBaseBranch(s)
+	if d := a.diffMap[s.ID]; isSSHWorkspace(s) && d != nil {
+		a.prTitle, a.prBase = d.Branch, strings.TrimPrefix(d.BaseBranch, "origin/")
+	}
 	if d := a.diffMap[s.ID]; d != nil && len(d.Files) > 0 && strings.TrimSpace(a.prBody) == "" {
 		a.prBody = trf("变更概览：%d 个文件 (+%d −%d)", len(d.Files), d.Add, d.Del)
 	}
@@ -200,11 +211,18 @@ func (a *app) createPullRequestAction() {
 	a.prErr = ""
 	a.prSubmitting = true
 	cli, dialog := a.cli, a.prDialogGeneration
+	ssh, sshHost, remoteDir, branch := isSSHWorkspace(s), s.SSHHost, s.RemoteDir, a.diffBranch(s)
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 		defer cancel()
-		pr, err := cli.CreatePullRequest(sid, title, body, base)
+		var pr *client.PRStatus
+		var err error
+		if ssh {
+			pr, err = a.createSSHPullRequest(sshHost, remoteDir, branch, title, body, base)
+		} else {
+			pr, err = cli.CreatePullRequest(sid, title, body, base)
+		}
 		if isRouteUnavailableErr(err) && dir != "" {
 			var lpr *engine.PRStatus
 			lpr, err = engine.CreatePullRequest(ctx, dir, title, body, base)
@@ -232,6 +250,12 @@ func (a *app) createPullRequestAction() {
 			}
 			if a.prMap == nil {
 				a.prMap = map[string]*client.PRStatus{}
+			}
+			if ssh {
+				if a.sshPRBranch == nil {
+					a.sshPRBranch = map[string]string{}
+				}
+				a.sshPRBranch[sid] = branch
 			}
 			if pr != nil {
 				a.prMap[sid] = pr

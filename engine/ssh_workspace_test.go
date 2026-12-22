@@ -325,14 +325,14 @@ done`)
 	}
 }
 
-// 评审意见会贴进主终端，SSH 终端的另一头是远端 shell，贴过去就被执行了。
+// 没有检测到远端 agent 时，另一头可能是 shell，评审意见贴过去就被执行了。
 func TestSSHWorkspaceRefusesReview(t *testing.T) {
 	m, _ := newSSHTestManager(t)
 	w := createSSH(t, m)
 	if _, err := m.SetReview(w.ID, "reject", "REVIEWMARK"); !errors.Is(err, ErrSSHUnsupported) {
 		t.Errorf("SetReview 应拒绝，实际 %v", err)
 	}
-	if _, err := m.SendBack(w.ID, nil, "REVIEWMARK", true); !errors.Is(err, ErrSSHUnsupported) {
+	if _, err := m.SendBack(w.ID, nil, "REVIEWMARK", true); !errors.Is(err, ErrNoRemoteAgent) {
 		t.Errorf("SendBack 应拒绝，实际 %v", err)
 	}
 	// 后写的回显出来时，之前写进去的早该出现了。
