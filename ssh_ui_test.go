@@ -232,3 +232,66 @@ func TestAgentInstallTargetSkipsSSH(t *testing.T) {
 		t.Fatalf("本地工作区应可用: %+v", ws)
 	}
 }
+
+func TestSSHWorkspaceDisablesDiffButton(t *testing.T) {
+	a := newSSHTestWorkbench()
+	attachFakeTerm(t, a, "s-ssh", "agent", "ready\n")
+	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+	tt := ui.NewTester(a.view, 1240, 760)
+	check := func(disabled bool, tip string) {
+		t.Helper()
+		tt.Frame()
+		button, ok := tt.AccessByRole(ui.RoleButton, "Diff")
+		if !ok {
+			t.Fatalf("找不到 Diff 按钮: %q", tt.Texts())
+		}
+		if button.Disabled != disabled {
+			t.Errorf("%s: Disabled = %v", a.selID, button.Disabled)
+		}
+		tt.MoveTo(button.Bounds.Center())
+		tt.Advance(2 * time.Second)
+		if !tt.HasText(tip) {
+			t.Errorf("%s: 缺少提示 %q: %q", a.selID, tip, tt.Texts())
+		}
+		tt.MoveTo(ui.Point{})
+		tt.Advance(2 * time.Second)
+	}
+	check(true, tr("SSH 工作区暂不支持 Diff"))
+	onUI(a, func() { a.selectWorkspace("s-1") })()
+	check(false, tr("分屏打开/切换 Diff 评审 Tab ⇧⌘G"))
+	onUI(a, func() { a.selectWorkspace("s-ssh") })()
+	check(true, tr("SSH 工作区暂不支持 Diff"))
+}
+
+func TestSSHWorkspacePaneMenuHasNoDiff(t *testing.T) {
+	a := newSSHTestWorkbench()
+	attachFakeTerm(t, a, "s-ssh", "agent", "ready\n")
+	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+	tt := ui.NewTester(a.view, 1240, 760)
+	for _, c := range []struct {
+		wid  string
+		diff bool
+	}{{"s-ssh", false}, {"s-1", true}} {
+		onUI(a, func() { a.selectWorkspace(c.wid) })()
+		tt.Frame()
+		if err := tt.RightClick(tr("新建终端标签页")); err != nil {
+			t.Fatal(err)
+		}
+		menu := tt.Menu()
+		if !slices.Contains(menu, tr("新建终端标签页 (⌘T)")) || slices.Contains(menu, tr("打开 Diff 评审 (⇧⌘G)")) != c.diff {
+			t.Errorf("%s 的窗格菜单 = %q", c.wid, menu)
+		}
+		tt.CloseMenu()
+	}
+}
+
+func TestSSHWorkspacePaletteHasNoDiffCommand(t *testing.T) {
+	a := newSSHTestWorkbench()
+	for wid, want := range map[string]bool{"s-ssh": false, "s-1": true} {
+		a.selID = wid
+		got := slices.ContainsFunc(a.paletteItems(""), func(it paletteItem) bool { return it.id == "cmd-diff" })
+		if got != want {
+			t.Errorf("%s: cmd-diff = %v", wid, got)
+		}
+	}
+}

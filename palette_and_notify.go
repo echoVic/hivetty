@@ -219,6 +219,10 @@ func (a *app) paletteItems(query string) []paletteItem {
 		},
 	}
 
+	if isSSHWorkspace(a.selWorkspace()) {
+		cmds = slices.DeleteFunc(cmds, func(c paletteItem) bool { return c.id == "cmd-diff" })
+	}
+
 	for _, cmd := range cmds {
 		haystack := strings.ToLower(cmd.title + " " + cmd.subtitle + " " + cmd.shortcut)
 		if q == "" || strings.Contains(haystack, q) {

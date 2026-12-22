@@ -1729,7 +1729,9 @@ func (a *app) renderPaneTabBar(t *ui.Theme, wid string, layout func() *workspace
 		a.terminalPaneIcon(t, "pane-add-"+leaf.id, iconPlus, 13, 22, "新建终端标签页", "在此窗格新建终端 ⌘T（右键可新建 Web / Diff / 文件 Tab）", addShell).
 			ContextMenu(func(m *ui.Menu) {
 				m.Item(tr("新建终端标签页 (⌘T)")).OnClick(addShell)
-				m.Item(tr("打开 Diff 评审 (⇧⌘G)")).OnClick(onUI(a, func() { a.openDiffTabInPane(wid, leaf.id) }))
+				if !isSSHWorkspace(a.findWorkspace(wid)) {
+					m.Item(tr("打开 Diff 评审 (⇧⌘G)")).OnClick(onUI(a, func() { a.openDiffTabInPane(wid, leaf.id) }))
+				}
 				m.Item(tr("新建 Web 预览 Tab")).OnClick(onUI(a, func() { a.openNewWebTabInPane(wid, leaf.id, a.defaultWebPreviewURL()) }))
 				m.Item(tr("打开文件 / Markdown…")).OnClick(onUI(a, func() { focusPane(); a.openFileDialogForPreview() }))
 			})
@@ -1806,8 +1808,16 @@ func (a *app) renderPaneReviewControls(t *ui.Theme, wid string, layout func() *w
 		ContextMenu(func(m *ui.Menu) {
 			m.Item(tr("新建独立 Web 预览 Tab")).OnClick(onUI(a, func() { a.openNewWebTab(a.defaultWebPreviewURL()) }))
 		}).OnClick(onUI(a, func() { a.openWebPreview(a.defaultWebPreviewURL()) }))
-	ui.Button("Diff").Key("pane-diff").Style(buttonStyle, toggleStyle(panelTabDiff)).Disabled(disconnected).
-		Tooltip(a.localeText("分屏打开/切换 Diff 评审 Tab ⇧⌘G")).OnClick(onUI(a, a.toggleDiffTab))
+	sshPane := func() bool { a.observe(); return isSSHWorkspace(a.findWorkspace(wid)) }
+	diffTip, sshDiffTip := a.localeText("分屏打开/切换 Diff 评审 Tab ⇧⌘G"), a.localeText("SSH 工作区暂不支持 Diff")
+	ui.Button("Diff").Key("pane-diff").Style(buttonStyle, toggleStyle(panelTabDiff)).
+		Disabled(func() bool { return disconnected() || sshPane() }).
+		Tooltip(func() string {
+			if sshPane() {
+				return sshDiffTip()
+			}
+			return diffTip()
+		}).OnClick(onUI(a, a.toggleDiffTab))
 }
 
 func (a *app) paneTabDrop(el ui.Element, wid string, leaf *paneNode, before string, hovered *ui.Signal[bool]) {
