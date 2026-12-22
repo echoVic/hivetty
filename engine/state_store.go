@@ -31,6 +31,8 @@ type PersistedWorkspace struct {
 	Branch         string              `json:"branch,omitempty"`
 	BaseBranch     string              `json:"base_branch,omitempty"`
 	Agent          string              `json:"agent"`
+	SSHHost        string              `json:"ssh_host,omitempty"`
+	RemoteDir      string              `json:"remote_dir,omitempty"`
 	Epoch          int                 `json:"epoch"`
 	StatusText     string              `json:"status_text,omitempty"`
 	ReviewState    string              `json:"review_state,omitempty"`
@@ -106,6 +108,8 @@ func (m *WorkspaceManager) snapshotState() PersistedDaemonState {
 			Branch:      s.Branch,
 			BaseBranch:  s.BaseBranch,
 			Agent:       s.Agent,
+			SSHHost:     s.SSHHost,
+			RemoteDir:   s.RemoteDir,
 			Epoch:       s.Epoch,
 			StatusText:  s.statusText,
 			ReviewState: s.ReviewState,
@@ -115,7 +119,7 @@ func (m *WorkspaceManager) snapshotState() PersistedDaemonState {
 		terms := append([]*WorkspaceTerminal(nil), s.terminals...)
 		for i, t := range terms {
 			tDir := ""
-			if t.PTY != nil {
+			if t.PTY != nil && s.Kind != WorkspaceKindSSH {
 				tDir = strings.TrimSpace(t.PTY.Cwd())
 			}
 			if tDir == "" {
@@ -127,7 +131,7 @@ func (m *WorkspaceManager) snapshotState() PersistedDaemonState {
 			sid := t.AgentSessionID
 			rAg := t.ResumeAgent
 			permMode := t.PermissionMode // 只跟着 hook 报来的会话走，从屏幕上认出来的会话没有
-			if sid == "" && t.PTY != nil {
+			if sid == "" && t.PTY != nil && s.Kind != WorkspaceKindSSH {
 				if exAg, exID := ExtractAgentSessionID(stripANSI(t.PTY.Scrollback())); exID != "" {
 					sid = exID
 					rAg = exAg
@@ -251,6 +255,12 @@ func (m *WorkspaceManager) restoreState(st PersistedDaemonState, adopt *adoption
 		}
 		m.mu.Unlock()
 		if dup {
+			continue
+		}
+		if pw.Kind == WorkspaceKindSSH {
+			if m.restoreSSH(pw, adopt) {
+				restored++
+			}
 			continue
 		}
 

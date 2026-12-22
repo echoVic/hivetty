@@ -196,6 +196,11 @@ func (m *WorkspaceManager) Input(wid, tid string, req InputRequest) error {
 	if err != nil {
 		return err
 	}
+	if len(req.Images) > 0 { // 图片是本机路径，远端读不到
+		if err := s.RequireLocal(); err != nil {
+			return err
+		}
+	}
 	term, err := s.Terminal(tid)
 	if err != nil {
 		return err
@@ -365,6 +370,9 @@ func (m *WorkspaceManager) RestartWithOptions(wid string, opts RestartOptions) (
 	s, err := m.Get(wid)
 	if err != nil {
 		return nil, err
+	}
+	if s.Kind == WorkspaceKindSSH {
+		opts = RestartOptions{} // 会话在远端，不能在本机续接
 	}
 	old := s.main()
 	_ = old.PTY.StopGraceful(time.Second)

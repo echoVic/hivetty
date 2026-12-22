@@ -20,6 +20,7 @@ import (
 const (
 	WorkspaceKindLocal    = "local"    // 直接在目录里开终端，不建 worktree
 	WorkspaceKindWorktree = "worktree" // 独立 git worktree + 分支
+	WorkspaceKindSSH      = "ssh"      // 终端里跑 ssh，内容都在远端，不涉及本机目录
 
 	AgentStateWorking = "working"
 	AgentStateBlocked = "blocked"
@@ -161,6 +162,8 @@ type WorkspaceInfo struct {
 	AgentSessionID                     string
 	ResumeAgent                        string
 	Resumed                            bool
+	SSHHost                            string // 仅 ssh 工作区：用户填的主机
+	RemoteDir                          string // 仅 ssh 工作区：远端目录，可空
 	Terminals                          []TerminalInfo
 	Alive                              bool
 	ExitCode                           int
@@ -184,6 +187,8 @@ type Workspace struct {
 	RepoRoot   string
 	Dir        string
 	Agent      string
+	SSHHost    string // 仅 ssh 工作区：用户填的主机
+	RemoteDir  string // 仅 ssh 工作区：远端目录，可空
 	CreatedAt  time.Time
 
 	orch *Orchestrator
@@ -391,6 +396,8 @@ type CreateWorkspaceRequest struct {
 	DirIsLiteral    bool   // Dir 已由目录选择器校验，保留文件名中的空白
 	ResumeSessionID string // 可选：恢复已有会话时原生 --resume 注入
 	ResumeAgent     string // 可选：指定 resume 使用的 agent
+	SSHHost         string // 仅 ssh 工作区：用户填的主机
+	RemoteDir       string // 仅 ssh 工作区：远端目录，可空
 
 	// PromptImages 是随任务描述一起交给 agent 的图片（绝对路径），在 Prompt 之前逐张单独粘贴。
 	PromptImages []string
@@ -504,6 +511,9 @@ func buildInteractiveCommand(ag Agent, wsName, shellBin string) ([]string, []str
 
 // Create 创建工作区并启动主终端。
 func (m *WorkspaceManager) Create(req CreateWorkspaceRequest) (*Workspace, error) {
+	if req.Kind == WorkspaceKindSSH {
+		return m.createSSH(req)
+	}
 	ag, ok := m.lookupAgent(req.Agent)
 	if !ok {
 		if catAg, found := LookupCatalogAgent(req.Agent); found {
@@ -1380,7 +1390,10 @@ func (s *Workspace) Info() WorkspaceInfo {
 	for _, t := range terms {
 		exited, code := t.PTY.Exited()
 		cols, rows := t.PTY.Size()
-		tCwd := t.PTY.Cwd()
+		tCwd := ""
+		if s.Kind != WorkspaceKindSSH { // 远端路径不能当本机的用
+			tCwd = t.PTY.Cwd()
+		}
 		if tCwd == "" {
 			tCwd = t.InitialDir
 		}
@@ -1454,6 +1467,9 @@ func (s *Workspace) Info() WorkspaceInfo {
 		}
 	}
 	for i, ti := range termInfos {
+		if s.Kind == WorkspaceKindSSH {
+			break
+		}
 		if hasAlive && !ti.Alive {
 			continue
 		}
@@ -1512,7 +1528,7 @@ func (s *Workspace) Info() WorkspaceInfo {
 			t.detectedAgent = ""
 			t.activeCmd = ""
 		}
-	} else if !s.portsRefreshing && (s.cachedPortsAt.IsZero() || time.Since(s.cachedPortsAt) > 2500*time.Millisecond) {
+	} else if s.Kind != WorkspaceKindSSH && !s.portsRefreshing && (s.cachedPortsAt.IsZero() || time.Since(s.cachedPortsAt) > 2500*time.Millisecond) {
 		s.portsRefreshing = true
 		pidsCopy := make(map[string]int, len(termPIDs))
 		for k, v := range termPIDs {
@@ -1569,6 +1585,7 @@ func (s *Workspace) Info() WorkspaceInfo {
 		RepoRoot: s.RepoRoot, BaseBranch: s.BaseBranch,
 		DiffAdd: s.cachedDiffStat.Add, DiffDel: s.cachedDiffStat.Del, DiffFiles: s.cachedDiffStat.Files,
 		Dir: s.Dir, Cwd: liveCwd, DirEntries: dirEntries, Agent: s.Agent,
+		SSHHost: s.SSHHost, RemoteDir: s.RemoteDir,
 		Ports:          append([]int(nil), s.cachedPorts...),
 		StatusText:     s.statusText,
 		UnreadCount:    s.unread,
@@ -1698,6 +1715,12 @@ func (m *WorkspaceManager) AddTerminalSplit(wid, role, title, dir, split string,
 	}
 	if role != "shell" && role != "agent" {
 		return nil, fmt.Errorf("未知终端角色 %q（可选 shell / agent）", role)
+	}
+	if s.Kind == WorkspaceKindSSH {
+		if strings.TrimSpace(dir) != "" || len(cmd) > 0 {
+			return nil, ErrSSHUnsupported
+		}
+		cmd = append([]string(nil), s.argv...)
 	}
 	spawnDir := strings.TrimSpace(dir)
 	if spawnDir != "" {
@@ -1854,6 +1877,9 @@ func (m *WorkspaceManager) archive(wid string, keepWorktree bool) error {
 func (m *WorkspaceManager) Diff(wid string) (DiffResult, error) {
 	s, err := m.Get(wid)
 	if err != nil {
+		return DiffResult{}, err
+	}
+	if err := s.RequireLocal(); err != nil {
 		return DiffResult{}, err
 	}
 	info := s.Info()
@@ -2066,6 +2092,9 @@ func (m *WorkspaceManager) SendBack(wid string, comments []SendBackComment, note
 func (m *WorkspaceManager) Merge(wid string) (string, error) {
 	s, err := m.Get(wid)
 	if err != nil {
+		return "", err
+	}
+	if err := s.RequireLocal(); err != nil {
 		return "", err
 	}
 	if s.Kind != WorkspaceKindWorktree {

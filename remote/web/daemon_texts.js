@@ -46,6 +46,8 @@
     "PR 标题不能为空": "The PR title can't be empty",
     "PR 目标分支必须与当前分支不同": "Choose a base branch other than the current branch",
     "SSH 主机 %q 无效": "Invalid SSH host %q",
+    "SSH 工作区不支持此操作": "SSH workspaces don't support this",
+    "SSH 工作区只接受主机、远端目录和名称": "An SSH workspace only takes a host, a remote folder and a name",
     "Token 不对: %v": "Unexpected token error: %v",
     "Token 应存进钥匙串": "The token should be saved to the keychain",
     "Token 或账号 ID 格式不对，没有存进钥匙串": "The token or account ID is malformed, so it was not saved to the keychain",

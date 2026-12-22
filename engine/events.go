@@ -168,7 +168,10 @@ func (m *WorkspaceManager) watchTerminalExit(w *Workspace, t *WorkspaceTerminal)
 		<-done
 		_, code := t.PTY.Exited()
 		scroll := stripANSI(t.PTY.Scrollback())
-		ag, sid := ExtractAgentSessionID(scroll)
+		var ag, sid string
+		if w.Kind != WorkspaceKindSSH {
+			ag, sid = ExtractAgentSessionID(scroll)
+		}
 		sessionCaptured := false
 
 		w.mu.Lock()
