@@ -306,7 +306,7 @@ var enMessages = map[string]string{
 	"在 %s 上接入 Agent 状态？": "Set up agent status on %s?",
 	"从 %s 上移除 Agent 状态？": "Remove agent status from %s?",
 	"新版 Claude Code 会自己上报状态，不用接入；Codex、旧版 Claude Code 或在远端 tmux 里使用时才需要。\n\n会在远端安装 ~/.hivetty/agent-status，并在 ~/.claude/settings.json 和 ~/.codex/config.toml 里加上调用它的 hook，原文件备份为 .hivetty-bak。只上报状态和工具名，不发送对话内容。需要能免密登录。": "Recent versions of Claude Code report their status without this. You need it for Codex, older Claude Code, or agents inside a remote tmux.\n\nThis installs ~/.hivetty/agent-status on the remote host and adds hooks that call it to ~/.claude/settings.json and ~/.codex/config.toml. The original files are backed up as .hivetty-bak. Only status and tool names are reported, never conversation content. Requires passwordless login.",
-	"会从远端的 ~/.claude/settings.json 和 ~/.codex/config.toml 里去掉 Hivetty 加的 hook，其余设置不变。":                                                             "This removes the hooks Hivetty added to ~/.claude/settings.json and ~/.codex/config.toml on the remote host. Other settings stay the same.",
+	"会从远端的 ~/.claude/settings.json 和 ~/.codex/config.toml 里去掉 Hivetty 加的 hook，其余设置不变。": "This removes the hooks Hivetty added to ~/.claude/settings.json and ~/.codex/config.toml on the remote host. Other settings stay the same.",
 	"接入":                                  "Set up",
 	"正在连接 %s…":                            "Connecting to %s…",
 	"修改远端 Agent 配置失败":                     "Couldn't change the remote agent settings",
