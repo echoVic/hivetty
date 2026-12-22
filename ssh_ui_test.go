@@ -640,7 +640,19 @@ func TestSSHPortForward(t *testing.T) {
 	}
 	starts := 0
 	done := make(chan struct{})
-	a.sshPorts.start = func(_ context.Context, host string, port int) (*engine.SSHForward, error) {
+	var retries atomic.Int32
+	var back atomic.Pointer[chan struct{}] // 不为空时重连成功
+	a.sshPorts.retry = []time.Duration{time.Millisecond, 20 * time.Millisecond}
+	a.sshPorts.start = func(_ context.Context, host string, port, local int) (*engine.SSHForward, error) {
+		if local != 0 {
+			if local != 45173 {
+				t.Errorf("重连用了本机端口 %d", local)
+			}
+			if n := retries.Add(1); back.Load() == nil || n < 2 {
+				return nil, errors.New("网络不通")
+			}
+			return &engine.SSHForward{Host: host, RemotePort: port, LocalPort: local, Done: *back.Load()}, nil
+		}
 		starts++
 		if port == 8080 {
 			return nil, errors.New("me@dev 拒绝连接")
@@ -701,9 +713,64 @@ func TestSSHPortForward(t *testing.T) {
 	}
 	tt.Frame()
 	before := shown()
+	again := make(chan struct{})
+	back.Store(&again)
 	close(done)
+	wait("重新连上", func() bool { return a.sshPorts.tunnels["s-ssh"][0].forward.Done == (<-chan struct{})(again) })
+	tt.Frame()
+	if shown() != before || retries.Load() != 2 {
+		t.Errorf("重连后侧栏端口应不变: %d -> %d，试了 %d 次", before, shown(), retries.Load())
+	}
+	back.Store(nil)
+	close(again)
 	wait("断开后去掉端口", func() bool { return shown() < before })
 	if ports := a.sidebarPorts(a.findWorkspace("s-ssh")); len(ports) != 0 {
 		t.Errorf("还留着端口 %v", ports)
+	}
+}
+
+func TestSSHSidebarShowsRemoteBranch(t *testing.T) {
+	a := newSSHTestWorkbench()
+	attachFakeTerm(t, a, "s-ssh", "agent", "ready\n")
+	var loads atomic.Int32
+	a.sshDiff = func(context.Context, string, string) (engine.DiffResult, error) {
+		n := int(loads.Add(1))
+		if n == 3 {
+			return engine.DiffResult{}, errors.New("断线")
+		}
+		return engine.DiffResult{Branch: "feat/side", Add: n * 100, Del: 7, Files: []engine.DiffFile{{Path: "a"}}}, nil
+	}
+	tt := ui.NewTester(a.view, 1240, 760)
+	turn := func() {
+		onUI(a, func() {
+			for _, state := range []string{"working", "done"} {
+				a.findWorkspace("s-ssh").AgentState = state
+				a.recordStates(a.workspaces, false)
+			}
+		})()
+	}
+	wait := func(what string, ok func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(3 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("没等到%s: %q", what, tt.Texts())
+			}
+			tt.Frame()
+		}
+	}
+	turn()
+	tt.Frame()
+	if loads.Load() != 0 {
+		t.Error("没看过 Diff 时不应自己去连远端")
+	}
+	a.cli = client.New("127.0.0.1:1")
+	onUI(a, func() { a.loadDiff("s-ssh") })()
+	wait("分支和改动数", func() bool { return tt.HasText("feat/side") && tt.HasText("+100 −7") })
+	turn()
+	wait("新的改动数", func() bool { return tt.HasText("+200 −7") })
+	turn()
+	wait("第三次采集", func() bool { return loads.Load() == 3 && !a.sshGitInfo["s-ssh"].refreshing })
+	if !tt.HasText("+200 −7") {
+		t.Error("采集失败应保留原来的数字")
 	}
 }

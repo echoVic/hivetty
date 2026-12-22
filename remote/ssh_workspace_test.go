@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -48,10 +49,10 @@ func TestSSHWorkspaceHasNoGitOnPhone(t *testing.T) {
 	if local == nil || !local.CanCommit {
 		t.Fatalf("测试仓库应可提交: %+v", local)
 	}
-	if _, err := b.Commit(ctx, ws.ID, local.Target, "must not commit"); !errors.Is(err, engine.ErrSSHUnsupported) {
+	if _, err := b.Commit(ctx, ws.ID, local.Target, "must not commit"); err == nil {
 		t.Errorf("Commit: %v", err)
 	}
-	if _, err := b.PullRequest(ctx, ws.ID, local.Target, "title", "body", ""); !errors.Is(err, engine.ErrSSHUnsupported) {
+	if _, err := b.PullRequest(ctx, ws.ID, local.Target, "title", "body", ""); err == nil {
 		t.Errorf("PullRequest: %v", err)
 	}
 	if head, err := gitRead(ctx, home, "rev-parse", "HEAD"); err != nil || head != local.head {
@@ -102,7 +103,83 @@ func TestSSHWorkspaceDiffOnPhone(t *testing.T) {
 		t.Fatal(err)
 	}
 	diff, err := b.Diff(ws.ID)
-	if err != nil || diff.Err != "" || !diff.ReadOnly || diff.Git != nil || len(diff.Files) != 1 || diff.Files[0].Path != "far.txt" || diff.Add != 1 {
-		t.Fatalf("Diff = %+v, %v", diff, err)
+	if err != nil || diff.Err != "" || !diff.ReadOnly || diff.Git == nil || !diff.Git.CanCommit || diff.Git.CanPR || len(diff.Files) != 1 || diff.Files[0].Path != "far.txt" || diff.Add != 1 {
+		t.Fatalf("Diff = %+v %+v, %v", diff, diff.Git, err)
+	}
+
+	ctx := context.Background()
+	gitRun(t, far, "config", "user.name", "far")
+	gitRun(t, far, "config", "user.email", "far@example.com")
+	write := func(content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(far, "far.txt"), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("rEmote\n") // 状态和长度都没变，只有内容变了
+	if _, err := b.Commit(ctx, ws.ID, diff.Git.Target, "unseen"); !errors.Is(err, ErrGitTargetMoved) {
+		t.Fatalf("没看过的内容不能提交: %v", err)
+	}
+	write("remote\n")
+	if res, err := b.Commit(ctx, ws.ID, diff.Git.Target, "from phone"); err != nil || res.Hash == "" {
+		t.Fatalf("Commit = %+v, %v", res, err)
+	}
+
+	bare := t.TempDir()
+	gitRun(t, bare, "init", "--bare")
+	gitRun(t, far, "switch", "-c", "task/phone")
+	gitRun(t, far, "remote", "add", "origin", "https://github.com/example/project.git")
+	gh := `#!/bin/sh
+if [ "$2" = list ]; then
+  [ ! -e "$HOME/gh-broken" ] || { echo 'not logged in' >&2; exit 1; }
+  [ ! -e "$HOME/.git/gh-args" ] || echo https://github.com/example/project/pull/23
+  exit 0
+fi
+printf '%s\n' "$@" > "$HOME/.git/gh-args"
+echo https://github.com/example/project/pull/23
+`
+	// 推送换成本机的裸仓库，其余 git 命令照常。
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	git := "#!/bin/sh\nif [ \"$1\" = push ]; then exec " + realGit + " push " + bare + " HEAD; fi\nexec " + realGit + " \"$@\"\n"
+	for name, script := range map[string]string{"gh": gh, "git": git} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	diff, err = b.Diff(ws.ID)
+	if err != nil || diff.Git == nil || !diff.Git.CanPR || diff.Git.CanCommit || diff.Git.GitHub != "example/project" || diff.Git.Base != "main" {
+		t.Fatalf("Git = %+v, %v", diff.Git, err)
+	}
+	pushed := func() bool {
+		return exec.Command(realGit, "--git-dir", bare, "rev-parse", "--verify", "refs/heads/task/phone").Run() == nil
+	}
+	if _, err := b.PullRequest(ctx, ws.ID, "stale", "T", "", ""); !errors.Is(err, ErrGitTargetMoved) {
+		t.Errorf("过期的目标: %v", err)
+	}
+	broken := filepath.Join(far, "gh-broken")
+	if err := os.WriteFile(filepath.Join(far, ".git/info/exclude"), []byte("gh-broken\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(broken, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.PullRequest(ctx, ws.ID, diff.Git.Target, "T", "", ""); err == nil || !strings.Contains(err.Error(), "not logged in") || pushed() {
+		t.Errorf("gh 没登录时不应推送: %v", err)
+	}
+	if err := os.Remove(broken); err != nil {
+		t.Fatal(err)
+	}
+	pr, err := b.PullRequest(ctx, ws.ID, diff.Git.Target, "T", "B", "")
+	if err != nil || pr.Existing || !strings.HasSuffix(pr.URL, "/23") || !pushed() {
+		t.Fatalf("PR = %+v, %v", pr, err)
+	}
+	if args, _ := os.ReadFile(filepath.Join(far, ".git/gh-args")); string(args) != "pr\ncreate\n--title\nT\n--body\nB\n--base\nmain\n--draft\n--head\ntask/phone\n--repo\ngithub.com/example/project\n" {
+		t.Errorf("gh 参数 %q", args)
+	}
+	if pr, err := b.PullRequest(ctx, ws.ID, diff.Git.Target, "T", "B", ""); err != nil || !pr.Existing {
+		t.Errorf("已有 PR 应直接返回: %+v, %v", pr, err)
 	}
 }

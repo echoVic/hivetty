@@ -411,4 +411,6 @@ var English = map[string]string{
 	"没有取到 %s 的端口":                                               "Couldn't list the ports on %s",
 	"端口 %d 无效":                                                  "Invalid port %d",
 	"本机没有空闲端口":                                                  "No free port on this Mac",
+	"查询 GitHub PR 失败，请检查 %s 上的 gh 登录: %s":                       "Couldn't look up GitHub PRs. Check that gh is signed in on %s: %s",
+	"本机端口 %d 被占用":                                               "Port %d on this Mac is in use",
 }

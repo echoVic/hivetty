@@ -44,6 +44,54 @@ func (a *app) fetchSSHDiff(host, remoteDir string) client.Diff {
 	return d
 }
 
+// sshGitInfo 是最近一次采集 Diff 得到的远端仓库概况。
+type sshGitInfo struct {
+	branch          string
+	add, del, files int
+	refreshing      bool
+}
+
+func (a *app) setSSHGitInfo(sid string, d client.Diff) {
+	if a.sshGitInfo == nil {
+		a.sshGitInfo = map[string]sshGitInfo{}
+	}
+	a.sshGitInfo[sid] = sshGitInfo{branch: d.Branch, add: d.Add, del: d.Del, files: len(d.Files)}
+}
+
+func (a *app) applySSHGitInfo(ws *client.Workspace) {
+	if info, ok := a.sshGitInfo[ws.ID]; ok && isSSHWorkspace(ws) {
+		ws.Branch, ws.DiffAdd, ws.DiffDel, ws.DiffFiles = info.branch, info.add, info.del, info.files
+	}
+}
+
+// refreshSSHGitInfo 在远端 agent 干完一轮后更新侧栏。只对已经成功看过 Diff 的工作区做：
+// 没看过的不知道能不能免密登录，也不该替用户去连。失败就保留原来的数字。
+func (a *app) refreshSSHGitInfo(sid string) {
+	info, ok := a.sshGitInfo[sid]
+	ws := a.findWorkspace(sid)
+	if !ok || info.refreshing || ws == nil {
+		return
+	}
+	info.refreshing = true
+	a.sshGitInfo[sid] = info
+	host, dir := ws.SSHHost, ws.RemoteDir
+	go func() {
+		d := a.fetchSSHDiff(host, dir)
+		a.update(func() {
+			info, ok := a.sshGitInfo[sid]
+			if !ok {
+				return
+			}
+			if d.Err != "" {
+				info.refreshing = false
+				a.sshGitInfo[sid] = info
+				return
+			}
+			a.setSSHGitInfo(sid, d)
+		})
+	}()
+}
+
 // diffBranch 是 Diff 对应的分支；SSH 工作区的分支只有采集过 Diff 才知道。
 func (a *app) diffBranch(s *client.Workspace) string {
 	if s == nil {

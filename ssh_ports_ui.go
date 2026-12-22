@@ -27,12 +27,23 @@ type sshPortsState struct {
 	ports      []engine.SSHPort
 	input      string
 	err        string
-	forwards   map[string][]*engine.SSHForward
+	tunnels    map[string][]*sshTunnel
 
 	// 测试里换成假的。
 	list  func(ctx context.Context, host string) ([]engine.SSHPort, error)
-	start func(ctx context.Context, host string, port int) (*engine.SSHForward, error)
+	start func(ctx context.Context, host string, port, localPort int) (*engine.SSHForward, error)
+	retry []time.Duration
 }
+
+// sshTunnel 是用户打开的一个远端端口，断线时换一条新的 SSHForward，本机端口不变。
+type sshTunnel struct {
+	host       string
+	remotePort int
+	forward    *engine.SSHForward
+}
+
+// 睡眠唤醒或换网络后，网络往往要过一会儿才通。加起来约 5 分钟，还连不上就放弃。
+var sshTunnelRetry = []time.Duration{time.Second, 3 * time.Second, 10 * time.Second, 30 * time.Second, time.Minute, time.Minute, 2 * time.Minute}
 
 // sidebarPorts 是侧栏显示的本机端口；SSH 工作区显示隧道在本机的端口。
 func (a *app) sidebarPorts(s *client.Workspace) []int {
@@ -40,8 +51,8 @@ func (a *app) sidebarPorts(s *client.Workspace) []int {
 		return s.Ports
 	}
 	var ports []int
-	for _, f := range a.sshPorts.forwards[s.ID] {
-		ports = append(ports, f.LocalPort)
+	for _, t := range a.sshPorts.tunnels[s.ID] {
+		ports = append(ports, t.forward.LocalPort)
 	}
 	return ports
 }
@@ -76,29 +87,26 @@ func (a *app) openSSHPorts(ws *client.Workspace) {
 func (a *app) forwardSSHPort(port int) {
 	st := &a.sshPorts
 	wid, host, gen := st.wid, st.host, st.generation
-	show := func(f *engine.SSHForward) {
+	show := func(t *sshTunnel) {
 		st.open = false
 		a.selectWorkspace(wid)
-		a.openWebPreview(fmt.Sprintf("http://127.0.0.1:%d", f.LocalPort))
+		a.openWebPreview(fmt.Sprintf("http://127.0.0.1:%d", t.forward.LocalPort))
 	}
 	if st.connecting {
 		return
 	}
-	for _, f := range st.forwards[wid] {
-		if f.RemotePort == port {
-			show(f)
+	for _, t := range st.tunnels[wid] {
+		if t.remotePort == port {
+			show(t)
 			return
 		}
 	}
-	start := st.start
-	if start == nil {
-		start = engine.StartSSHForward
-	}
+	start := a.sshForwardStarter()
 	st.connecting, st.err = true, ""
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		f, err := start(ctx, host, port)
+		f, err := start(ctx, host, port, 0)
 		a.update(func() {
 			current := st.open && st.generation == gen
 			if st.generation == gen {
@@ -115,45 +123,89 @@ func (a *app) forwardSSHPort(port int) {
 				go f.Close()
 				return
 			}
-			if st.forwards == nil {
-				st.forwards = map[string][]*engine.SSHForward{}
+			if st.tunnels == nil {
+				st.tunnels = map[string][]*sshTunnel{}
 			}
-			st.forwards[wid] = append(st.forwards[wid], f)
-			go func() {
-				<-f.Done
-				a.update(func() {
-					if a.dropSSHForward(wid, f) {
-						a.notify(trf("%s 的端口 %d 已断开", host, port))
-					}
-				})
-			}()
-			show(f)
+			t := &sshTunnel{host: host, remotePort: port, forward: f}
+			st.tunnels[wid] = append(st.tunnels[wid], t)
+			go a.watchSSHTunnel(wid, t, f)
+			show(t)
 		})
 	}()
 }
 
-// dropSSHForward 从列表里去掉一条隧道；已经不在时返回 false。
-func (a *app) dropSSHForward(wid string, f *engine.SSHForward) bool {
-	list := a.sshPorts.forwards[wid]
-	i := slices.Index(list, f)
+func (a *app) sshForwardStarter() func(ctx context.Context, host string, port, localPort int) (*engine.SSHForward, error) {
+	if a.sshPorts.start != nil {
+		return a.sshPorts.start
+	}
+	return engine.StartSSHForward
+}
+
+// watchSSHTunnel 等 f 断开；不是用户关的就按 sshTunnelRetry 重连。
+func (a *app) watchSSHTunnel(wid string, t *sshTunnel, f *engine.SSHForward) {
+	<-f.Done
+	a.update(func() {
+		if slices.Contains(a.sshPorts.tunnels[wid], t) {
+			a.notify(trf("%s 的端口 %d 已断开，正在重连…", t.host, t.remotePort))
+			a.retrySSHTunnel(wid, t, 0)
+		}
+	})
+}
+
+func (a *app) retrySSHTunnel(wid string, t *sshTunnel, attempt int) {
+	delays := a.sshPorts.retry
+	if delays == nil {
+		delays = sshTunnelRetry
+	}
+	if attempt >= len(delays) {
+		a.dropSSHTunnel(wid, t)
+		a.notify(trf("%s 的端口 %d 重连失败，请重新打开", t.host, t.remotePort))
+		return
+	}
+	start, local := a.sshForwardStarter(), t.forward.LocalPort
+	time.AfterFunc(delays[attempt], func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		f, err := start(ctx, t.host, t.remotePort, local)
+		a.update(func() {
+			switch {
+			case !slices.Contains(a.sshPorts.tunnels[wid], t): // 等重连时用户关掉了
+				if err == nil {
+					go f.Close()
+				}
+			case err != nil:
+				a.retrySSHTunnel(wid, t, attempt+1)
+			default:
+				t.forward = f
+				a.notify(trf("%s 的端口 %d 已重新连上", t.host, t.remotePort))
+				go a.watchSSHTunnel(wid, t, f)
+			}
+		})
+	})
+}
+
+// dropSSHTunnel 从列表里去掉一条隧道；已经不在时返回 false。
+func (a *app) dropSSHTunnel(wid string, t *sshTunnel) bool {
+	list := a.sshPorts.tunnels[wid]
+	i := slices.Index(list, t)
 	if i < 0 {
 		return false
 	}
-	a.sshPorts.forwards[wid] = slices.Delete(slices.Clone(list), i, i+1)
+	a.sshPorts.tunnels[wid] = slices.Delete(slices.Clone(list), i, i+1)
 	return true
 }
 
-func (a *app) stopSSHForward(wid string, f *engine.SSHForward) {
-	if a.dropSSHForward(wid, f) {
-		go f.Close()
+func (a *app) stopSSHTunnel(wid string, t *sshTunnel) {
+	if a.dropSSHTunnel(wid, t) {
+		go t.forward.Close()
 	}
 }
 
-func (a *app) stopSSHForwards(wid string) {
-	for _, f := range a.sshPorts.forwards[wid] {
-		go f.Close()
+func (a *app) stopSSHTunnels(wid string) {
+	for _, t := range a.sshPorts.tunnels[wid] {
+		go t.forward.Close()
 	}
-	delete(a.sshPorts.forwards, wid)
+	delete(a.sshPorts.tunnels, wid)
 }
 
 func (a *app) submitSSHPort() {

@@ -82,7 +82,7 @@ while True: s.accept()[0].close()"`)
 	remote := busy.Addr().(*net.TCPAddr).Port
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	f, err := StartSSHForward(ctx, "me@dev:2222", remote)
+	f, err := StartSSHForward(ctx, "me@dev:2222", remote, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,11 +109,21 @@ while True: s.accept()[0].close()"`)
 		t.Errorf("ssh 参数: %s", args)
 	}
 
+	again, err := StartSSHForward(ctx, "me@dev:2222", remote, f.LocalPort)
+	if err != nil || again.LocalPort != f.LocalPort {
+		t.Fatalf("重连应用回原来的本机端口: %+v %v", again, err)
+	}
+	again.Close()
+	<-again.Done
+	if _, err := StartSSHForward(ctx, "me@dev:2222", remote, remote); err == nil || !strings.Contains(err.Error(), "被占用") {
+		t.Errorf("指定的本机端口被占用时应报错: %v", err)
+	}
+
 	useFakeSSH(t, "echo 'Permission denied (publickey).' >&2; exit 255")
-	if _, err := StartSSHForward(ctx, "dev", remote); err == nil || !strings.Contains(err.Error(), "Permission denied") {
+	if _, err := StartSSHForward(ctx, "dev", remote, 0); err == nil || !strings.Contains(err.Error(), "Permission denied") {
 		t.Errorf("连不上时应说明原因: %v", err)
 	}
-	if _, err := StartSSHForward(ctx, "dev", 70000); err == nil {
+	if _, err := StartSSHForward(ctx, "dev", 70000, 0); err == nil {
 		t.Error("无效端口应拒绝")
 	}
 }

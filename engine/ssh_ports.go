@@ -102,8 +102,8 @@ exec 3<&-
 wait "$p"`
 
 // StartSSHForward 建立到 host 上 remotePort 的隧道，连通后才返回。本机优先用同一个端口号，
-// 被占用时换一个空闲的。只监听 127.0.0.1。
-func StartSSHForward(ctx context.Context, host string, remotePort int) (*SSHForward, error) {
+// 被占用时换一个空闲的；localPort 不为 0 时只用它（重连时已经打开的网页还指着它）。只监听 127.0.0.1。
+func StartSSHForward(ctx context.Context, host string, remotePort, localPort int) (*SSHForward, error) {
 	target, err := parseSSHHost(host)
 	if err != nil {
 		return nil, err
@@ -111,9 +111,16 @@ func StartSSHForward(ctx context.Context, host string, remotePort int) (*SSHForw
 	if remotePort < 1 || remotePort > 65535 {
 		return nil, fmt.Errorf("端口 %d 无效", remotePort)
 	}
-	local, err := pickLocalPort(remotePort)
+	want := localPort
+	if want == 0 {
+		want = remotePort
+	}
+	local, err := pickLocalPort(want)
 	if err != nil {
 		return nil, err
+	}
+	if localPort != 0 && local != localPort {
+		return nil, fmt.Errorf("本机端口 %d 被占用", localPort)
 	}
 	spec := fmt.Sprintf("127.0.0.1:%d:localhost:%d", local, remotePort)
 	dest := []string{"--", target.dest}

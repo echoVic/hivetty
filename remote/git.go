@@ -21,6 +21,13 @@ import (
 var errGitBusy = errors.New("另一项 Git 操作正在进行，请稍后再试")
 var githubOrigin = regexp.MustCompile(`(?i)^(?:https://github\.com/|ssh://git@github\.com/|git@github\.com:)([a-z0-9_-]+/[a-z0-9_.-]+)$`)
 
+func githubRepo(origin string) string {
+	if match := githubOrigin.FindStringSubmatch(origin); len(match) > 0 {
+		return strings.TrimSuffix(match[1], ".git")
+	}
+	return ""
+}
+
 type gitTarget struct {
 	GitView
 	root, head, origin string
@@ -129,10 +136,7 @@ func inspectGitTarget(ctx context.Context, ws *engine.Workspace) *gitTarget {
 			base = engine.DetectDefaultBranch(root)
 		}
 	}
-	var repo string
-	if match := githubOrigin.FindStringSubmatch(origin); len(match) > 0 {
-		repo = strings.TrimSuffix(match[1], ".git")
-	}
+	repo := githubRepo(origin)
 	_, ghErr := exec.LookPath("gh")
 	// A review can outlive a local terminal's CWD, a branch switch, or a local commit.
 	digest := sha256.New()
@@ -170,6 +174,9 @@ func (b *EngineBackend) Commit(ctx context.Context, wid, expected, message strin
 	defer b.gitMu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
+	if ws, err := b.get(wid); err == nil && ws.Kind == engine.WorkspaceKindSSH {
+		return b.sshCommit(ctx, ws, expected, message)
+	}
 	ws, target, err := b.checkedGitTarget(ctx, wid, expected)
 	if err != nil {
 		return CommitResult{}, err
@@ -216,6 +223,9 @@ func (b *EngineBackend) PullRequest(ctx context.Context, wid, expected, title, b
 	defer b.gitMu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, 75*time.Second)
 	defer cancel()
+	if ws, err := b.get(wid); err == nil && ws.Kind == engine.WorkspaceKindSSH {
+		return b.sshPullRequest(ctx, ws, expected, title, body, base)
+	}
 	_, target, err := b.checkedGitTarget(ctx, wid, expected)
 	if err != nil {
 		return PullRequestResult{}, err

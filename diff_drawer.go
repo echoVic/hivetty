@@ -111,6 +111,9 @@ func (a *app) loadDiff(sid string) {
 				return
 			}
 			a.diffMap[sid] = &d
+			if sshHost != "" && d.Err == "" {
+				a.setSSHGitInfo(sid, d)
+			}
 			if sshHost != "" && d.Err == "" && a.sshPRBranch[sid] != d.Branch {
 				delete(a.prMap, sid) // 远端换了分支，之前的 PR 不再对应
 			}

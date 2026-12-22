@@ -244,8 +244,9 @@ type app struct {
 	sshRevert   func(ctx context.Context, host, remoteDir, patch string) error
 	sshPR       func(ctx context.Context, host, remoteDir, branch, title, body, base string) (*engine.PRStatus, error)
 	sshPorts    sshPortsState
-	sshGitBusy  map[string]bool   // 正在提交或还原的工作区
-	sshPRBranch map[string]string // prMap 里的 PR 属于哪个远端分支
+	sshGitInfo  map[string]sshGitInfo // 侧栏显示的远端分支和改动数
+	sshGitBusy  map[string]bool       // 正在提交或还原的工作区
+	sshPRBranch map[string]string     // prMap 里的 PR 属于哪个远端分支
 	sshUpload   func(ctx context.Context, host string, paths []string) ([]string, error)
 
 	// 连接与反馈
@@ -491,7 +492,8 @@ func (a *app) upsertWorkspace(s client.Workspace) {
 }
 
 func (a *app) removeWorkspaceLocal(sid string) {
-	a.stopSSHForwards(sid)
+	a.stopSSHTunnels(sid)
+	delete(a.sshGitInfo, sid)
 	a.closeWorkspaceTermEntries(sid)
 	a.closeWorkspacePanelTabs(sid)
 	delete(a.workspaceUIs, sid)
@@ -804,6 +806,9 @@ func (a *app) recordStates(ss []client.Workspace, notifyBlocked bool) {
 	now := time.Now()
 	for _, s := range ss {
 		prev := a.prevStates[s.ID]
+		if prev == "working" && (s.AgentState == "done" || s.AgentState == "idle") {
+			a.refreshSSHGitInfo(s.ID)
+		}
 		if notifyBlocked && s.AgentState == "blocked" && prev != "blocked" {
 			if now.Sub(a.blockedNotify[s.ID]) >= blockedCooldown {
 				a.blockedNotify[s.ID] = now
@@ -2015,6 +2020,7 @@ func (a *app) workspaceRow(row ui.ListRow, t *ui.Theme, sid string) {
 		if ws := a.findWorkspace(sid); ws != nil {
 			copy := *ws
 			copy.Ports = a.sidebarPorts(ws)
+			a.applySSHGitInfo(&copy)
 			state.workspace = &copy
 			state.pr = a.workspacePrimaryPR(sid)
 		}
@@ -2073,8 +2079,8 @@ func (a *app) renderWorkspaceCard(t *ui.Theme, s *client.Workspace, tab workspac
 		}))
 		if isSSHWorkspace(s) {
 			m.Item(tr("打开远端端口…")).OnClick(onUI(a, func() { a.openSSHPorts(s) }))
-			for _, f := range a.sshPorts.forwards[s.ID] {
-				m.Item(trf("断开端口 %d", f.RemotePort)).OnClick(onUI(a, func() { a.stopSSHForward(s.ID, f) }))
+			for _, t := range a.sshPorts.tunnels[s.ID] {
+				m.Item(trf("断开端口 %d", t.remotePort)).OnClick(onUI(a, func() { a.stopSSHTunnel(s.ID, t) }))
 			}
 			m.Item(tr("接入远端 Agent 状态…")).OnClick(onUI(a, func() { a.askSSHHooks(s.SSHHost, true) }))
 			m.Item(tr("移除远端 Agent 状态…")).OnClick(onUI(a, func() { a.askSSHHooks(s.SSHHost, false) }))
@@ -2125,6 +2131,9 @@ func (a *app) renderWorkspaceCard(t *ui.Theme, s *client.Workspace, tab workspac
 	dirs := s.DirEntries
 	if isSSHWorkspace(s) {
 		dirs = nil
+		if s.Branch != "" {
+			dirs = []client.DirEntry{{Branch: s.Branch}}
+		}
 	} else if len(dirs) == 0 {
 		if d := liveWorkspaceDir(s); d != "" || s.Branch != "" {
 			dirs = []client.DirEntry{{Cwd: d, Branch: s.Branch, Dirty: s.Dirty}}
