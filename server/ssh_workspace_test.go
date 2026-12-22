@@ -1,6 +1,8 @@
 package server
 
 import (
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -33,9 +35,22 @@ func TestSSHWorkspaceOverHTTP(t *testing.T) {
 	git("init", "-b", "main")
 	git("config", "user.name", "Hivetty Test")
 	git("config", "user.email", "test@example.com")
-	git("commit", "--allow-empty", "-m", "baseline")
+	tracked := filepath.Join(home, "tracked.txt")
+	if err := os.WriteFile(tracked, []byte("baseline\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "tracked.txt")
+	git("commit", "-m", "baseline")
 	head := git("rev-parse", "HEAD")
 	if err := os.WriteFile(filepath.Join(home, "note.txt"), []byte("local edit\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// 一个能干净回退本机改动的补丁：守卫一旦丢失，回退接口就会改写这个文件。
+	if err := os.WriteFile(tracked, []byte("local edit\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	revert, err := json.Marshal(map[string]string{"patch": git("diff", "--", "tracked.txt")})
+	if err != nil {
 		t.Fatal(err)
 	}
 	orch, err := engine.New(t.TempDir())
@@ -60,7 +75,7 @@ func TestSSHWorkspaceOverHTTP(t *testing.T) {
 	base := srv.URL + "/api/v1/workspaces/" + ws.ID
 	for _, c := range []struct{ method, path, body string }{
 		{"GET", "/diff", ""},
-		{"POST", "/diff/revert-hunk", "{}"},
+		{"POST", "/diff/revert-hunk", string(revert)},
 		{"POST", "/git/commit", `{"message":"must not commit"}`},
 		{"GET", "/git/pr", ""},
 		{"POST", "/git/pr", "{}"},
@@ -71,10 +86,18 @@ func TestSSHWorkspaceOverHTTP(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		body, err := io.ReadAll(res.Body)
 		res.Body.Close()
-		if res.StatusCode != http.StatusConflict {
-			t.Errorf("%s %s = %d, want 409", c.method, c.path, res.StatusCode)
+		if err != nil {
+			t.Fatal(err)
 		}
+		// 只看状态码不够：空补丁、空标题也会返回 409。
+		if res.StatusCode != http.StatusConflict || !strings.Contains(string(body), engine.ErrSSHUnsupported.Error()) {
+			t.Errorf("%s %s = %d %s, want 409 %v", c.method, c.path, res.StatusCode, body, engine.ErrSSHUnsupported)
+		}
+	}
+	if got, err := os.ReadFile(tracked); err != nil || string(got) != "local edit\n" {
+		t.Errorf("本机文件被改写: %q, %v", got, err)
 	}
 	if got := git("rev-parse", "HEAD"); got != head {
 		t.Errorf("本机仓库多了提交: %s -> %s", head, got)
