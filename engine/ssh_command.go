@@ -138,13 +138,15 @@ func sshWrapperScript() string {
 }
 
 // ssh 自己出错（连不上、断线）时退出码是 255，其余是远端 shell 的退出码。
+// ?1049l 退出全屏时会恢复保存过的光标，没进过全屏就会跳到左上角，所以先用 ESC 7 存下当前位置。
 const sshWrapperTemplate = `trap ':' INT
 while :; do
   "$@"
   ec=$?
   [ "$ec" -eq 255 ] || exit "$ec"
   stty sane 2>/dev/null
-  printf '\033[?9;1000;1002;1003;1004;1005;1006;1015;1016;1049;2004l\033[=0;1u\033[>4;0m\033[?25h\r\n\033[2m{{note}}\033[0m\r\n'
+  printf '\0337\033[?1049l'
+  printf '\033[?9;1000;1002;1003;1004;1005;1006;1015;1016;2004l\033[=0;1u\033[>4;0m\033[?25h\r\n\033[2m{{note}}\033[0m\r\n'
   trap - INT
   IFS= read -r _ || exit 255
   trap ':' INT

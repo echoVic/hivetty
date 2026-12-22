@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/echoVic/hivetty/engine/vtscreen"
 )
 
 // useFakeSSH 把 ssh 换成一段脚本。-G 查询统一回答没有配置保活。
@@ -133,5 +135,47 @@ exit 7`)
 	}
 	if n := strings.Count(string(out), "按回车重连"); n != 2 {
 		t.Fatalf("应提示重连 2 次，实际 %d：%q", n, out)
+	}
+}
+
+// 断线后复位终端的那串序列不能挪动光标，否则重连提示会盖掉前面的输出。
+func TestSSHWrapperNoteKeepsEarlierOutput(t *testing.T) {
+	const refused = "ssh: connect to host dev port 22: Connection refused"
+	for _, c := range []struct {
+		name, out  string
+		keep, gone []string
+	}{
+		{"普通屏幕", `first\r\nsecond\r\n` + refused + `\r\n`, []string{"first", "second", refused}, nil},
+		{"全屏程序里断线", `first\r\nsecond\r\n\033[?1049h\033[Hfullscreen`, []string{"first", "second"}, []string{"fullscreen"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			useFakeSSH(t, "printf '"+c.out+"'\nexit 255")
+			argv, err := buildSSHCommand("dev", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			// 没有输入：提示打印完，read 读到 EOF 就退出。
+			out, _ := exec.Command(argv[0], argv[1:]...).Output()
+			screen, err := vtscreen.New(80, 24)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer screen.Close()
+			screen.Write(out)
+			text := screen.Text()
+			last := -1
+			for _, line := range append(c.keep, "[SSH ") {
+				i := strings.Index(text, line)
+				if i <= last {
+					t.Fatalf("%q 缺失或顺序不对，屏幕内容：\n%s", line, text)
+				}
+				last = i
+			}
+			for _, line := range c.gone {
+				if strings.Contains(text, line) {
+					t.Errorf("%q 应随全屏画面一起消失，屏幕内容：\n%s", line, text)
+				}
+			}
+		})
 	}
 }
