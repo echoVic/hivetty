@@ -148,7 +148,7 @@ class Server:
         if self.peer:
             self.peer.close()
             self.detached = time.monotonic()
-        self.peer, self.hello, self.inbox = None, False, bytearray()
+        self.peer, self.client, self.hello, self.inbox = None, 0, False, bytearray()
         self.queue, self.queued, self.sent, self.lag, self.moved = [], 0, 0, False, time.monotonic()
 
     def push(self, kind, data=b""):
@@ -222,6 +222,8 @@ class Server:
     def frame(self, kind, data):
         if kind == b"k":
             self.end(True)
+        elif kind == b"p":
+            self.client = struct.unpack(">I", data)[0]
         elif kind == b"w":
             self.size = struct.unpack("HHHH", data)
             self.resize_at = 0
@@ -324,11 +326,12 @@ class Server:
     def accept(self):
         peer, _ = self.listener.accept()
         if self.peer:
-            try:
-                if not self.sent:
-                    self.peer.send(b"q\0\0\0\0")
-            except OSError:
-                pass
+            # 旧客户端多半卡在往断掉的连接里写，等不到它自己退出。连接没断开，进程号就还是它的。
+            if self.client:
+                try:
+                    os.kill(self.client, signal.SIGHUP)
+                except OSError:
+                    pass
             self.drop()
         peer.setblocking(False)
         self.peer = peer
@@ -486,6 +489,7 @@ def attach(peer):
 
     code, buf = 1, bytearray()
     try:
+        send(b"p", struct.pack(">I", os.getpid()))
         resized()
         while True:
             r, _, _ = select.select([0, wake, peer], [], [])
@@ -512,8 +516,6 @@ def attach(peer):
                         body = body[os.write(1, body):]
                     if kind == b"x":
                         return min(body[0], 254)  # 255 是 ssh 自己断线用的
-                    if kind == b"q":
-                        return 0
     except OSError:
         return code
     finally:

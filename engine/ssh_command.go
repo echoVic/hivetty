@@ -128,6 +128,7 @@ func quoteRemoteArg(s string) string {
 // worktree 建过就直接进去，所以重连时再跑一遍也没关系。建不成就不启动 Agent，免得它改到主目录。
 // Agent 交给登录 shell 启动，nvm 之类在配置文件里设的 PATH 才有效；前后各发一个标记，
 // daemon 靠它知道另一头是不是 Agent（见 pty.Session.AgentRunning）。
+// 末尾的 exit 不能省：bash 和 zsh 会用最后一条命令顶替自己，那样就没人把终端的前台交还给后面的 shell。
 const remoteStartScript = `go() { d=$1; case $d in "~") d=$HOME ;; "~/"*) d=$HOME/${d#"~/"} ;; esac; CDPATH= cd -- "$d" 2>/dev/null; }; ` +
 	`say() { printf "\033[2m%s\033[0m\n" "$1" >&2; }; ` +
 	`dir=$1 nodir=$2 repo=$3 branch=$4 notree=$5 agent=$6 missing=$7 back=$8 sh=${SHELL:-/bin/sh}; ` +
@@ -138,8 +139,8 @@ const remoteStartScript = `go() { d=$1; case $d in "~") d=$HOME ;; "~/"*) d=$HOM
 	`go "$dir"; then :; ` +
 	`else say "$notree"; agent=; fi; ` +
 	`if [ -n "$agent" ]; then ` +
-	`case ${sh##*/} in sh|dash|ash|bash|ksh|zsh|fish) f=-lic ;; *) f=-ic ;; esac; ` +
-	`trap : INT QUIT; "$sh" $f "$agent"; ec=$?; trap - INT QUIT; ` +
+	`case ${sh##*/} in sh|dash|ash|bash|ksh|zsh) f=-lic e="; exit \$?" ;; fish) f=-lic e="; exit \$status" ;; csh|tcsh) f=-ic e="; exit \$status" ;; *) f=-ic e= ;; esac; ` +
+	`trap : INT QUIT; "$sh" $f "$agent$e"; ec=$?; trap - INT QUIT; ` +
 	`printf "\033]7501;hivetty=end\007\033]7501;state=clear\007\033[?9;1000;1002;1003;1004;1005;1006;1015;1016;2004l\033[=0;1u\033[>4;0m\033[?25h\r\n"; ` +
 	`if [ "$ec" -eq 127 ]; then say "$missing"; else say "$back"; fi; fi; ` +
 	`exec "$sh" -l`

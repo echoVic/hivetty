@@ -26,7 +26,10 @@ func useLocalSSH(t *testing.T) (disconnect func()) {
 	if screen, err := vtscreen.New(2, 2); err == nil {
 		screen.Close()
 	}
-	home := t.TempDir()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("HOME", home)
 	t.Setenv("SHELL", "/bin/sh")
 	t.Setenv("PS1", "$ ")
@@ -360,5 +363,145 @@ func TestSSHKeepRestoresModesAfterOverflow(t *testing.T) {
 	}
 	if head := out[i:min(i+400, len(out))]; !strings.Contains(head, "\x1b[?1000h") || !strings.Contains(head, "\x1b[?1049h\x1b[>5u") {
 		t.Fatalf("没有补上全屏、鼠标和键盘模式: %q", head)
+	}
+}
+
+// installRemoteAgent 在假的远端放一个 claude：显示收到的输入，读到 quit 就退出。
+func installRemoteAgent(t *testing.T) {
+	t.Helper()
+	bin := filepath.Join(os.Getenv("HOME"), "bin")
+	mkdirAll(t, bin)
+	writeExecutableScript(t, filepath.Join(bin, "claude"), `#!/bin/sh
+printf '\033[?2004hagent in %s\n' "$PWD"
+while IFS= read -r line; do
+  [ "$line" = quit ] && exit 0
+  echo "asked: $line"
+done
+`)
+	// PATH 只在登录配置里设，启动方式不对就找不到。
+	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".profile"), []byte("PATH=$HOME/bin:$PATH\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func remoteGitRepo(t *testing.T) string {
+	t.Helper()
+	repo := filepath.Join(os.Getenv("HOME"), "code", "api")
+	mkdirAll(t, repo)
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "trunk"}, {"config", "user.email", "t@example.com"}, {"config", "user.name", "t"},
+		{"commit", "-q", "--allow-empty", "-m", "first"},
+	} {
+		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	return repo
+}
+
+func TestSSHLaunchAgentInOwnBranch(t *testing.T) {
+	disconnect := useLocalSSH(t)
+	installRemoteAgent(t)
+	repo := remoteGitRepo(t)
+	m := newWorkspaceTestManager(t, t.TempDir())
+	w := createKept(t, m, CreateWorkspaceRequest{
+		Agent: "claude", RemoteDir: "~/code/api", RemoteWorktree: true, Branch: "feat/login", Prompt: "write tests",
+	})
+	tree := filepath.Join(os.Getenv("HOME"), strings.TrimPrefix(w.RemoteDir, "~/"))
+	if !strings.HasPrefix(w.RemoteDir, "~/.hivetty/worktrees/api-") || w.RemoteRepo != "~/code/api" || w.Info().Branch != "feat/login" {
+		t.Fatalf("字段异常: %+v", w.Info())
+	}
+	ps := w.PTY()
+	waitScreen(t, ps, `^agent in .*/\.hivetty/worktrees/api-`)
+	waitScreen(t, ps, `write tests`)
+	if text := screenOf(t, ps); strings.Contains(text, "asked:") {
+		t.Fatalf("任务被自动提交了:\n%s", text)
+	}
+	// 重连接回同一个 agent，不重跑，也不再填一遍任务。
+	disconnect()
+	waitFor(t, 15*time.Second, "重放", func() bool { return strings.Contains(string(ps.Scrollback()), "\x1bc") })
+	if text := waitScreen(t, ps, `write tests`); strings.Count(text, "agent in") != 1 {
+		t.Fatalf("重连后 agent 又启动了一次:\n%s", text)
+	}
+	typeLine(t, ps, "")
+	waitScreen(t, ps, `^asked: .*write tests`)
+	typeLine(t, ps, "quit")
+	waitScreen(t, ps, "Claude Code 已退出")
+	waitFor(t, 3*time.Second, "标记清掉", func() bool { return !ps.AgentRunning() })
+	typeLine(t, ps, "git branch --show-current")
+	waitScreen(t, ps, `^feat/login`)
+
+	// 新标签页进同一个目录，只开 shell。
+	aux, err := m.AddTerminalSplit(w.ID, "shell", "", "", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { killSession(aux.RemoteSession) })
+	waitScreen(t, aux.PTY, `\$$`)
+	typeLine(t, aux.PTY, "git branch --show-current")
+	if text := waitScreen(t, aux.PTY, `^feat/login`); strings.Contains(text, "agent in") {
+		t.Fatalf("新标签页也启动了 agent:\n%s", text)
+	}
+
+	if err := m.Archive(w.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 10*time.Second, "归档后删掉干净的 worktree", func() bool { _, err := os.Stat(tree); return os.IsNotExist(err) })
+	if out, err := exec.Command("git", "-C", repo, "branch", "--list", "feat/login").Output(); err != nil || !strings.Contains(string(out), "feat/login") {
+		t.Fatalf("分支应保留: %q, %v", out, err)
+	}
+}
+
+// 有没提交的改动时，归档不能删目录。
+func TestSSHArchiveKeepsDirtyWorktree(t *testing.T) {
+	useLocalSSH(t)
+	remoteGitRepo(t)
+	m := newWorkspaceTestManager(t, t.TempDir())
+	w := createKept(t, m, CreateWorkspaceRequest{RemoteDir: "~/code/api", RemoteWorktree: true})
+	waitScreen(t, w.PTY(), `\$$`)
+	tree := filepath.Join(os.Getenv("HOME"), strings.TrimPrefix(w.RemoteDir, "~/"))
+	if err := os.WriteFile(filepath.Join(tree, "draft.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sock := sessionSocket(w.main().RemoteSession)
+	if err := m.Archive(w.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 10*time.Second, "远端会话结束", func() bool { _, err := os.Stat(sock); return os.IsNotExist(err) })
+	time.Sleep(500 * time.Millisecond)
+	if _, err := os.Stat(filepath.Join(tree, "draft.txt")); err != nil {
+		t.Fatalf("没提交的改动被删了: %v", err)
+	}
+}
+
+// 分支建不成、目录进不去、没装 agent：都要说清楚，任务不能落进 shell。
+func TestSSHLaunchFailuresStayInShell(t *testing.T) {
+	useLocalSSH(t)
+	remoteGitRepo(t)
+	mkdirAll(t, filepath.Join(os.Getenv("HOME"), "plain"))
+	m := newWorkspaceTestManager(t, t.TempDir(), Agent{Name: "ghost", Bin: "/opt/local/bin/hivetty-no-such-agent"})
+	var all []*Workspace
+	for _, c := range []struct {
+		req        CreateWorkspaceRequest
+		want, tail string
+	}{
+		{CreateWorkspaceRequest{RemoteDir: "~/plain", RemoteWorktree: true}, "没有建成独立分支", "/plain"},
+		{CreateWorkspaceRequest{RemoteDir: "~/nope"}, "进不去远端目录，已留在家目录，Agent 没有启动", ""},
+		{CreateWorkspaceRequest{RemoteDir: "~/nope", RemoteWorktree: true}, "进不去远端目录，已留在家目录，Agent 没有启动", ""},
+		{CreateWorkspaceRequest{RemoteDir: "~/code/api"}, "远端没有找到 hivetty-no-such-agent", "/code/api"},
+	} {
+		c.req.Agent, c.req.Prompt = "ghost", "rm-everything"
+		w := createKept(t, m, c.req)
+		all = append(all, w)
+		waitScreen(t, w.PTY(), c.want)
+		waitScreen(t, w.PTY(), `\$$`)
+		typeLine(t, w.PTY(), `echo "at [${PWD#$HOME}]"`)
+		waitScreen(t, w.PTY(), regexp.QuoteMeta("at ["+c.tail+"]"))
+	}
+	time.Sleep(2 * time.Second)
+	for _, w := range all {
+		if text := screenOf(t, w.PTY()); strings.Contains(text, "rm-everything") {
+			t.Fatalf("任务被填进了 shell:\n%s", text)
+		}
 	}
 }
