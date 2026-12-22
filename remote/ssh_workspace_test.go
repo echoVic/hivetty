@@ -5,7 +5,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/echoVic/hivetty/engine"
 )
@@ -46,14 +48,36 @@ func TestSSHWorkspaceHasNoGitOnPhone(t *testing.T) {
 	if local == nil || !local.CanCommit {
 		t.Fatalf("测试仓库应可提交: %+v", local)
 	}
-	if _, err := b.Commit(ctx, ws.ID, local.Target, "must not commit"); !errors.Is(err, ErrGitTargetMoved) {
+	if _, err := b.Commit(ctx, ws.ID, local.Target, "must not commit"); !errors.Is(err, engine.ErrSSHUnsupported) {
 		t.Errorf("Commit: %v", err)
 	}
-	if _, err := b.PullRequest(ctx, ws.ID, local.Target, "title", "body", ""); !errors.Is(err, ErrGitTargetMoved) {
+	if _, err := b.PullRequest(ctx, ws.ID, local.Target, "title", "body", ""); !errors.Is(err, engine.ErrSSHUnsupported) {
 		t.Errorf("PullRequest: %v", err)
 	}
 	if head, err := gitRead(ctx, home, "rev-parse", "HEAD"); err != nil || head != local.head {
 		t.Errorf("本机仓库多了提交: %q -> %q, %v", local.head, head, err)
+	}
+	// 手机评审同样拒绝：打回的意见会贴进远端 shell。
+	for _, verdict := range []string{"approved", "rejected"} {
+		if err := b.Review(ws.ID, verdict, "REVIEWMARK"); !errors.Is(err, engine.ErrSSHUnsupported) {
+			t.Errorf("Review %s: %v", verdict, err)
+		}
+	}
+	if info := ws.Info(); info.ReviewState != engine.ReviewNone || info.ReviewNote != "" {
+		t.Errorf("评审状态变了: %q %q", info.ReviewState, info.ReviewNote)
+	}
+	// 假 ssh 是 cat，写进去的字会回显。
+	if _, err := ws.PTY().Write([]byte("sentinel\n")); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); !strings.Contains(string(ws.PTY().Scrollback()), "sentinel"); {
+		if time.Now().After(deadline) {
+			t.Fatal("没等到回显")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if out := string(ws.PTY().Scrollback()); strings.Contains(out, "REVIEWMARK") {
+		t.Errorf("评审意见写进了终端: %q", out)
 	}
 	if got := summaryRepo(ws.Info()); got != "SSH · me@dev" {
 		t.Fatalf("summaryRepo = %q", got)

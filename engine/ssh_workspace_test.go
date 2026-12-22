@@ -232,6 +232,9 @@ exit 255`)
 	case <-time.After(5 * time.Second):
 		t.Fatalf("Ctrl-C 后终端没有结束: %q", ps.Scrollback())
 	}
+	if _, code := ps.Exited(); code != 130 {
+		t.Errorf("退出码 = %d, want 130", code)
+	}
 	runs, err := os.ReadFile(count)
 	if err != nil || string(runs) != "x\n" {
 		t.Fatalf("Ctrl-C 后不应再连: ssh 运行记录 %q, %v", runs, err)
@@ -264,5 +267,86 @@ func TestSSHWorkspaceCtrlCDuringKeepAliveProbe(t *testing.T) {
 	}
 	if _, err := os.Stat(connected); !os.IsNotExist(err) {
 		t.Fatalf("Ctrl-C 后不应再连接: %v", err)
+	}
+}
+
+// 掉线前远端上报的状态不能一直挂着。
+func TestSSHWorkspaceDisconnectClearsProgramStatus(t *testing.T) {
+	m, _ := newSSHTestManager(t)
+	useFakeSSH(t, `printf '\033]7501;state=blocked:kind=permission\007'
+read -r _
+exit 255`)
+	w, err := m.Create(CreateWorkspaceRequest{Kind: WorkspaceKindSSH, SSHHost: "dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 5*time.Second, "远端上报 blocked", func() bool { return w.Info().AgentState == AgentStateBlocked })
+	ps := w.PTY()
+	if _, err := ps.Write([]byte("\n")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 5*time.Second, "重连提示", func() bool { return strings.Contains(string(ps.Scrollback()), "按回车重连") })
+	if info := w.Info(); info.AgentState == AgentStateBlocked || info.StatusKind != "" {
+		t.Fatalf("断线后状态还是 %q %q", info.AgentState, info.StatusKind)
+	}
+}
+
+// 在重连提示上粘贴多行时，只有第一个回车算数，其余的不能被新的远端 shell 执行。
+func TestSSHWorkspaceDiscardsPendingInputBeforeReconnect(t *testing.T) {
+	m, _ := newSSHTestManager(t)
+	dir := t.TempDir()
+	got := filepath.Join(dir, "got")
+	t.Setenv("COUNT_FILE", filepath.Join(dir, "n"))
+	t.Setenv("GOT_FILE", got)
+	useFakeSSH(t, `echo x >> "$COUNT_FILE"
+[ "$(wc -l < "$COUNT_FILE")" -lt 2 ] && exit 255
+echo SECOND
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$GOT_FILE"
+  [ "$line" = after ] && exit 0
+done`)
+	w, err := m.Create(CreateWorkspaceRequest{Kind: WorkspaceKindSSH, SSHHost: "dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps := w.PTY()
+	waitFor(t, 5*time.Second, "重连提示", func() bool { return strings.Contains(string(ps.Scrollback()), "按回车重连") })
+	if _, err := ps.Write([]byte("\nline2\nline3\n")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 5*time.Second, "重新连上", func() bool { return strings.Contains(string(ps.Scrollback()), "SECOND") })
+	if _, err := ps.Write([]byte("after\n")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ps.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatalf("第二次连接没有结束: %q", ps.Scrollback())
+	}
+	if b, err := os.ReadFile(got); err != nil || string(b) != "after\n" {
+		t.Fatalf("第二次连接读到了 %q, %v; want %q", b, err, "after\n")
+	}
+}
+
+// 评审意见会贴进主终端，SSH 终端的另一头是远端 shell，贴过去就被执行了。
+func TestSSHWorkspaceRefusesReview(t *testing.T) {
+	m, _ := newSSHTestManager(t)
+	w := createSSH(t, m)
+	if _, err := m.SetReview(w.ID, "reject", "REVIEWMARK"); !errors.Is(err, ErrSSHUnsupported) {
+		t.Errorf("SetReview 应拒绝，实际 %v", err)
+	}
+	if _, err := m.SendBack(w.ID, nil, "REVIEWMARK", true); !errors.Is(err, ErrSSHUnsupported) {
+		t.Errorf("SendBack 应拒绝，实际 %v", err)
+	}
+	// 后写的回显出来时，之前写进去的早该出现了。
+	if _, err := w.PTY().Write([]byte("echo sent''inel\n")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 5*time.Second, "哨兵输出", func() bool { return strings.Contains(string(w.PTY().Scrollback()), "sentinel") })
+	if out := string(w.PTY().Scrollback()); strings.Contains(out, "REVIEWMARK") {
+		t.Errorf("评审意见写进了终端: %q", out)
+	}
+	if info := w.Info(); info.ReviewState != ReviewNone || info.ReviewNote != "" || info.Epoch != 1 {
+		t.Errorf("评审状态变了: %q %q epoch=%d", info.ReviewState, info.ReviewNote, info.Epoch)
 	}
 }

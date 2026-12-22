@@ -1994,6 +1994,9 @@ func (m *WorkspaceManager) SetReview(wid, verdict, note string) (*Workspace, err
 	if err != nil {
 		return nil, err
 	}
+	if err := s.RequireLocal(); err != nil {
+		return nil, err
+	}
 	v, err := ParseVerdict(verdict)
 	if err != nil {
 		return nil, err
@@ -2053,6 +2056,10 @@ func FormatSendBack(comments []SendBackComment, note string) string {
 func (m *WorkspaceManager) SendBack(wid string, comments []SendBackComment, note string, submit bool) (*Workspace, error) {
 	s, err := m.Get(wid)
 	if err != nil {
+		return nil, err
+	}
+	// 意见会贴进主终端，SSH 终端的另一头是远端 shell，贴过去就被执行了。
+	if err := s.RequireLocal(); err != nil {
 		return nil, err
 	}
 	if len(comments) == 0 && strings.TrimSpace(note) == "" {

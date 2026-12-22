@@ -228,3 +228,36 @@ func TestSSHWrapperNoteKeepsEarlierOutput(t *testing.T) {
 		})
 	}
 }
+
+// 掉线会话留下的颜色和画线字符集不能带到重连提示上。离开全屏会把属性一起恢复，复位要排在它后面。
+func TestSSHWrapperNoteResetsAttributes(t *testing.T) {
+	// 红色、G0 换成画线字符集、G1 也换成画线字符集并切过去。
+	const dirty = `\033[31m\033(0\033)0\016`
+	for _, c := range []struct{ name, out string }{
+		{"普通屏幕", dirty},
+		{"进全屏前就脏了", dirty + `\033[?1049h`},
+		{"全屏里弄脏", `\033[?1049h` + dirty},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			useFakeSSH(t, "printf '"+c.out+"'\nexit 255")
+			argv, err := buildSSHCommand("dev", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, _ := exec.Command(argv[0], argv[1:]...).Output()
+			screen, err := vtscreen.New(80, 24)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer screen.Close()
+			screen.Write(out)
+			if text := screen.Text(); !strings.Contains(text, "Ctrl-C") {
+				t.Errorf("提示被画线字符集改写了:\n%s", text)
+			}
+			// 提示只应带它自己的暗色。
+			if snap := string(screen.Snapshot()); !strings.Contains(snap, "\x1b[0m\x1b[2m[SSH ") {
+				t.Errorf("提示带着掉线前的属性: %q", snap)
+			}
+		})
+	}
+}

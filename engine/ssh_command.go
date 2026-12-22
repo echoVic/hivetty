@@ -117,6 +117,8 @@ func sshWrapperScript() string {
 // 它在 trap 之前，卡住时（比如配置里的 Match exec）Ctrl-C 能直接结束。
 // ssh 自己出错（连不上、断线）时退出码是 255，其余是远端 shell 的退出码。
 // ?1049l 退出全屏时会恢复保存过的光标，没进过全屏就会跳到左上角，所以先用 ESC 7 存下当前位置。
+// 它连字符集和颜色一起恢复，这两样要在它之后复位。远端上报过的状态（OSC 7501）随连接一起作废。
+// 在提示上粘贴多行时只认第一个回车，剩下的读掉丢弃，免得在新的远端 shell 里执行。
 const sshWrapperTemplate = `ssh=$1; shift
 if cfg=$("$ssh" -G "$@" </dev/null 2>/dev/null) && printf "%s" "$cfg" | grep -qx "serveraliveinterval 0"; then
   set -- -o ServerAliveInterval=30 "$@"
@@ -129,8 +131,15 @@ while :; do
   [ "$ec" -eq 255 ] || exit "$ec"
   stty sane 2>/dev/null
   printf '\0337\033[?1049l'
-  trap - INT
+  trap 'exit 130' INT
+  printf '\033(B\017\033[0m\033]7501;state=clear\007'
   printf '\033[?9;1000;1002;1003;1004;1005;1006;1015;1016;2004l\033[=0;1u\033[>4;0m\033[?25h\r\n\033[2m{{note}}\033[0m\r\n'
   IFS= read -r _ || exit 255
+  if [ -t 0 ]; then
+    tty=$(stty -g)
+    stty -icanon -echo min 0 time 1
+    cat >/dev/null
+    stty "$tty"
+  fi
   trap ':' INT
 done`

@@ -150,6 +150,9 @@ func (b *EngineBackend) checkedGitTarget(ctx context.Context, wid, expected stri
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := ws.RequireLocal(); err != nil {
+		return nil, nil, err
+	}
 	target := inspectGitTarget(ctx, ws)
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
