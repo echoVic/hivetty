@@ -8,32 +8,64 @@
 
 # Hivetty
 
-**Native Go + MyGo (`libghostty-vt`) macOS workspace terminal for running CLI coding agents side by side.**
+**同时开着好几个 Claude Code、Codex，总有一个停在那儿等你点同意，还得挨个终端去找。Hivetty 把它们收进一个 Mac 窗口，谁在等你，按 `⇧⌘U` 直接跳过去。**
 
-[官网](https://hivetty.echovic.com) · [下载最新版 (macOS)](https://github.com/echoVic/hivetty/releases/latest) · [更新日志](CHANGELOG.md) · [发版说明](docs/RELEASING.md) · MIT License
+A native macOS terminal for running Claude Code, Codex and other CLI coding agents side by side. Free and open source.
 
-开箱零配置的 macOS 原生终端工作台：左侧以 **Workspace（工作区）** 为核心组织本地目录与按需开启的 Git Worktree；右侧通过统一分屏 **Panel Tab** 架构在同一递归分屏树中协同呈现终端、Diff 评审、多实例内置 WebView 预览与文件 / Markdown 查看；底层由持久化 daemon（`hivettyd`）托管 PTY 会话并通过无侵入 Hooks 感知 Agent 状态与发送桌面通知。
+**[下载 Mac 版](https://github.com/echoVic/hivetty/releases/latest)** · [官网](https://hivetty.echovic.com) · [更新日志](CHANGELOG.md) · [提问题](https://github.com/echoVic/hivetty/issues)
 
-> **Go 原生桌面应用 + Headless Daemon + CLI，仅占数十 MB 内存，无 Electron。**
+免费开源（MIT） · Apple 芯片 · macOS 13 或更高 · 不用注册账号
 
-## 核心特性
+<a href="https://hivetty.echovic.com/#film"><img alt="看 47 秒短片：Hivetty 怎么用" src="docs/images/film.jpg"></a>
 
-- **Workspace 工作区与多仓库分组**：每个工作区可绑定任意本地目录或独立 Git Worktree（`⇧⌘N` 创建时支持自由选择基线分支 `base_branch`）；同时开发多个项目时支持按仓库折叠分组或切换为平铺拖拽排序。右键侧栏工作区可设标签颜色或固定到顶部。侧栏卡片显示路径、Git 分支与脏状态、Diff 计数、监听端口、Agent 状态与 MR/PR 徽标。
-- **SSH 终端**：点左下角「＋ Worktree」旁的箭头选「连接 SSH 主机…」（或按 `⇧⌘N` 切到「SSH 主机」），从 `~/.ssh/config` 选一台或直接填 `user@host:port`，即可登录开发机或虚拟机；新标签和分屏连同一台主机，断线后按回车重连。认证交给系统 `ssh`，密钥、Kerberos、跳板机配置照常生效，Hivetty 不保存密码。只在 `.zshrc` 里设置的 ssh agent、Kerberos 环境变量可能传不到 SSH 工作区，请在 `~/.ssh/config` 里用 `IdentityAgent` 指定 agent。远端的新版 Claude Code 会直接显示状态并发通知；要输密码或验证码的主机，在终端里登录一次就行：新标签和下面这些功能都会复用这条连接，终端全关后保留 10 分钟（`~/.ssh/config` 里自己配了 `ControlPath` 的，按你的配置来）。还可以在 Diff 面板里查看、批注、还原和提交远端仓库的改动，用远端的 `gh` 提 PR，把远端端口接到本机打开，粘贴或拖入图片和文件（自动传到远端），并在右键菜单里接入 Codex 的状态。
-- **统一分屏 Panel Tab 架构**：终端、Diff 评审、多实例内置 WebView 预览与文件 / Markdown 查看统一纳入递归分屏树的原生标签体系，支持跨窗格拖拽重组、`⌘D` / `⇧⌘D` 任意分屏、`⌘W` 独立关闭与布局持久化。打开 Diff、WebView 或文件预览时自动向右拆出对照分屏（或复用到非主 Agent 的旁侧窗格），关闭右侧全部 Tab 后自动合拢回单屏。
-- **Diff 评审闭环与 Git / PR 集成**：`⇧⌘G` 打开 Diff 面板，提供树形文件筛选、统一 / 并排对比、交互式 Minimap 与改动块跳转；支持单 Hunk 真实还原（`git apply -R`）、行内批注一键回流终端（Send Back）、就地 Commit、调用 `gh pr create` 一键提 PR，以及合并回基线分支与归档清理。
-- **终端 MR / PR 智能链接清洗与便捷直达**：在流式终端输出进入终端网格前实时清洗误吞中文标点或反引号的 OSC 8 超链接，按住 `⌘` 悬停时在底部自动浮出真实目标预览胶囊；同时自动识别 GitLab / GitHub / Gitee / Bitbucket 的 MR 与 PR 链接，在终端顶栏、侧栏卡片与 Diff 底栏常驻可点击与右键打开 / 复制 / 内置 WebView 预览入口。
-- **持久化 Daemon、无损重连与 Session Restore**：终端 PTY 由 `hivettyd` 托管，服务端通过无头 `libghostty-vt`（[engine/vtscreen](engine/vtscreen)）维护完整虚拟屏状态；GUI 重启后无损重连不花屏、不丢会话。同时持久化工作区目录、分屏拓扑与 Agent Session ID，整机或 daemon 重启后可通过 `--resume` 一键续接对话。
-- **主流 CLI Coding Agent 自动扫描与零配置 Hooks**：自动扫描本机已安装的 17+ 主流 CLI Coding Agent（Claude Code / Codex / Gemini CLI / OpenCode 等），支持按需开关接入、在终端中一键安装，以及在「设置 → Agent 接入」检查更新。识别到安装渠道时可在终端升级。`hivettyd` 启动时在用户缓存目录生成无侵入 PATH Shims 与 Hooks，原生支持 **OSC 7501 状态协议**（进度条、`blocked` 分类、子任务状态），配合桌面通知与 `⇧⌘U` 一键跳往待处理工作区。
-- **`.hivetty.json` 生命周期、三态外观与贴图直传**：按仓库 `.hivetty.json` / `.hivetty.local.json` 自动执行 `symlink`、`copy` 与异步 `setup` 初始化脚本；支持深色 / 浅色 / 跟随系统三种外观实时切换；终端配色方案可单独选择（内置 600 多套方案，不需要安装 Ghostty；自定义方案放在 `~/.config/hivetty/themes/`，一个文件一套，格式同 Ghostty 主题文件），侧栏、标签栏和各面板跟随方案，外观主题只影响设置这类弹窗；终端 `⌘V` 粘贴截图自动落盘并插入路径，也支持拖入或粘贴 Finder 文件路径。
-- **控制面 CLI 与 Stdio MCP Server**：内置 `hivetty ls / split / run / capture / send / wait`（支持 `HIVETTY_WORKSPACE_ID` 上下文自感知与 `--json`）、`hivettyctl` 与标准 JSON-RPC 2.0 `hivetty mcp` 服务端，便于脚本与 Agent 之间直接派活、读屏与协作。
-- **远程访问（手机控制台）**：在「设置 → 远程访问」开启后用手机扫码配对，即可在手机浏览器里查看各工作区状态与 Agent 的最新回复、新建任务（可以浏览 Mac 家目录下的文件夹选目录）、给 Agent 发消息、查看 Diff 并通过或打回。`hivettyd` 内置独立网关，默认关闭，只监听选定的单个地址，每台设备单独配对、可随时移除。可以直连（推荐配合 Tailscale），也可以经自己部署的中继在任何网络下使用，中继上端到端加密。
+<sub>点图去官网看短片，中文解说，有英文字幕。片中界面是动画重制，任务和代码是示例。</sub>
+
+## 它能帮你做什么
+
+### 谁在等你，一眼就知道
+
+每个任务一张卡片，写着跑到哪了、在哪个分支、改了多少行。要你确认的会变黄，同时发桌面通知。关掉窗口，任务也接着跑。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/notify-dark.webp">
+  <img alt="侧栏里等你确认的任务标成黄色，通知里写着它在问什么" src="docs/images/notify.webp">
+</picture>
+
+### 改了什么，就在旁边看
+
+按 `⇧⌘G` 打开改动。哪行不对，就在那行写句批注发回给 Agent 接着改。也可以只还原其中一块，或者直接提交、提 PR。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/diff-dark.webp">
+  <img alt="终端和 Diff 并排，下方可以提交、通过、打回或合并" src="docs/images/diff.webp">
+</picture>
+
+### 人不在电脑前，用手机管
+
+手机扫码配对，浏览器打开就能用，不用装 App。可以看进度、给 Agent 发话、派新任务、看改动。Claude Code 要执行命令时，直接点「允许」或「拒绝」。
+
+远程访问默认关闭。配对的手机能控制这台 Mac，只配对自己的设备。[怎么连、要注意什么](#远程访问手机控制台)
+
+<img alt="手机页面：任务列表、点允许或拒绝、查看改动" src="docs/images/phone.webp">
+
+### 还有这些
+
+- **几件事同时改，互不影响**：每个任务可以开自己的 Git Worktree 和分支。
+- **代码在开发机上也行**：用 SSH 连过去，照样能看状态、看改动、传图片、打开远端端口。
+- **认得 17 种 CLI Agent**：Claude Code、Codex、Gemini CLI、OpenCode 等，自动找出本机装了哪些。
+- **Agent 也能指挥它**：用命令行或 MCP 开窗格、跑命令、读输出，把活派给另一个 Agent。
+- **重启电脑也能接上**：目录、分屏和对话都记着，一键恢复。
+- **原生应用，不是 Electron**：内存只占数十 MB，内置 600 多套终端配色。
+
+每一项的细节见[功能详解](#功能详解)。
 
 ## 安装与快速开始
 
 ### 方式一：下载 macOS 正式安装包（推荐）
 
 前往 [GitHub Releases](https://github.com/echoVic/hivetty/releases/latest) 或 [hivetty.echovic.com](https://hivetty.echovic.com) 下载已由 Apple Developer ID 签名并公证的 `hivetty-*-arm64.dmg`（支持应用内原生自动更新）。
+
+打开 DMG，把 Hivetty 拖进 Applications。启动后按 `⇧⌘N`，选目录、选 Agent，就能开始。
 
 安装 `Hivetty.app` 后，可通过菜单栏或命令面板（`⌘P`）一键安装 `hivetty` CLI 到 `PATH`，也可直接在终端运行：
 
@@ -66,6 +98,23 @@ go run ./cmd/hivettyd -demo -port 18080             # 启动带演示工作区�
 go run . -addr 127.0.0.1:18080                      # GUI 连接已运行的 daemon
 go run ./cmd/hivettyctl workspaces list             # CLI 查看所有工作区
 ```
+
+## 功能详解
+
+开箱零配置的 macOS 原生终端工作台：左侧以 **Workspace（工作区）** 为核心组织本地目录与按需开启的 Git Worktree；右侧通过统一分屏 **Panel Tab** 架构在同一递归分屏树中协同呈现终端、Diff 评审、多实例内置 WebView 预览与文件 / Markdown 查看；底层由持久化 daemon（`hivettyd`）托管 PTY 会话并通过无侵入 Hooks 感知 Agent 状态与发送桌面通知。
+
+> **Go 原生桌面应用 + Headless Daemon + CLI，仅占数十 MB 内存，无 Electron。**
+
+- **Workspace 工作区与多仓库分组**：每个工作区可绑定任意本地目录或独立 Git Worktree（`⇧⌘N` 创建时支持自由选择基线分支 `base_branch`）；同时开发多个项目时支持按仓库折叠分组或切换为平铺拖拽排序。右键侧栏工作区可设标签颜色或固定到顶部。侧栏卡片显示路径、Git 分支与脏状态、Diff 计数、监听端口、Agent 状态与 MR/PR 徽标。
+- **SSH 终端**：点左下角「＋ Worktree」旁的箭头选「连接 SSH 主机…」（或按 `⇧⌘N` 切到「SSH 主机」），从 `~/.ssh/config` 选一台或直接填 `user@host:port`，即可登录开发机或虚拟机；新标签和分屏连同一台主机，断线后按回车重连。认证交给系统 `ssh`，密钥、Kerberos、跳板机配置照常生效，Hivetty 不保存密码。只在 `.zshrc` 里设置的 ssh agent、Kerberos 环境变量可能传不到 SSH 工作区，请在 `~/.ssh/config` 里用 `IdentityAgent` 指定 agent。远端的新版 Claude Code 会直接显示状态并发通知；要输密码或验证码的主机，在终端里登录一次就行：新标签和下面这些功能都会复用这条连接，终端全关后保留 10 分钟（`~/.ssh/config` 里自己配了 `ControlPath` 的，按你的配置来）。还可以在 Diff 面板里查看、批注、还原和提交远端仓库的改动，用远端的 `gh` 提 PR，把远端端口接到本机打开，粘贴或拖入图片和文件（自动传到远端），并在右键菜单里接入 Codex 的状态。
+- **统一分屏 Panel Tab 架构**：终端、Diff 评审、多实例内置 WebView 预览与文件 / Markdown 查看统一纳入递归分屏树的原生标签体系，支持跨窗格拖拽重组、`⌘D` / `⇧⌘D` 任意分屏、`⌘W` 独立关闭与布局持久化。打开 Diff、WebView 或文件预览时自动向右拆出对照分屏（或复用到非主 Agent 的旁侧窗格），关闭右侧全部 Tab 后自动合拢回单屏。
+- **Diff 评审闭环与 Git / PR 集成**：`⇧⌘G` 打开 Diff 面板，提供树形文件筛选、统一 / 并排对比、交互式 Minimap 与改动块跳转；支持单 Hunk 真实还原（`git apply -R`）、行内批注一键回流终端（Send Back）、就地 Commit、调用 `gh pr create` 一键提 PR，以及合并回基线分支与归档清理。
+- **终端 MR / PR 智能链接清洗与便捷直达**：在流式终端输出进入终端网格前实时清洗误吞中文标点或反引号的 OSC 8 超链接，按住 `⌘` 悬停时在底部自动浮出真实目标预览胶囊；同时自动识别 GitLab / GitHub / Gitee / Bitbucket 的 MR 与 PR 链接，在终端顶栏、侧栏卡片与 Diff 底栏常驻可点击与右键打开 / 复制 / 内置 WebView 预览入口。
+- **持久化 Daemon、无损重连与 Session Restore**：终端 PTY 由 `hivettyd` 托管，服务端通过无头 `libghostty-vt`（[engine/vtscreen](engine/vtscreen)）维护完整虚拟屏状态；GUI 重启后无损重连不花屏、不丢会话。同时持久化工作区目录、分屏拓扑与 Agent Session ID，整机或 daemon 重启后可通过 `--resume` 一键续接对话。
+- **主流 CLI Coding Agent 自动扫描与零配置 Hooks**：自动扫描本机已安装的 17+ 主流 CLI Coding Agent（Claude Code / Codex / Gemini CLI / OpenCode 等），支持按需开关接入、在终端中一键安装，以及在「设置 → Agent 接入」检查更新。识别到安装渠道时可在终端升级。`hivettyd` 启动时在用户缓存目录生成无侵入 PATH Shims 与 Hooks，原生支持 **OSC 7501 状态协议**（进度条、`blocked` 分类、子任务状态），配合桌面通知与 `⇧⌘U` 一键跳往待处理工作区。
+- **`.hivetty.json` 生命周期、三态外观与贴图直传**：按仓库 `.hivetty.json` / `.hivetty.local.json` 自动执行 `symlink`、`copy` 与异步 `setup` 初始化脚本；支持深色 / 浅色 / 跟随系统三种外观实时切换；终端配色方案可单独选择（内置 600 多套方案，不需要安装 Ghostty；自定义方案放在 `~/.config/hivetty/themes/`，一个文件一套，格式同 Ghostty 主题文件），侧栏、标签栏和各面板跟随方案，外观主题只影响设置这类弹窗；终端 `⌘V` 粘贴截图自动落盘并插入路径，也支持拖入或粘贴 Finder 文件路径。
+- **控制面 CLI 与 Stdio MCP Server**：内置 `hivetty ls / split / run / capture / send / wait`（支持 `HIVETTY_WORKSPACE_ID` 上下文自感知与 `--json`）、`hivettyctl` 与标准 JSON-RPC 2.0 `hivetty mcp` 服务端，便于脚本与 Agent 之间直接派活、读屏与协作。
+- **远程访问（手机控制台）**：在「设置 → 远程访问」开启后用手机扫码配对，即可在手机浏览器里查看各工作区状态与 Agent 的最新回复、新建任务（可以浏览 Mac 家目录下的文件夹选目录）、给 Agent 发消息、查看 Diff 并通过或打回。`hivettyd` 内置独立网关，默认关闭，只监听选定的单个地址，每台设备单独配对、可随时移除。可以直连（推荐配合 Tailscale），也可以经自己部署的中继在任何网络下使用，中继上端到端加密。
 
 ## 常用快捷键
 
@@ -161,7 +210,24 @@ Hivetty 在 Mac 上运行时，可以用手机浏览器给 Agent 派任务、看
 - 直连（同一 Wi-Fi 或 Tailscale）时没有通知：浏览器只在 HTTPS 页面上提供推送。
 - Android 的推送走 Google 的服务，在中国大陆收不到；iPhone 不受影响。
 
+## Worktree 生命周期初始化（`.hivetty.json` / `.hivetty.local.json`）
+
+在 Git 仓库根目录放置 `.hivetty.json`（及可选个人覆盖 `.hivetty.local.json`），新建 Worktree 时会自动在启动终端前执行 `symlink` / `copy`（不覆盖已有文件、校验路径不越权），随后在后台按序执行 `setup` 命令并在侧栏显示进度：
+
+```json
+{
+  "worktree": {
+    "symlink": [".env", ".env.local"],
+    "copy": [".vscode/settings.json"],
+    "setup": ["pnpm install --frozen-lockfile"]
+  }
+}
+```
+
 ## 主要 HTTP / WebSocket API
+
+<details>
+<summary>展开接口列表</summary>
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
@@ -188,21 +254,12 @@ Hivetty 在 Mac 上运行时，可以用手机浏览器给 Agent 派任务、看
 | GET / PUT | `/api/v1/remote` | 查询 / 修改远程访问设置（仅限本机回环访问） |
 | POST / DELETE | `/api/v1/remote/pairing` · `/api/v1/remote/devices/{id}` | 生成一次性配对码 / 移除已配对设备（仅限本机回环访问） |
 
-## Worktree 生命周期初始化（`.hivetty.json` / `.hivetty.local.json`）
-
-在 Git 仓库根目录放置 `.hivetty.json`（及可选个人覆盖 `.hivetty.local.json`），新建 Worktree 时会自动在启动终端前执行 `symlink` / `copy`（不覆盖已有文件、校验路径不越权），随后在后台按序执行 `setup` 命令并在侧栏显示进度：
-
-```json
-{
-  "worktree": {
-    "symlink": [".env", ".env.local"],
-    "copy": [".vscode/settings.json"],
-    "setup": ["pnpm install --frozen-lockfile"]
-  }
-}
-```
+</details>
 
 ## 目录结构
+
+<details>
+<summary>展开目录说明</summary>
 
 ```text
 hivetty/
@@ -234,6 +291,7 @@ hivetty/
 ├── resources/                 品牌标记、字标（logo*.svg）与桌面图标（icon.svg / icon.png）
 ├── docs/
 │   ├── design.md              产品 UI 设计语言 v2
+│   ├── images/               README 配图
 │   ├── brand.md               品牌规范与视觉规则（可视预览 docs/brand.html）
 │   └── RELEASING.md           macOS 签名、公证与自动更新发版说明
 ├── client/                    daemon Go 客户端
@@ -248,6 +306,8 @@ hivetty/
 └── engine/                    核心引擎（workspace / worktree / hooks / shims / pty / osc7501 / vtscreen / diff）
 ```
 
+</details>
+
 ## 开发与验证
 
 ```sh
@@ -259,6 +319,14 @@ go build -o /tmp/hivetty .
 go build -o /tmp/hivettyd ./cmd/hivettyd
 go build -o /tmp/hivettyctl ./cmd/hivettyctl
 ```
+
+## 打赏
+
+如果 Hivetty 帮到了你，可以扫码请我喝杯咖啡，金额随意。
+
+<img src="docs/images/wechat.png" alt="微信收款码" width="200">
+
+打赏为自愿馈赠，不提供任何商品或服务，也不解锁任何功能。
 
 ## License
 
