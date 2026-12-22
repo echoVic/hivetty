@@ -34,6 +34,15 @@ type ProgramStatus struct {
 	Title     string    `json:"title,omitempty"`
 	Message   string    `json:"message,omitempty"`
 	UpdatedAt time.Time `json:"updated_at"`
+
+	// Replayed 表示这是 SSH 重连后重放的状态，而且断线前就见过，不用再通知一次。
+	Replayed bool `json:"-"`
+	replay   bool
+}
+
+// sameReport 判断两次上报的内容是不是一样，不看时间。
+func (p ProgramStatus) sameReport(o ProgramStatus) bool {
+	return p.State == o.State && p.Kind == o.Kind && p.App == o.App && p.Title == o.Title && p.Message == o.Message
 }
 
 func (p ProgramStatus) clone() ProgramStatus {
@@ -117,6 +126,7 @@ func parseOSC7501(raw string, now time.Time) (status ProgramStatus, isClear bool
 		appVal   string
 		titleVal string
 		msgVal   string
+		replay   bool
 	)
 
 	for _, part := range strings.Split(raw, ":") {
@@ -156,6 +166,8 @@ func parseOSC7501(raw string, now time.Time) (status ProgramStatus, isClear bool
 			}
 			progress = n
 			hasProg = true
+		case "replay":
+			replay = v == "1"
 		case "app":
 			if !isValidOSC7501Token(v, maxOSC7501AppLen) {
 				return ProgramStatus{}, false, false, false
@@ -190,6 +202,7 @@ func parseOSC7501(raw string, now time.Time) (status ProgramStatus, isClear bool
 		Title:     titleVal,
 		Message:   msgVal,
 		UpdatedAt: now,
+		replay:    replay,
 	}
 	if hasKind && stateVal == "blocked" {
 		out.Kind = kindVal

@@ -33,6 +33,8 @@ type PersistedWorkspace struct {
 	Agent          string              `json:"agent"`
 	SSHHost        string              `json:"ssh_host,omitempty"`
 	RemoteDir      string              `json:"remote_dir,omitempty"`
+	RemoteRepo     string              `json:"remote_repo,omitempty"`
+	KeepRemote     bool                `json:"keep_remote,omitempty"`
 	Epoch          int                 `json:"epoch"`
 	StatusText     string              `json:"status_text,omitempty"`
 	ReviewState    string              `json:"review_state,omitempty"`
@@ -52,6 +54,9 @@ type PersistedTerminal struct {
 	AgentSessionID string    `json:"agent_session_id,omitempty"`
 	ResumeAgent    string    `json:"resume_agent,omitempty"`
 	PermissionMode string    `json:"permission_mode,omitempty"`
+	RemoteSession  string    `json:"remote_session,omitempty"` // 仅 ssh 工作区：断线后保留的远端会话
+	Cols           int       `json:"cols,omitempty"`           // 仅 ssh 工作区：窗口大小
+	Rows           int       `json:"rows,omitempty"`
 	CreatedAt      time.Time `json:"created_at"`
 }
 
@@ -110,6 +115,8 @@ func (m *WorkspaceManager) snapshotState() PersistedDaemonState {
 			Agent:       s.Agent,
 			SSHHost:     s.SSHHost,
 			RemoteDir:   s.RemoteDir,
+			RemoteRepo:  s.RemoteRepo,
+			KeepRemote:  s.KeepRemote,
 			Epoch:       s.Epoch,
 			StatusText:  s.statusText,
 			ReviewState: s.ReviewState,
@@ -150,6 +157,10 @@ func (m *WorkspaceManager) snapshotState() PersistedDaemonState {
 				pw.AgentSessionID = sid
 				pw.ResumeAgent = rAg
 			}
+			cols, rows := 0, 0
+			if t.PTY != nil && s.Kind == WorkspaceKindSSH {
+				cols, rows = t.PTY.Size()
+			}
 			pw.Terminals = append(pw.Terminals, PersistedTerminal{
 				ID:             t.ID,
 				Role:           t.Role,
@@ -158,6 +169,9 @@ func (m *WorkspaceManager) snapshotState() PersistedDaemonState {
 				AgentSessionID: sid,
 				ResumeAgent:    rAg,
 				PermissionMode: permMode,
+				RemoteSession:  t.RemoteSession,
+				Cols:           cols,
+				Rows:           rows,
 				CreatedAt:      t.CreatedAt,
 			})
 		}

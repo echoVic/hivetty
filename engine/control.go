@@ -389,6 +389,14 @@ func (m *WorkspaceManager) RestartWithOptions(wid string, opts RestartOptions) (
 	baseArgv := append([]string(nil), s.argv...)
 	baseEnv := append([]string(nil), s.env...)
 	s.mu.Unlock()
+	session := ""
+	if s.Kind == WorkspaceKindSSH {
+		s.endRemote([]*WorkspaceTerminal{old}, false)
+		session = s.newRemoteSession()
+		if baseArgv, err = m.sshTerminal(s, MainTerminalID, session).command(); err != nil {
+			return nil, err
+		}
+	}
 
 	spawnArgv := baseArgv
 	spawnEnv := baseEnv
@@ -448,6 +456,7 @@ func (m *WorkspaceManager) RestartWithOptions(wid string, opts RestartOptions) (
 		Title:          old.Title,
 		InitialDir:     s.Dir,
 		PTY:            ps,
+		RemoteSession:  session,
 		Gen:            old.Gen + 1,
 		AgentSessionID: nextSID,
 		ResumeAgent:    nextResumeAg,

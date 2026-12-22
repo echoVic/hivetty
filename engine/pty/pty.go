@@ -113,6 +113,8 @@ type Session struct {
 	hasCmdDone    bool
 
 	progStatus   *ProgramStatus
+	progLast     *ProgramStatus // 上一次被清掉的根状态，用来认出重连后重放的
+	agentRunning bool
 	progSubTasks map[string]ProgramStatus
 	progRevision uint64
 }
@@ -524,6 +526,10 @@ func (s *Session) recordLocked(data []byte, now time.Time) (reply7501 bool) {
 			}
 		}
 		for _, raw7501 := range osc7501s {
+			if mark, ok := strings.CutPrefix(raw7501, "hivetty="); ok {
+				s.agentRunning = mark == "run"
+				continue
+			}
 			st, isClear, isQuery, ok := parseOSC7501(raw7501, now)
 			if isQuery {
 				reply7501 = true
@@ -926,11 +932,17 @@ func (s *Session) CommandState() (running bool, hasDone bool, exitCode int, done
 	return s.cmdRunning, s.hasCmdDone, s.lastCmdExit, s.lastCmdDoneAt, s.lastCmdDur
 }
 
+func (s *Session) dropProgStatusLocked() {
+	if s.progStatus != nil {
+		s.progLast, s.progStatus = s.progStatus, nil
+	}
+}
+
 func (s *Session) applyOSC7501Locked(st ProgramStatus, isClear bool) {
 	s.progRevision++
 	if isClear {
 		if st.ID == "" {
-			s.progStatus = nil
+			s.dropProgStatusLocked()
 			s.progSubTasks = nil
 			return
 		}
@@ -947,6 +959,8 @@ func (s *Session) applyOSC7501Locked(st ProgramStatus, isClear bool) {
 	}
 	if st.ID == "" {
 		cp := st.clone()
+		// 刚启动的终端没见过断线前的状态，重放的一律当作见过：那是重启之前的事。
+		cp.Replayed = cp.replay && (s.progLast == nil || s.progLast.sameReport(cp))
 		s.progStatus = &cp
 		return
 	}
@@ -1004,7 +1018,7 @@ func (s *Session) ClearProgramStatus(states ...string) {
 	defer s.mu.Unlock()
 	if len(states) == 0 {
 		if s.progStatus != nil || len(s.progSubTasks) > 0 {
-			s.progStatus = nil
+			s.dropProgStatusLocked()
 			s.progSubTasks = nil
 			s.progRevision++
 		}
@@ -1015,11 +1029,18 @@ func (s *Session) ClearProgramStatus(states ...string) {
 	}
 	for _, st := range states {
 		if s.progStatus.State == st {
-			s.progStatus = nil
+			s.dropProgStatusLocked()
 			s.progRevision++
 			return
 		}
 	}
+}
+
+// AgentRunning 表示 SSH 启动脚本报告远端 Agent 正在运行（OSC 7501 的 hivetty=run）。
+func (s *Session) AgentRunning() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.agentRunning
 }
 
 // Cwd 返回进程经 OSC 7 上报的最新工作目录（初始为 Spawn 传入的 dir）。
@@ -1190,6 +1211,15 @@ func (s *Session) Interrupt() error {
 // StopGraceful 依次尝试：Ctrl-C×2 → SIGHUP → SIGTERM → SIGKILL（均发给整个进程组），
 // 每一级给进程一小段退出时间；最后关闭 PTY master 并释放屏幕仿真器。timeout 为第一级（Ctrl-C）的等待上限。
 func (s *Session) StopGraceful(timeout time.Duration) error {
+	return s.stop(timeout, true)
+}
+
+// Hangup 和 StopGraceful 一样，但不发 Ctrl-C：另一头的程序还要接着跑。
+func (s *Session) Hangup() error {
+	return s.stop(0, false)
+}
+
+func (s *Session) stop(timeout time.Duration, interrupt bool) error {
 	if exited, _ := s.Exited(); exited {
 		err := s.ptmx.Close()
 		s.closeScreen()
@@ -1203,8 +1233,10 @@ func (s *Session) StopGraceful(timeout time.Duration) error {
 			return false
 		}
 	}
-	_ = s.Interrupt()
-	if !waitDone(150 * time.Millisecond) {
+	if interrupt {
+		_ = s.Interrupt()
+	}
+	if interrupt && !waitDone(150*time.Millisecond) {
 		_ = s.Interrupt()
 		if timeout > 600*time.Millisecond {
 			timeout = 600 * time.Millisecond

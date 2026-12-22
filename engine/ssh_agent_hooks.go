@@ -219,7 +219,7 @@ func (m *WorkspaceManager) notifySSHAgent(w *Workspace, t *WorkspaceTerminal, st
 		return
 	}
 	root, _ := t.PTY.ProgramStatus()
-	if root == nil || root.State != state {
+	if root == nil || root.State != state || root.Replayed {
 		return
 	}
 	title := sshAgentTitles[root.App]

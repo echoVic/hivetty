@@ -65,6 +65,7 @@ type WorkspaceTerminal struct {
 	// PermissionMode 是 AgentSessionID 那个 Claude 会话最近一次上报的权限模式，接回对话时沿用。
 	PermissionMode string
 	Resumed        bool
+	RemoteSession  string // 仅 ssh 工作区：断线后保留的远端会话，空表示不保留
 	CreatedAt      time.Time
 
 	detectedAgent string
@@ -189,6 +190,8 @@ type Workspace struct {
 	Agent      string
 	SSHHost    string // 仅 ssh 工作区：用户填的主机
 	RemoteDir  string // 仅 ssh 工作区：远端目录，可空
+	RemoteRepo string // 仅 ssh 工作区：RemoteDir 是独立分支的 worktree 时，它来自哪个目录
+	KeepRemote bool   // 仅 ssh 工作区：断线后远端任务接着跑
 	CreatedAt  time.Time
 
 	orch *Orchestrator
@@ -398,6 +401,8 @@ type CreateWorkspaceRequest struct {
 	ResumeAgent     string // 可选：指定 resume 使用的 agent
 	SSHHost         string // 仅 ssh 工作区：用户填的主机
 	RemoteDir       string // 仅 ssh 工作区：远端目录，可空
+	RemoteWorktree  bool   // 仅 ssh 工作区：从 RemoteDir 开一个独立分支，分支名取 Branch
+	KeepRemote      bool   // 仅 ssh 工作区：断线后远端任务接着跑
 
 	// PromptImages 是随任务描述一起交给 agent 的图片（绝对路径），在 Prompt 之前逐张单独粘贴。
 	PromptImages []string
@@ -853,7 +858,7 @@ func (m *WorkspaceManager) CloseAll() {
 	for _, w := range m.List() {
 		w.cancelSetup()
 		for _, t := range w.Terminals() {
-			_ = t.PTY.StopGraceful(300 * time.Millisecond)
+			t.stop(300*time.Millisecond, true)
 		}
 	}
 }
@@ -1724,7 +1729,6 @@ func (m *WorkspaceManager) AddTerminalSplit(wid, role, title, dir, split string,
 		if strings.TrimSpace(dir) != "" || len(cmd) > 0 {
 			return nil, ErrSSHUnsupported
 		}
-		cmd = append([]string(nil), s.argv...)
 	}
 	spawnDir := strings.TrimSpace(dir)
 	if spawnDir != "" {
@@ -1751,6 +1755,13 @@ func (m *WorkspaceManager) AddTerminalSplit(wid, role, title, dir, split string,
 	}
 	normSplit := normalizeSplitDir(split)
 	tid := NewTaskID("t")
+	session := ""
+	if s.Kind == WorkspaceKindSSH {
+		session = s.newRemoteSession()
+		if cmd, err = m.sshTerminal(s, tid, session).command(); err != nil {
+			return nil, err
+		}
+	}
 	s.mu.Lock()
 	epoch := s.Epoch
 	s.mu.Unlock()
@@ -1760,7 +1771,7 @@ func (m *WorkspaceManager) AddTerminalSplit(wid, role, title, dir, split string,
 		return nil, fmt.Errorf("启动终端: %w", err)
 	}
 	now := time.Now()
-	t := &WorkspaceTerminal{ID: tid, Role: role, Title: title, InitialDir: spawnDir, PTY: ps, lastState: AgentStateIdle, CreatedAt: now}
+	t := &WorkspaceTerminal{ID: tid, Role: role, Title: title, InitialDir: spawnDir, PTY: ps, RemoteSession: session, lastState: AgentStateIdle, CreatedAt: now}
 	s.mu.Lock()
 	s.terminals = append(s.terminals, t)
 	s.mu.Unlock()
@@ -1810,6 +1821,7 @@ func (m *WorkspaceManager) CloseTerminal(wid, tid string) error {
 	s.terminals = append(s.terminals[:idx:idx], s.terminals[idx+1:]...)
 	s.mu.Unlock()
 	_ = t.PTY.StopGraceful(time.Second)
+	s.endRemote([]*WorkspaceTerminal{t}, false)
 	m.saveStateBestEffort()
 	m.PublishEvent(Event{
 		Type:        EventTerminalClosed,
@@ -1859,6 +1871,7 @@ func (m *WorkspaceManager) archive(wid string, keepWorktree bool) error {
 	for _, t := range s.Terminals() {
 		_ = t.PTY.StopGraceful(time.Second)
 	}
+	s.endRemote(s.Terminals(), !keepWorktree)
 	s.cancelSetup()
 	if s.Kind == WorkspaceKindWorktree && !keepWorktree {
 		if err := wsOrch.RemoveWorktree(s.Dir); err != nil {

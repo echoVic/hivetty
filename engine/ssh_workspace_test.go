@@ -133,8 +133,9 @@ func TestSSHWorkspaceTerminalsAndRestart(t *testing.T) {
 func TestSSHWorkspaceRejectsLocalOptions(t *testing.T) {
 	m, repo := newSSHTestManager(t)
 	for _, req := range []CreateWorkspaceRequest{
-		{SSHHost: ""}, {SSHHost: "-oX"}, {SSHHost: "dev", Agent: "claude"}, {SSHHost: "dev", Dir: repo},
+		{SSHHost: ""}, {SSHHost: "-oX"}, {SSHHost: "dev", Agent: "nope"}, {SSHHost: "dev", Dir: repo},
 		{SSHHost: "dev", Branch: "b"}, {SSHHost: "dev", BaseBranch: "b"}, {SSHHost: "dev", Prompt: "p"},
+		{SSHHost: "dev", RemoteWorktree: true}, {SSHHost: "dev", RemoteDir: "~/a", RemoteWorktree: true, Branch: "a b"},
 		{SSHHost: "dev", PromptImages: []string{"a"}}, {SSHHost: "dev", ResumeSessionID: "s"},
 	} {
 		req.Kind = WorkspaceKindSSH

@@ -65,7 +65,7 @@ func TestBuildSSHCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{sshBin, "-t", "-p", "2222", "--", "me@dev"}
+	want := []string{"", "", sshBin, "-t", "-p", "2222", "--", "me@dev"}
 	if got := argv[4:]; !slices.Equal(got, want) {
 		t.Fatalf("ssh 参数 = %q, want %q", got, want)
 	}
@@ -73,7 +73,7 @@ func TestBuildSSHCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(argv[4:], " "); !strings.Contains(got, "-o RemoteCommand=none -- dev") || !strings.HasPrefix(argv[len(argv)-1], "exec sh -c ") {
+	if got := argv[7:]; argv[4] != "" || !strings.HasPrefix(argv[5], "exec sh -c ") || !slices.Equal(got, []string{"-t", "--", "dev"}) {
 		t.Fatalf("带远端目录的命令异常: %q", argv)
 	}
 	if _, err := buildSSHCommand("dev", "a\nb"); err == nil {
@@ -145,7 +145,7 @@ func TestRemoteShellCommandEntersDirWithoutInjection(t *testing.T) {
 			"~/nope":                   home,
 			`~/x\'; touch pwned; '`:    home,
 		} {
-			cmd := exec.Command(bin, "-c", remoteShellCommand(dir))
+			cmd := exec.Command(bin, "-c", sshTerminal{dir: dir}.startCommand())
 			cmd.Dir = home
 			cmd.Env = append(os.Environ(), "HOME="+home, "SHELL="+login)
 			out, err := cmd.Output()
