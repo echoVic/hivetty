@@ -1,13 +1,10 @@
 package engine
 
 import (
-	"context"
 	"errors"
 	"fmt"
-	"os/exec"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
 )
 
@@ -79,9 +76,6 @@ func buildSSHCommand(host, remoteDir string) ([]string, error) {
 		dest = append([]string{"-p", target.port}, dest...)
 	}
 	argv := []string{"/bin/sh", "-c", sshWrapperScript(), "hivetty-ssh", sshBin, "-t"}
-	if sshLacksKeepAlive(dest) {
-		argv = append(argv, "-o", "ServerAliveInterval=30")
-	}
 	if remoteDir != "" {
 		argv = append(argv, "-o", "RemoteCommand=none")
 	}
@@ -90,24 +84,6 @@ func buildSSHCommand(host, remoteDir string) ([]string, error) {
 		argv = append(argv, remoteShellCommand(remoteDir))
 	}
 	return argv, nil
-}
-
-// sshLacksKeepAlive 判断用户的配置对这台主机有没有开保活；查不出来就当作有，不去覆盖。
-func sshLacksKeepAlive(dest []string) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, sshBin, append([]string{"-G"}, dest...)...)
-	cmd.WaitDelay = 200 * time.Millisecond
-	out, err := cmd.Output()
-	if err != nil {
-		return false
-	}
-	for _, line := range strings.Split(string(out), "\n") {
-		if strings.TrimSpace(line) == "serveraliveinterval 0" {
-			return true
-		}
-	}
-	return false
 }
 
 // quoteRemoteArg 给远端登录 shell 加引号。fish 的单引号里反斜杠有特殊含义，tcsh 的双引号里反斜杠
@@ -137,9 +113,16 @@ func sshWrapperScript() string {
 	return strings.Replace(sshWrapperTemplate, "{{note}}", note, 1)
 }
 
+// 用户的配置没开保活时补上 ServerAliveInterval，查询失败就不加。查询放在脚本里，daemon 不用等它；
+// 它在 trap 之前，卡住时（比如配置里的 Match exec）Ctrl-C 能直接结束。
 // ssh 自己出错（连不上、断线）时退出码是 255，其余是远端 shell 的退出码。
 // ?1049l 退出全屏时会恢复保存过的光标，没进过全屏就会跳到左上角，所以先用 ESC 7 存下当前位置。
-const sshWrapperTemplate = `trap ':' INT
+const sshWrapperTemplate = `ssh=$1; shift
+if cfg=$("$ssh" -G "$@" </dev/null 2>/dev/null) && printf "%s" "$cfg" | grep -qx "serveraliveinterval 0"; then
+  set -- -o ServerAliveInterval=30 "$@"
+fi
+set -- "$ssh" "$@"
+trap ':' INT
 while :; do
   "$@"
   ec=$?

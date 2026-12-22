@@ -47,13 +47,22 @@ func TestParseSSHHost(t *testing.T) {
 	}
 }
 
+// useScriptSSH 把 ssh 换成一段脚本，-G 查询也交给脚本自己处理。
+func useScriptSSH(t *testing.T, script string) {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "ssh")
+	writeExecutableScript(t, bin, "#!/bin/sh\n"+script+"\n")
+	prev := sshBin
+	sshBin = bin
+	t.Cleanup(func() { sshBin = prev })
+}
+
 func TestBuildSSHCommand(t *testing.T) {
-	useFakeSSH(t, "exit 0")
 	argv, err := buildSSHCommand("me@dev:2222", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{sshBin, "-t", "-o", "ServerAliveInterval=30", "-p", "2222", "--", "me@dev"}
+	want := []string{sshBin, "-t", "-p", "2222", "--", "me@dev"}
 	if got := argv[4:]; !slices.Equal(got, want) {
 		t.Fatalf("ssh 参数 = %q, want %q", got, want)
 	}
@@ -61,7 +70,7 @@ func TestBuildSSHCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(argv, " "); !strings.Contains(got, "-o RemoteCommand=none") || !strings.HasPrefix(argv[len(argv)-1], "exec sh -c ") {
+	if got := strings.Join(argv[4:], " "); !strings.Contains(got, "-o RemoteCommand=none -- dev") || !strings.HasPrefix(argv[len(argv)-1], "exec sh -c ") {
 		t.Fatalf("带远端目录的命令异常: %q", argv)
 	}
 	if _, err := buildSSHCommand("dev", "a\nb"); err == nil {
@@ -69,17 +78,47 @@ func TestBuildSSHCommand(t *testing.T) {
 	}
 }
 
-func TestBuildSSHCommandKeepsUserKeepAlive(t *testing.T) {
-	for name, probe := range map[string]string{"用户配了保活": "echo 'serveraliveinterval 60'", "查询失败": "exit 1"} {
-		bin := filepath.Join(t.TempDir(), "ssh")
-		writeExecutableScript(t, bin, "#!/bin/sh\n"+probe+"\n")
-		prev := sshBin
-		sshBin = bin
-		t.Cleanup(func() { sshBin = prev })
-		argv, err := buildSSHCommand("dev", "")
-		if err != nil || strings.Contains(strings.Join(argv[4:], " "), "ServerAlive") {
-			t.Errorf("%s时不应覆盖: %q, %v", name, argv, err)
-		}
+// 恢复时 daemon 还没开始监听，构造命令不能等任何外部进程。
+func TestBuildSSHCommandRunsNothing(t *testing.T) {
+	ran := filepath.Join(t.TempDir(), "ran")
+	t.Setenv("RAN_FILE", ran)
+	useScriptSSH(t, `echo x >> "$RAN_FILE"`)
+	if _, err := buildSSHCommand("me@dev:2222", "~/work"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(ran); !os.IsNotExist(err) {
+		t.Fatalf("buildSSHCommand 执行了 ssh: %v", err)
+	}
+}
+
+func TestSSHWrapperAddsKeepAlive(t *testing.T) {
+	const added = "-o\nServerAliveInterval=30\n"
+	for _, c := range []struct{ name, probe, prefix string }{
+		{"没配保活", "echo 'user me'; echo 'serveraliveinterval 0'", added},
+		{"用户配了保活", "echo 'serveraliveinterval 60'", ""},
+		{"查询失败", "echo 'serveraliveinterval 0'; exit 1", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			probed, ran := filepath.Join(dir, "probe"), filepath.Join(dir, "run")
+			t.Setenv("PROBE_FILE", probed)
+			t.Setenv("RUN_FILE", ran)
+			useScriptSSH(t, `if [ "$1" = -G ]; then printf '%s\n' "$@" > "$PROBE_FILE"; `+c.probe+`; exit 0; fi
+printf '%s\n' "$@" > "$RUN_FILE"`)
+			argv, err := buildSSHCommand("me@dev:2222", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput(); err != nil {
+				t.Fatalf("%v: %q", err, out)
+			}
+			const args = "-t\n-p\n2222\n--\nme@dev\n"
+			for file, want := range map[string]string{probed: "-G\n" + args, ran: c.prefix + args} {
+				if got, err := os.ReadFile(file); err != nil || string(got) != want {
+					t.Errorf("%s 收到的参数 = %q, %v; want %q", filepath.Base(file), got, err, want)
+				}
+			}
+		})
 	}
 }
 
@@ -118,9 +157,13 @@ func TestRemoteShellCommandEntersDirWithoutInjection(t *testing.T) {
 }
 
 func TestSSHWrapperReconnectsOnlyAfter255(t *testing.T) {
-	count := filepath.Join(t.TempDir(), "n")
-	t.Setenv("COUNT_FILE", count)
-	useFakeSSH(t, `echo x >> "$COUNT_FILE"
+	dir := t.TempDir()
+	probes := filepath.Join(dir, "probes")
+	t.Setenv("PROBE_FILE", probes)
+	t.Setenv("COUNT_FILE", filepath.Join(dir, "n"))
+	// 查询把 stdin 读光：没接 /dev/null 的话，回车会被它吃掉，连不上第二次。
+	useScriptSSH(t, `if [ "$1" = -G ]; then cat >/dev/null; echo probe-noise >&2; echo x >> "$PROBE_FILE"; exit 0; fi
+echo x >> "$COUNT_FILE"
 [ "$(wc -l < "$COUNT_FILE")" -lt 3 ] && exit 255
 exit 7`)
 	argv, err := buildSSHCommand("dev", "")
@@ -135,6 +178,12 @@ exit 7`)
 	}
 	if n := strings.Count(string(out), "按回车重连"); n != 2 {
 		t.Fatalf("应提示重连 2 次，实际 %d：%q", n, out)
+	}
+	if strings.Contains(string(out), "probe-noise") {
+		t.Fatalf("查询的报错应丢掉: %q", out)
+	}
+	if got, err := os.ReadFile(probes); err != nil || string(got) != "x\n" {
+		t.Fatalf("保活查询应只在启动时做一次: %q, %v", got, err)
 	}
 }
 

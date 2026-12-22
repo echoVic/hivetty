@@ -69,7 +69,7 @@ GUI 每次打开弹窗时在后台读取一次。最近用过的主机存进 GUI
   2. `cd` 到目录。目录按 sh、fish、tcsh 都能正确解析的方式加引号；含控制字符的目录会被拒绝；开头的 `~` 或 `~/` 换成远端的 `$HOME`。
   3. `cd` 失败时打印一行提示，留在家目录。
   4. `exec "${SHELL:-/bin/sh}" -l`。
-- 保活：启动前用 `ssh -G` 查询生效的 `serveraliveinterval`，为 0 时加 `-o ServerAliveInterval=30`。这项查询限时 2 秒，失败时不加，不阻止连接。`ssh -G` 会执行配置里的 `Match exec`，与正常连接时一样。
+- 保活：由下面的本地脚本在第一次连接前用 `ssh -G`（参数与连接时相同）查询生效的 `serveraliveinterval`，为 0 时加 `-o ServerAliveInterval=30`。查询失败时不加，不阻止连接。每次启动终端查一次，重连时不再查。daemon 构造命令时不执行任何进程，恢复工作区不受影响。查询不限时，卡住时按 Ctrl-C 结束终端。`ssh -G` 会执行配置里的 `Match exec`，与正常连接时一样。
 
 ### 重连
 
