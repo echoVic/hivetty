@@ -207,7 +207,7 @@ func (a *app) attachPanelTabInPane(wid, paneID string, pt *panelTab) {
 }
 
 func (a *app) openDiffTab(wid string) {
-	if wid == "" || a.refuseSSH(wid, tr("SSH 工作区暂不支持 Diff")) {
+	if wid == "" {
 		return
 	}
 	pt := a.panelTab(wid, diffPanelTabID)
@@ -223,7 +223,7 @@ func (a *app) openDiffTab(wid string) {
 }
 
 func (a *app) openDiffTabInPane(wid, paneID string) {
-	if wid == "" || a.refuseSSH(wid, tr("SSH 工作区暂不支持 Diff")) {
+	if wid == "" {
 		return
 	}
 	pt := a.panelTab(wid, diffPanelTabID)

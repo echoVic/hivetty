@@ -25,13 +25,23 @@ func sshWorkspaceLabel(s *client.Workspace) string {
 	return label
 }
 
-// refuseSSH 在 wid 是 SSH 工作区时弹出提示并返回 true。
-func (a *app) refuseSSH(wid, message string) bool {
-	if !isSSHWorkspace(a.findWorkspace(wid)) {
-		return false
+// fetchSSHDiff 直接连到远端采集 Diff，不经 daemon。失败原因放在 Err 里，显示在面板上。
+func (a *app) fetchSSHDiff(host, remoteDir string) client.Diff {
+	fetch := a.sshDiff
+	if fetch == nil {
+		fetch = engine.SSHDiff
 	}
-	a.notify(message)
-	return true
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	res, err := fetch(ctx, host, remoteDir)
+	d := client.Diff{Branch: res.Branch, BaseBranch: res.BaseBranch, Add: res.Add, Del: res.Del, Text: res.Text}
+	if err != nil {
+		d.Err = err.Error()
+	}
+	for _, f := range res.Files {
+		d.Files = append(d.Files, client.DiffFile(f))
+	}
+	return d
 }
 
 // pasteNeedsLocalFile 判断这次粘贴会不会插入本机文件路径（规则与 handleTerminalPaste 一致）。

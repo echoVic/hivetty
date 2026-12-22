@@ -9,7 +9,7 @@
 
 ### 不在范围内
 
-- 远端 Git 分支、Diff 和端口。Agent 状态后来单独做了，见 `2026-12-22-ssh-remote-agent-design.md`。
+- 远端 Git 分支和端口。只读 Diff 和 Agent 状态后来单独做了，见 `2026-12-22-ssh-remote-agent-design.md`。
 - 端口转发、文件传输的界面（用户写在 `~/.ssh/config` 里的转发照常生效）。
 - 断线后保留远端进程。需要的话请在远端用 tmux。
 - 用 CLI、MCP 或手机创建 SSH 工作区。

@@ -43,11 +43,6 @@ func TestSSHWorkspaceHasNoLocalDir(t *testing.T) {
 	if key, label := workspaceRepoGroup(s); key != "ssh:me@dev" || label != "SSH · me@dev" {
 		t.Errorf("分组 = %q %q", key, label)
 	}
-	a.openDiffTab("s-ssh")
-	a.openDiffTabInPane("s-ssh", "")
-	if a.panelTab("s-ssh", diffPanelTabID) != nil {
-		t.Error("SSH 工作区不应打开 Diff")
-	}
 	snap := a.captureSessionSnapshots()
 	if got := snap[len(snap)-1]; got.SSHHost != "me@dev" || got.RemoteDir != "~/work" || got.Kind != "ssh" {
 		t.Errorf("会话快照异常: %+v", got)
@@ -236,66 +231,51 @@ func TestAgentInstallTargetSkipsSSH(t *testing.T) {
 	}
 }
 
-func TestSSHWorkspaceDisablesDiffButton(t *testing.T) {
+func TestSSHDiffIsReadOnly(t *testing.T) {
 	a := newSSHTestWorkbench()
+	a.cli = client.New("127.0.0.1:1") // 走到 daemon 就会失败
 	attachFakeTerm(t, a, "s-ssh", "agent", "ready\n")
-	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+	const patch = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n"
+	fail := false
+	a.sshDiff = func(_ context.Context, host, dir string) (engine.DiffResult, error) {
+		if host != "me@dev" || dir != "~/work" {
+			t.Errorf("采集 %s %s", host, dir)
+		}
+		if fail {
+			return engine.DiffResult{}, errors.New("me@dev 上没有目录 ~/work")
+		}
+		return engine.DiffResult{Branch: "feat/remote", Add: 1, Del: 1, Text: patch, Files: []engine.DiffFile{{Path: "a.txt", Add: 1, Del: 1, Content: patch}}}, nil
+	}
 	tt := ui.NewTester(a.view, 1240, 760)
-	check := func(disabled bool, tip string) {
+	waitText := func(want string) {
 		t.Helper()
-		tt.Frame()
-		button, ok := tt.AccessByRole(ui.RoleButton, "Diff")
-		if !ok {
-			t.Fatalf("找不到 Diff 按钮: %q", tt.Texts())
+		for deadline := time.Now().Add(3 * time.Second); !tt.HasText(want) && time.Now().Before(deadline); {
+			tt.Frame()
+			time.Sleep(5 * time.Millisecond)
 		}
-		if button.Disabled != disabled {
-			t.Errorf("%s: Disabled = %v", a.selID, button.Disabled)
+		if !tt.HasText(want) {
+			t.Fatalf("没有显示 %q: %q", want, tt.Texts())
 		}
-		tt.MoveTo(button.Bounds.Center())
-		tt.Advance(2 * time.Second)
-		if !tt.HasText(tip) {
-			t.Errorf("%s: 缺少提示 %q: %q", a.selID, tip, tt.Texts())
-		}
-		tt.MoveTo(ui.Point{})
-		tt.Advance(2 * time.Second)
 	}
-	check(true, tr("SSH 工作区暂不支持 Diff"))
-	onUI(a, func() { a.selectWorkspace("s-1") })()
-	check(false, tr("分屏打开/切换 Diff 评审 Tab ⇧⌘G"))
-	onUI(a, func() { a.selectWorkspace("s-ssh") })()
-	check(true, tr("SSH 工作区暂不支持 Diff"))
-}
-
-func TestSSHWorkspacePaneMenuHasNoDiff(t *testing.T) {
-	a := newSSHTestWorkbench()
-	attachFakeTerm(t, a, "s-ssh", "agent", "ready\n")
-	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
-	tt := ui.NewTester(a.view, 1240, 760)
-	for _, c := range []struct {
-		wid  string
-		diff bool
-	}{{"s-ssh", false}, {"s-1", true}} {
-		onUI(a, func() { a.selectWorkspace(c.wid) })()
-		tt.Frame()
-		if err := tt.RightClick(tr("新建终端标签页")); err != nil {
-			t.Fatal(err)
-		}
-		menu := tt.Menu()
-		if !slices.Contains(menu, tr("新建终端标签页 (⌘T)")) || slices.Contains(menu, tr("打开 Diff 评审 (⇧⌘G)")) != c.diff {
-			t.Errorf("%s 的窗格菜单 = %q", c.wid, menu)
-		}
-		tt.CloseMenu()
+	if err := tt.Click("Diff"); err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestSSHWorkspacePaletteHasNoDiffCommand(t *testing.T) {
-	a := newSSHTestWorkbench()
-	for wid, want := range map[string]bool{"s-ssh": false, "s-1": true} {
-		a.selID = wid
-		got := slices.ContainsFunc(a.paletteItems(""), func(it paletteItem) bool { return it.id == "cmd-diff" })
-		if got != want {
-			t.Errorf("%s: cmd-diff = %v", wid, got)
+	waitText("feat/remote")
+	waitText("a.txt")
+	for _, action := range []string{"提交", "提 PR…", "✔ 通过", "↩ 还原", "批注"} {
+		if tt.HasText(action) {
+			t.Errorf("只读 Diff 不应有 %q: %q", action, tt.Texts())
 		}
+	}
+	pd := a.diffFor("s-ssh", a.diffMap["s-ssh"].Files[0])
+	if pd == nil || pd.state.HunkActions || pd.state.OnGutterButton != nil {
+		t.Error("只读 Diff 不应能还原或批注")
+	}
+	fail = true
+	onUI(a, func() { a.invalidateDiff("s-ssh"); a.loadDiff("s-ssh") })()
+	waitText("没有目录 ~/work")
+	if tt.HasText("暂无改动") {
+		t.Error("失败不应显示成没有改动")
 	}
 }
 

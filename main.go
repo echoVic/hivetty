@@ -239,6 +239,7 @@ type app struct {
 	sshHooksBusy     bool
 	// 测试里换成假的，不去连真的主机。
 	sshSetHooks func(ctx context.Context, host string, enable bool) (engine.SSHAgentHooks, error)
+	sshDiff     func(ctx context.Context, host, remoteDir string) (engine.DiffResult, error)
 	sshUpload   func(ctx context.Context, host string, paths []string) ([]string, error)
 
 	// 连接与反馈
@@ -2057,12 +2058,10 @@ func (a *app) renderWorkspaceCard(t *ui.Theme, s *client.Workspace, tab workspac
 		m.Item(tr("新建 Worktree 隔离工作区…")).OnClick(onUI(a, func() {
 			a.openCreate()
 		}))
-		if !isSSHWorkspace(s) {
-			m.Item(tr("查看 Diff 评审")).OnClick(onUI(a, func() {
-				a.selectWorkspace(s.ID)
-				a.openDiffTab(s.ID)
-			}))
-		}
+		m.Item(tr("查看 Diff 评审")).OnClick(onUI(a, func() {
+			a.selectWorkspace(s.ID)
+			a.openDiffTab(s.ID)
+		}))
 		if isSSHWorkspace(s) {
 			m.Item(tr("接入远端 Agent 状态…")).OnClick(onUI(a, func() { a.askSSHHooks(s.SSHHost, true) }))
 			m.Item(tr("移除远端 Agent 状态…")).OnClick(onUI(a, func() { a.askSSHHooks(s.SSHHost, false) }))

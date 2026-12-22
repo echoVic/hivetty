@@ -77,14 +77,9 @@ func CollectDiffAgainst(dir, branch, baseBranch string) (DiffResult, error) {
 	if baseBranch == "" {
 		baseBranch = DetectDefaultBranch(dir)
 	}
-	res := DiffResult{
-		Branch:     branch,
-		BaseBranch: baseBranch,
-		UpdatedAt:  time.Now(),
-	}
 	gitBin, err := exec.LookPath("git")
 	if err != nil {
-		return res, fmt.Errorf("engine: 找不到 git: %w", err)
+		return DiffResult{Branch: branch, BaseBranch: baseBranch, UpdatedAt: time.Now()}, fmt.Errorf("engine: 找不到 git: %w", err)
 	}
 	run := func(args ...string) (string, error) {
 		cmd := exec.Command(gitBin, args...)
@@ -96,7 +91,21 @@ func CollectDiffAgainst(dir, branch, baseBranch string) (DiffResult, error) {
 		}
 		return string(out), nil
 	}
+	return assembleDiff(branch, baseBranch, run, func(p string) ([]byte, error) {
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(dir, p)
+		}
+		return os.ReadFile(p)
+	}), nil
+}
 
+// assembleDiff 用 run 执行 git、用 readFile 读未跟踪的文件，拼出一份 DiffResult。本机和 SSH 远端共用。
+func assembleDiff(branch, baseBranch string, run func(args ...string) (string, error), readFile func(path string) ([]byte, error)) DiffResult {
+	res := DiffResult{
+		Branch:     branch,
+		BaseBranch: baseBranch,
+		UpdatedAt:  time.Now(),
+	}
 	// --numstat 行格式：add\tdel\tpath（path 可能带引号，按 tab 分割最稳）
 	collect := func(label string, args ...string) ([]DiffFile, int, int, string, error) {
 		out, err := run(args...)
@@ -176,11 +185,7 @@ func CollectDiffAgainst(dir, branch, baseBranch string) (DiffResult, error) {
 				continue
 			}
 			p = strings.Trim(p, `"`)
-			abs := p
-			if !filepath.IsAbs(abs) {
-				abs = filepath.Join(dir, p)
-			}
-			if b, err := os.ReadFile(abs); err == nil {
+			if b, err := readFile(p); err == nil {
 				patch, lines := formatUntrackedPatch(p, b)
 				files = append(files, DiffFile{Path: p, Add: lines})
 				addAll += lines
@@ -193,7 +198,7 @@ func CollectDiffAgainst(dir, branch, baseBranch string) (DiffResult, error) {
 	res.Add = addAll
 	res.Del = delAll
 	res.Text = strings.Join(textParts, "\n")
-	return res, nil
+	return res
 }
 
 // CollectDiffStat 仅采集工作区相对 baseBranch 的改动文件数与 +add/-del 行数，不构造完整 patch。

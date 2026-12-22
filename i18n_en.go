@@ -314,7 +314,6 @@ var enMessages = map[string]string{
 	"%s 的 Codex 已有自定义 notify，没有改动":        "Codex on %s already has a custom notify, so nothing was changed",
 	"已在 %s 上接入 %s，新开的会话生效":                "Agent status is set up on %s for %s. It applies to new sessions",
 	"；Codex 已有自定义 notify，没有改动":            ". Codex already has a custom notify and was left alone",
-	"SSH 工作区暂不支持 Diff":                    "SSH workspaces don't support diffs yet",
 	"SSH 主机":                              "SSH host",
 	"请填写 SSH 主机":                          "Enter an SSH host",
 	"主机":                                  "Host",

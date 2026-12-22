@@ -396,4 +396,8 @@ var English = map[string]string{
 	"修改 %s 的 ~/.claude/settings.json 失败：%w":                     "Couldn't change ~/.claude/settings.json on %s: %w",
 	"修改 %s 的 ~/.codex/config.toml 失败：%w":                        "Couldn't change ~/.codex/config.toml on %s: %w",
 	"读不到 %s 的家目录":                                               "Couldn't read the home folder on %s",
+	"%s 上没有目录 %s":                                               "%s has no folder %s",
+	"%s 上没有安装 git":                                              "git is not installed on %s",
+	"%s 上的 %s 不是 Git 仓库。Diff 看的是新建工作区时填的远端目录":                   "%s: %s is not a Git repository. Diff uses the remote folder set when the workspace was created",
+	"远端 Diff 没有取完整":                                             "The remote diff arrived incomplete",
 }

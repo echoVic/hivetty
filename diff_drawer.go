@@ -88,8 +88,15 @@ func (a *app) loadDiff(sid string) {
 	request := &diffRequest{dir: dir}
 	a.diffRequests[sid] = request
 	a.diffLoad[sid] = true
+	sshHost, remoteDir := ws.SSHHost, ws.RemoteDir
 	go func() {
-		d, err := a.cli.WorkspaceDiff(sid)
+		var d client.Diff
+		var err error
+		if sshHost != "" {
+			d = a.fetchSSHDiff(sshHost, remoteDir)
+		} else {
+			d, err = a.cli.WorkspaceDiff(sid)
+		}
 		a.update(func() {
 			if a.diffRequests[sid] != request {
 				return
@@ -354,7 +361,13 @@ func (a *app) diffPanelBody(_ *ui.Theme, s *client.Workspace) {
 		})
 		ui.Show(func() bool { return !loading() && !ready() }, func() {
 			ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8), style.Padding(16)).Children(func() {
-				ui.Text(a.localeText("暂无改动")).Style(style.FontSize(13), style.TextColor(style.Palette.TextMuted))
+				empty := a.localeText("暂无改动")
+				ui.Text(func() string {
+					if d := diff.Get(); d != nil && d.Err != "" {
+						return trDaemon(d.Err)
+					}
+					return empty()
+				}).Style(style.FontSize(13), style.TextColor(style.Palette.TextMuted))
 				ui.Button(a.localeText("↻ 刷新")).Key("diff-empty-refresh").Style(style.Height(26), style.Radius(radiusSm), style.FontSize(11)).OnClick(refresh)
 			})
 		})
@@ -387,7 +400,8 @@ func (a *app) diffPanelBody(_ *ui.Theme, s *client.Workspace) {
 				}
 			})
 			ui.Show(func() bool { a.observe(); return len(a.savedComments(sid)) > 0 }, func() { a.sendBackBar(sid) })
-			a.diffGitActionBar(sid)
+			// 远端 Diff 只读：提交、PR、还原和批注都要在远端做。
+			ui.Show(func() bool { return !isSSHWorkspace(ws()) }, func() { a.diffGitActionBar(sid) })
 		})
 		ui.Show(func() bool { cur := ws(); return cur != nil && cur.Kind == "worktree" }, func() { a.reviewFooter(sid) })
 	})
@@ -416,6 +430,20 @@ func (a *app) diffHeader(ws func() *client.Workspace, diff *ui.Memo[*client.Diff
 	statsLabel := a.localeText("%d 文件 · +%d −%d")
 	ui.Row().Style(style.Width(style.Fill), style.Padding(5, 10, 5, 12), style.Gap(6), style.Align(style.Center), style.BorderColor(style.Palette.Border), style.BorderWidth(0, 0, 1, 0)).Children(func() {
 		ui.Text(a.localeText("Diff 评审")).Style(style.FontSize(12), style.FontWeight(style.Weight(uiWeightSemibold)), style.NoShrink(true))
+		sshLabel := func() string {
+			cur, d := ws(), diff.Get()
+			if !isSSHWorkspace(cur) {
+				return ""
+			}
+			label := sshWorkspaceLabel(cur)
+			if d != nil && d.Branch != "" {
+				label += " · " + d.Branch
+			}
+			return label
+		}
+		ui.Show(func() bool { return sshLabel() != "" }, func() {
+			ui.Text(sshLabel).Style(style.FontSize(11), style.Font(uiMonoFontFamily), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1)).Tooltip(sshLabel)
+		})
 		ui.Show(func() bool { return dir() != "" }, func() {
 			ui.Text(func() string {
 				label := a.shortHomePath(dir())
@@ -637,6 +665,9 @@ func (a *app) diffGitActionBar(sid string) {
 
 func (a *app) wireDiffAnnotations(sid, file string, pd *parsedFileDiff) {
 	st := pd.state
+	if isSSHWorkspace(a.findWorkspace(sid)) {
+		return
+	}
 	comment := func(r editor.DiffLineRange) {
 		onUI(a, func() { a.addCommentAt(sid, file, pd, r) })()
 	}
