@@ -404,7 +404,8 @@ func TestCreateSSHWorkspaceFromModal(t *testing.T) {
 
 	select {
 	case req := <-got:
-		if req.Kind != "ssh" || req.Agent != "shell" || req.SSHHost != "dev" || req.RemoteDir != "~/work" || req.Dir != "" {
+		if req.Kind != "ssh" || req.Agent != "shell" || req.SSHHost != "dev" || req.RemoteDir != "~/work" || req.Dir != "" ||
+			!req.KeepRemote || req.RemoteWorktree || req.Prompt != "" {
 			t.Fatalf("请求异常: %+v", req)
 		}
 	case <-time.After(5 * time.Second):
@@ -416,6 +417,60 @@ func TestCreateSSHWorkspaceFromModal(t *testing.T) {
 	}
 	if a.createOpen || a.selID != "s-new" || !slices.Equal(a.sshRecentHosts, []string{"dev"}) {
 		t.Fatalf("创建后状态异常: open=%v sel=%q recent=%q", a.createOpen, a.selID, a.sshRecentHosts)
+	}
+}
+
+func TestCreateSSHWorkspaceWithAgent(t *testing.T) {
+	got := make(chan client.CreateWorkspaceRequest, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req client.CreateWorkspaceRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		got <- req
+		_ = json.NewEncoder(w).Encode(client.Workspace{ID: "s-new", Name: "dev", Kind: "ssh", SSHHost: req.SSHHost, Agent: req.Agent})
+	}))
+	t.Cleanup(srv.Close)
+	a := newTestWorkbench()
+	a.cli = client.New(strings.TrimPrefix(srv.URL, "http://"))
+	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
+	tt := ui.NewTester(a.view, 1100, 760)
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyN)
+	tt.Click("SSH 主机")
+	tt.Frame()
+	// 默认只开 shell，没有地方填任务；没填远端目录时不能开独立分支。
+	if tt.HasText("初始 Prompt（可选）") || tt.HasText("开独立分支") {
+		t.Fatalf("多出了用不上的选项: %q", tt.Texts())
+	}
+	onUI(a, func() { a.fSSHHost, a.fRemoteDir = "dev", "~/work" })()
+	tt.Frame()
+	tt.Click("Claude Code")
+	tt.Click("开独立分支")
+	tt.Click("断线后任务接着跑")
+	onUI(a, func() {})() // 控件的值在下一次界面操作时写回
+	tt.Frame()
+	if !tt.HasText("初始 Prompt（可选）") || !a.fSSHWorktree || a.fSSHKeep || parseAgentOption(a.fSSHAgent) != "claude" {
+		t.Fatalf("选项没有生效: worktree=%v keep=%v agent=%q %q", a.fSSHWorktree, a.fSSHKeep, a.fSSHAgent, tt.Texts())
+	}
+	if parseAgentOption(a.fAgent) == "claude" && !slices.ContainsFunc(a.agents, func(ag client.Agent) bool { return ag.Name == "claude" }) {
+		t.Fatal("改到了本机的 Agent 选择")
+	}
+	onUI(a, func() { a.fPrompt, a.fBranch = "write tests", " feat/x " })()
+	onUI(a, a.submitNewWorkspace)()
+	select {
+	case req := <-got:
+		if req.Agent != "claude" || req.Prompt != "write tests" || !req.RemoteWorktree || req.Branch != "feat/x" || req.KeepRemote {
+			t.Fatalf("请求异常: %+v", req)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("没有发出创建请求")
+	}
+	for i := 0; i < 100 && a.createOpen; i++ {
+		time.Sleep(10 * time.Millisecond)
+		tt.Frame()
+	}
+	// 记住这次关掉了保活；任务和分支清空。
+	onUI(a, a.openCreateSSH)()
+	if a.fSSHKeep || a.fPrompt != "" || a.fBranch != "" || a.fSSHWorktree {
+		t.Fatalf("再次打开: keep=%v prompt=%q branch=%q", a.fSSHKeep, a.fPrompt, a.fBranch)
 	}
 }
 
@@ -532,9 +587,14 @@ func TestSSHFormSpacing(t *testing.T) {
 			above = chip
 		}
 		dir := find(ui.RoleTextField, "远端目录（可选）")
-		name := caption("名称（可选）")
-		if first, second := caption("远端目录（可选）").Y-(above.Y+above.H), name.Y-(dir.Y+dir.H); first != 12 || second != 12 {
-			t.Errorf("hosts=%q: 字段间距 = %v, %v，应为 12", hosts, first, second)
+		shell := find(ui.RoleButton, "● shell")
+		gaps := []float32{
+			caption("远端目录（可选）").Y - (above.Y + above.H),
+			caption("Agent / 终端").Y - (dir.Y + dir.H),
+			caption("名称（可选）").Y - (shell.Y + shell.H), // 没填目录时，独立分支那一行不能留空档
+		}
+		if !slices.Equal(gaps, []float32{12, 12, 12}) {
+			t.Errorf("hosts=%q: 字段间距 = %v，应为 12", hosts, gaps)
 		}
 	}
 }

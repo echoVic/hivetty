@@ -42,6 +42,10 @@ func (a *app) openCreate() {
 	if a.fAgent == "" {
 		a.fAgent = a.defaultModalAgent()
 	}
+	if a.fSSHAgent == "" {
+		a.fSSHAgent = formatAgentOption("shell", true)
+	}
+	a.fSSHKeep = !a.sshNoKeep
 	a.loadSSHConfigHosts()
 }
 
@@ -336,6 +340,7 @@ func (a *app) newWorkspaceModal(_ *ui.Theme) {
 	errText := binding(a, &a.fErr)
 	sshHost := binding(a, &a.fSSHHost)
 	remoteDir := binding(a, &a.fRemoteDir)
+	sshAgent := binding(a, &a.fSSHAgent)
 	isSSH := func() bool { return kind.Get() == createKindSSH }
 	muted := s.TextColor(s.Palette.TextMuted)
 	close := func() { a.createOpen = false }
@@ -362,7 +367,7 @@ func (a *app) newWorkspaceModal(_ *ui.Theme) {
 			a.formCloseButton("ns-close", "关闭", "关闭 (Esc)", close)
 		})
 		ui.Column().Style(s.Width(s.Fill), s.Padding(14, 18, 14, 18), s.Gap(12)).Children(func() {
-			ui.Show(isSSH, func() { a.sshWorkspaceFields(sshHost, remoteDir, startSSH) }, func() {
+			ui.Show(isSSH, func() { a.sshWorkspaceFields(sshHost, remoteDir, branch, startSSH) }, func() {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
 					var caption ui.Element
 					ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
@@ -404,7 +409,7 @@ func (a *app) newWorkspaceModal(_ *ui.Theme) {
 						ui.Button(a.localeText("选择目录…")).Key("ns-browse").Style(s.Height(30), s.Radius(radiusSm), s.FontSize(12)).OnClick(onUI(a, a.pickModalDirectory))
 					})
 				})
-				a.workspaceAgentChips(agent)
+				a.workspaceAgentChips(agent, &a.fAgent, a.localAgentChoices, true)
 			})
 			ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Start)).Children(func() {
 				ui.Box().Style(s.Grow(1)).Children(func() {
@@ -443,12 +448,14 @@ func (a *app) newWorkspaceModal(_ *ui.Theme) {
 					})
 				})
 			})
-			ui.Show(func() bool { return !isSSH() }, func() {
+			// 远端只开 shell 时没有地方填任务。
+			ui.Show(func() bool { return !isSSH() || parseAgentOption(sshAgent.Get()) != "shell" }, func() {
 				reactiveField(a.localeText("初始 Prompt（可选）"), func(caption ui.Element) {
 					ui.TextArea(prompt).Placeholder(a.localeText("终端就绪后自动预填至输入框，不自动回车…")).Key("ns-prompt").LabelledBy(caption).
 						Style(s.Font(func() string { a.observe(); return a.codeFontFamily() }), s.FontSize(12), s.LineHeight(1.45), s.Height(64), s.Width(s.Fill))
 				})
 			})
+			ui.Show(isSSH, a.sshKeepField)
 			ui.Show(func() bool { return errText.Get() != "" }, func() {
 				ui.Text(errText).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
 			})
@@ -481,27 +488,36 @@ func (a *app) newWorkspaceModal(_ *ui.Theme) {
 	})
 }
 
-func (a *app) workspaceAgentChips(agent *ui.Signal[string]) {
+// localAgentChoices 是这台 Mac 上能选的 Agent。
+func (a *app) localAgentChoices() []client.Agent {
+	var visible []client.Agent
+	for _, item := range a.visibleSelectableAgents() {
+		if !strings.EqualFold(strings.TrimSpace(item.Name), "demo") {
+			visible = append(visible, item)
+		}
+	}
+	if len(visible) == 0 {
+		return []client.Agent{{Name: "shell", DisplayName: "Shell", Available: true}}
+	}
+	return visible
+}
+
+// workspaceAgentChips 列出 choices 供选择，选中的写进 field。manage 时带上管理本机 Agent 的入口。
+func (a *app) workspaceAgentChips(agent *ui.Signal[string], field *string, choices func() []client.Agent, manage bool) {
 	muted := s.TextColor(s.Palette.TextMuted)
 	ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Text(a.localeText("Agent / 终端")).Style(s.FontSize(12), s.FontWeight(s.Weight(uiWeightMedium)), muted, s.Grow(1))
+			if !manage {
+				return
+			}
 			ui.Button(a.localeText("管理接入…")).Key("ns-manage-agents").Style(s.Height(20), s.Padding(0, 6, 0, 6), s.Radius(radiusXs), s.FontSize(11), s.Background(s.Transparent), muted).
 				OnClick(onUI(a, func() { a.createOpen = false; a.openAgentSettingsModal() }))
 		})
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6), s.Align(s.Center)).Children(func() {
 			ui.For(func() []client.Agent {
 				a.observe()
-				var visible []client.Agent
-				for _, item := range a.visibleSelectableAgents() {
-					if !strings.EqualFold(strings.TrimSpace(item.Name), "demo") {
-						visible = append(visible, item)
-					}
-				}
-				if len(visible) == 0 {
-					return []client.Agent{{Name: "shell", DisplayName: "Shell", Available: true}}
-				}
-				return visible
+				return choices()
 			}, func(item client.Agent) string { return item.Name }, func(item client.Agent) {
 				value := formatAgentOption(item.Name, item.Available)
 				ui.ButtonBase().Key("ns-chip-"+item.Name).Label(value).
@@ -512,7 +528,7 @@ func (a *app) workspaceAgentChips(agent *ui.Signal[string]) {
 							return s.Of(s.Background(s.Hex(pal.Accent).Alpha(0.15)), s.BorderColor(s.Hex(pal.Accent)), s.TextColor(s.Hex(pal.TextStrong)))
 						}
 						return s.Of(s.Background(s.Hex(pal.Bg)), s.BorderColor(s.Palette.Border), s.TextColor(s.Hex(pal.Text)))
-					})).OnClick(onUI(a, func() { a.fAgent = value })).Children(func() {
+					})).OnClick(onUI(a, func() { *field = value })).Children(func() {
 					ui.Text("●").Style(s.FontSize(8), s.TextColor(func() s.Color {
 						a.observe()
 						pal := a.dialogPalette()

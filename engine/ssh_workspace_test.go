@@ -330,7 +330,7 @@ done`)
 func TestSSHWorkspaceRefusesReview(t *testing.T) {
 	m, _ := newSSHTestManager(t)
 	w := createSSH(t, m)
-	if _, err := m.SetReview(w.ID, "reject", "REVIEWMARK"); !errors.Is(err, ErrSSHUnsupported) {
+	if _, err := m.SetReview(w.ID, "reject", "REVIEWMARK"); !errors.Is(err, ErrNoRemoteAgent) {
 		t.Errorf("SetReview 应拒绝，实际 %v", err)
 	}
 	if _, err := m.SendBack(w.ID, nil, "REVIEWMARK", true); !errors.Is(err, ErrNoRemoteAgent) {

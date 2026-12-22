@@ -105,6 +105,7 @@ type Workspace struct {
 	Dir            string                 `json:"dir"`
 	SSHHost        string                 `json:"ssh_host,omitempty"`
 	RemoteDir      string                 `json:"remote_dir,omitempty"`
+	KeepRemote     bool                   `json:"keep_remote,omitempty"`
 	Cwd            string                 `json:"cwd,omitempty"`
 	DirEntries     []DirEntry             `json:"dir_entries,omitempty"`
 	Ports          []int                  `json:"ports,omitempty"`
@@ -145,6 +146,8 @@ type CreateWorkspaceRequest struct {
 	ResumeAgent     string `json:"resume_agent,omitempty"`
 	SSHHost         string `json:"ssh_host,omitempty"`
 	RemoteDir       string `json:"remote_dir,omitempty"`
+	RemoteWorktree  bool   `json:"remote_worktree,omitempty"`
+	KeepRemote      bool   `json:"keep_remote,omitempty"`
 }
 
 // PRStatus 描述工作区分支关联的 Pull Request 状态。

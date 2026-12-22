@@ -165,6 +165,7 @@ type WorkspaceInfo struct {
 	Resumed                            bool
 	SSHHost                            string // 仅 ssh 工作区：用户填的主机
 	RemoteDir                          string // 仅 ssh 工作区：远端目录，可空
+	KeepRemote                         bool   // 仅 ssh 工作区：断线后远端任务接着跑
 	Terminals                          []TerminalInfo
 	Alive                              bool
 	ExitCode                           int
@@ -1594,7 +1595,7 @@ func (s *Workspace) Info() WorkspaceInfo {
 		RepoRoot: s.RepoRoot, BaseBranch: s.BaseBranch,
 		DiffAdd: s.cachedDiffStat.Add, DiffDel: s.cachedDiffStat.Del, DiffFiles: s.cachedDiffStat.Files,
 		Dir: s.Dir, Cwd: liveCwd, DirEntries: dirEntries, Agent: s.Agent,
-		SSHHost: s.SSHHost, RemoteDir: s.RemoteDir,
+		SSHHost: s.SSHHost, RemoteDir: s.RemoteDir, KeepRemote: s.KeepRemote,
 		Ports:          append([]int(nil), s.cachedPorts...),
 		StatusText:     s.statusText,
 		UnreadCount:    s.unread,
@@ -2011,9 +2012,6 @@ func (m *WorkspaceManager) SetReview(wid, verdict, note string) (*Workspace, err
 	if err != nil {
 		return nil, err
 	}
-	if err := s.RequireLocal(); err != nil {
-		return nil, err
-	}
 	v, err := ParseVerdict(verdict)
 	if err != nil {
 		return nil, err
@@ -2023,6 +2021,10 @@ func (m *WorkspaceManager) SetReview(wid, verdict, note string) (*Workspace, err
 	case VerdictApproved:
 		state = ReviewApproved
 	case VerdictRejected:
+		// 打回之后意见要发给远端 Agent，发不了就别留下一个它永远看不到的「已打回」。
+		if s.Kind == WorkspaceKindSSH && !s.remoteAgentReady(s.main()) {
+			return nil, ErrNoRemoteAgent
+		}
 		state = ReviewRejected
 	}
 	s.mu.Lock()

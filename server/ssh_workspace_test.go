@@ -72,6 +72,16 @@ func TestSSHWorkspaceOverHTTP(t *testing.T) {
 	if ws.Kind != "ssh" || ws.SSHHost != "me@dev" || ws.RemoteDir != "~/w" {
 		t.Fatalf("返回的工作区异常: %+v", ws)
 	}
+	// Agent 装在远端，本机没有也能选；其余选项原样传到 engine。
+	remote, err := cli.CreateWorkspace(client.CreateWorkspaceRequest{
+		Agent: "claude", Kind: "ssh", SSHHost: "me@dev", RemoteDir: "~/w", RemoteWorktree: true, Branch: "feat/x", KeepRemote: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if remote.Agent != "claude" || remote.Branch != "feat/x" || !remote.KeepRemote || !strings.HasPrefix(remote.RemoteDir, "~/.hivetty/worktrees/w-") {
+		t.Fatalf("返回的工作区异常: %+v", remote)
+	}
 	base := srv.URL + "/api/v1/workspaces/" + ws.ID
 	for _, c := range []struct{ method, path, body string }{
 		{"GET", "/diff", ""},

@@ -410,9 +410,19 @@ func (a *app) submitSSHWorkspace() {
 	}
 	a.fErr = ""
 	req := client.CreateWorkspaceRequest{
-		Name: strings.TrimSpace(a.fName), Agent: "shell", Kind: "ssh",
-		SSHHost: host, RemoteDir: strings.TrimSpace(a.fRemoteDir),
+		Name: strings.TrimSpace(a.fName), Agent: parseAgentOption(a.fSSHAgent), Kind: "ssh",
+		SSHHost: host, RemoteDir: strings.TrimSpace(a.fRemoteDir), KeepRemote: a.fSSHKeep,
 	}
+	if req.Agent == "" {
+		req.Agent = "shell"
+	}
+	if req.Agent != "shell" {
+		req.Prompt = a.fPrompt
+	}
+	if a.fSSHWorktree && req.RemoteDir != "" {
+		req.RemoteWorktree, req.Branch = true, strings.TrimSpace(a.fBranch)
+	}
+	a.sshNoKeep = !a.fSSHKeep
 	cli, dialog := a.cli, a.createDialogGeneration
 	go func() {
 		ws, err := cli.CreateWorkspace(req)
@@ -427,7 +437,7 @@ func (a *app) submitSSHWorkspace() {
 			}
 			if current {
 				a.createOpen = false
-				a.fName, a.fSSHHost, a.fRemoteDir = "", "", ""
+				a.fName, a.fSSHHost, a.fRemoteDir, a.fBranch, a.fPrompt, a.fSSHWorktree = "", "", "", "", "", false
 			}
 			a.rememberSSHHost(host)
 			a.upsertWorkspace(ws)
@@ -437,7 +447,28 @@ func (a *app) submitSSHWorkspace() {
 	}()
 }
 
-func (a *app) sshWorkspaceFields(host, remoteDir *ui.Signal[string], focus bool) {
+// sshAgentChoices 是可以在远端启动的 Agent：Shell、Claude Code、Codex，加上这台 Mac 上在用的。
+// 远端装没装要连上才知道，没装时终端里会说明。
+func (a *app) sshAgentChoices() []client.Agent {
+	out := []client.Agent{{Name: "shell", DisplayName: "Shell", Available: true}, {Name: "claude", Available: true}, {Name: "codex", Available: true}}
+	for _, item := range a.localAgentChoices() {
+		if !slices.ContainsFunc(out, func(o client.Agent) bool { return strings.EqualFold(o.Name, item.Name) }) {
+			item.Available = true
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+func (a *app) sshKeepField() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+		ui.Checkbox(binding(a, &a.fSSHKeep), tr("断线后任务接着跑")).Key("ns-ssh-keep").Style(s.FontSize(12))
+		ui.Text(a.localeText("断网、合上电脑或重启后自动接回原来的终端。远端需要有 python3")).
+			Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Padding(0, 0, 0, 24))
+	})
+}
+
+func (a *app) sshWorkspaceFields(host, remoteDir, branch *ui.Signal[string], focus bool) {
 	suggestions := func() []string {
 		a.observe()
 		return a.sshHostSuggestions(host.Get())
@@ -461,5 +492,19 @@ func (a *app) sshWorkspaceFields(host, remoteDir *ui.Signal[string], focus bool)
 	reactiveField(a.localeText("远端目录（可选）"), func(caption ui.Element) {
 		ui.TextInput(remoteDir).Placeholder(a.localeText("留空进入远端家目录")).
 			Key("ns-ssh-dir").LabelledBy(caption).Style(s.Width(s.Fill))
+	})
+	a.workspaceAgentChips(binding(a, &a.fSSHAgent), &a.fSSHAgent, a.sshAgentChoices, false)
+	worktree := binding(a, &a.fSSHWorktree)
+	ui.Show(func() bool { return strings.TrimSpace(remoteDir.Get()) != "" }, func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center), s.Height(30)).Children(func() {
+			ui.Checkbox(worktree, tr("开独立分支")).Key("ns-ssh-worktree").Style(s.FontSize(12))
+			ui.Show(worktree.Get, func() {
+				ui.TextInput(branch).Placeholder(a.localeText("留空 feat/<id>")).Key("ns-ssh-branch").
+					Label(a.localeText("新分支名（可选）")).Style(s.Grow(1))
+			}, func() {
+				ui.Text(a.localeText("在远端建 worktree，从这个目录当前的提交开始")).
+					Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+			})
+		})
 	})
 }

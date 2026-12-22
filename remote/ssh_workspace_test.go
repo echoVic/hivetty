@@ -58,11 +58,9 @@ func TestSSHWorkspaceHasNoGitOnPhone(t *testing.T) {
 	if head, err := gitRead(ctx, home, "rev-parse", "HEAD"); err != nil || head != local.head {
 		t.Errorf("本机仓库多了提交: %q -> %q, %v", local.head, head, err)
 	}
-	// 手机评审同样拒绝：打回的意见会贴进远端 shell。
-	for _, verdict := range []string{"approved", "rejected"} {
-		if err := b.Review(ws.ID, verdict, "REVIEWMARK"); !errors.Is(err, engine.ErrSSHUnsupported) {
-			t.Errorf("Review %s: %v", verdict, err)
-		}
+	// 另一头不是 Agent 时不能打回：意见会贴进远端 shell。
+	if err := b.Review(ws.ID, "rejected", "REVIEWMARK"); !errors.Is(err, engine.ErrNoRemoteAgent) {
+		t.Errorf("Review: %v", err)
 	}
 	if info := ws.Info(); info.ReviewState != engine.ReviewNone || info.ReviewNote != "" {
 		t.Errorf("评审状态变了: %q %q", info.ReviewState, info.ReviewNote)
@@ -82,6 +80,33 @@ func TestSSHWorkspaceHasNoGitOnPhone(t *testing.T) {
 	}
 	if got := summaryRepo(ws.Info()); got != "SSH · me@dev" {
 		t.Fatalf("summaryRepo = %q", got)
+	}
+
+	// 通过只记录结论；远端 Agent 能收消息时，打回的意见发给它。
+	if err := b.Review(ws.ID, "approved", ""); err != nil || ws.Info().ReviewState != engine.ReviewApproved {
+		t.Fatalf("通过: %v, %q", err, ws.Info().ReviewState)
+	}
+	if _, err := ws.PTY().Write([]byte("\x1b]7501;state=done:app=claude\x07\n")); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if root, _ := ws.PTY().ProgramStatus(); root != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("没等到 Agent 状态")
+		}
+	}
+	if err := b.Review(ws.ID, "rejected", "REVIEWMARK"); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); !strings.Contains(string(ws.PTY().Scrollback()), "REVIEWMARK"); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("意见没有发给 Agent: %q", ws.PTY().Scrollback())
+		}
+	}
+	if info := ws.Info(); info.ReviewState != engine.ReviewRejected || info.ReviewNote != "REVIEWMARK" {
+		t.Errorf("打回后的状态: %q %q", info.ReviewState, info.ReviewNote)
 	}
 }
 
@@ -103,7 +128,7 @@ func TestSSHWorkspaceDiffOnPhone(t *testing.T) {
 		t.Fatal(err)
 	}
 	diff, err := b.Diff(ws.ID)
-	if err != nil || diff.Err != "" || !diff.ReadOnly || diff.Git == nil || !diff.Git.CanCommit || diff.Git.CanPR || len(diff.Files) != 1 || diff.Files[0].Path != "far.txt" || diff.Add != 1 {
+	if err != nil || diff.Err != "" || diff.ReadOnly || !diff.NoMerge || diff.Git == nil || !diff.Git.CanCommit || diff.Git.CanPR || len(diff.Files) != 1 || diff.Files[0].Path != "far.txt" || diff.Add != 1 {
 		t.Fatalf("Diff = %+v %+v, %v", diff, diff.Git, err)
 	}
 

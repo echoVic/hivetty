@@ -146,6 +146,7 @@ type persistedSessionWorkspace struct {
 	BaseBranch     string                     `json:"base_branch,omitempty"`
 	SSHHost        string                     `json:"ssh_host,omitempty"`
 	RemoteDir      string                     `json:"remote_dir,omitempty"`
+	KeepRemote     bool                       `json:"keep_remote,omitempty"`
 	Agent          string                     `json:"agent"`
 	AgentSessionID string                     `json:"agent_session_id,omitempty"`
 	ResumeAgent    string                     `json:"resume_agent,omitempty"`
@@ -175,6 +176,7 @@ type persistedLayout struct {
 	Workspaces      map[string]persistedWorkspaceUI `json:"workspaces,omitempty"`
 	SavedSessions   []persistedSessionWorkspace     `json:"saved_sessions,omitempty"`
 	SSHRecentHosts  []string                        `json:"ssh_recent_hosts,omitempty"`
+	SSHNoKeep       bool                            `json:"ssh_no_keep,omitempty"`
 }
 
 func readLastWorkspaceDir(layoutPath string) string {
@@ -298,6 +300,7 @@ func (a *app) snapshotLayout() persistedLayout {
 		TermFontThicken: &thicken,
 		DisabledAgents:  a.sortedDisabledAgents(),
 		SSHRecentHosts:  slices.Clone(a.sshRecentHosts),
+		SSHNoKeep:       a.sshNoKeep,
 	}
 	if len(out.WorkspaceOrder) == 0 && len(a.workspaces) > 0 {
 		out.WorkspaceOrder = workspaceIDs(a.workspaces)
@@ -397,6 +400,7 @@ func (a *app) loadLayoutState() {
 		}
 	}
 	a.sshRecentHosts = slices.Clone(st.SSHRecentHosts)
+	a.sshNoKeep = st.SSHNoKeep
 	if st.DiffTreeView != nil {
 		a.diffTreeView = *st.DiffTreeView
 	}

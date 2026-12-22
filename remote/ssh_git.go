@@ -20,7 +20,8 @@ func (b *EngineBackend) sshDiff(ws *engine.Workspace) DiffView {
 		res.Err = err.Error()
 	}
 	view := newDiffView(res)
-	view.ReadOnly = true
+	view.ReadOnly = err != nil // 没看到改动，谈不上评审
+	view.NoMerge = true
 	if err == nil {
 		view.Git = sshGitView(res, state)
 	}

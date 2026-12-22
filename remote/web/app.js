@@ -862,10 +862,10 @@
       act(rpc('workspace.review', { wid: wid, verdict: 'rejected', note: text }).then(done), t('已打回，意见已发给 agent'));
     } }, t('打回'));
     const approve = h('button', { class: 'primary', onclick: () => {
-      act(rpc('workspace.review', { wid: wid, verdict: 'approved', note: '' }).then(done), t('已通过，合并请在 Mac 上操作'));
+      act(rpc('workspace.review', { wid: wid, verdict: 'approved', note: '' }).then(done), d && d.no_merge ? t('已通过') : t('已通过，合并请在 Mac 上操作'));
     } }, t('通过'));
     const s = summaryOf(wid) || {};
-    // 还没加载完时不知道能不能评审，先不显示按钮；SSH 工作区只能看。
+    // 还没加载完时不知道能不能评审，先不显示按钮；SSH 工作区没连上时也不显示。
     if (!d || d.read_only) return page(t('改动 · ') + (s.name || wid), widHash(wid), h('main', null, body));
     return page(t('改动 · ') + (s.name || wid), widHash(wid), h('main', null, body),
       h('footer', { class: 'composer' }, note, h('div', { class: 'row' }, approve, reject)));

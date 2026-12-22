@@ -27,7 +27,8 @@ var notShownCalls = map[string]bool{
 
 // 按内容判断的几处：演示仓库的种子文件、写进终端的脚本和发给 Agent 的说明（这些按界面语言生成，见 engine/language.go）。
 func notShownText(s string) bool {
-	for _, p := range []string{"# hivetty-demo", "package main", "[%s 已退出", "[hivetty 评审回传]", "[SSH "} {
+	for _, p := range []string{"# hivetty-demo", "package main", "[%s 已退出", "[hivetty 评审回传]", "[SSH ",
+		"[没有建成独立分支", "[远端没有", "[要登录才能重连", "[没有找到之前的远端任务"} {
 		if strings.HasPrefix(s, p) {
 			return true
 		}

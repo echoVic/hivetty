@@ -107,8 +107,10 @@ type DiffView struct {
 	Del   int            `json:"del"`
 	Err   string         `json:"err,omitempty"`
 	Git   *GitView       `json:"git,omitempty"`
-	// ReadOnly 表示不能评审，手机上不显示通过和打回（SSH 工作区）。Git 操作另看 Git。
+	// ReadOnly 表示不能评审，手机上不显示通过和打回（SSH 工作区没连上时）。Git 操作另看 Git。
 	ReadOnly bool `json:"read_only,omitempty"`
+	// NoMerge 表示通过之后没有合并这一步（SSH 工作区）。
+	NoMerge bool `json:"no_merge,omitempty"`
 }
 
 type GitView struct {

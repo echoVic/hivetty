@@ -58,6 +58,7 @@ type WorkspaceJSON struct {
 	Dir            string                        `json:"dir"`
 	SSHHost        string                        `json:"ssh_host,omitempty"`
 	RemoteDir      string                        `json:"remote_dir,omitempty"`
+	KeepRemote     bool                          `json:"keep_remote,omitempty"`
 	Cwd            string                        `json:"cwd,omitempty"`
 	DirEntries     []engine.DirEntry             `json:"dir_entries,omitempty"`
 	Ports          []int                         `json:"ports,omitempty"`
@@ -102,7 +103,7 @@ func ToWorkspaceJSON(w *engine.Workspace) WorkspaceJSON {
 	out := WorkspaceJSON{
 		ID: info.ID, Name: info.Name, Branch: info.Branch, BaseBranch: info.BaseBranch, RepoRoot: info.RepoRoot, Dirty: info.Dirty,
 		DiffAdd: info.DiffAdd, DiffDel: info.DiffDel, DiffFiles: info.DiffFiles,
-		Dir: info.Dir, SSHHost: info.SSHHost, RemoteDir: info.RemoteDir, Cwd: info.Cwd, DirEntries: info.DirEntries,
+		Dir: info.Dir, SSHHost: info.SSHHost, RemoteDir: info.RemoteDir, KeepRemote: info.KeepRemote, Cwd: info.Cwd, DirEntries: info.DirEntries,
 		Ports: info.Ports, StatusText: info.StatusText,
 		UnreadCount: info.UnreadCount, LastNotify: info.LastNotify,
 		Agent: info.Agent, Alive: info.Alive, ExitCode: info.ExitCode, Kind: info.Kind, Epoch: info.Epoch,
@@ -184,6 +185,8 @@ func AddWorkspaceRoutes(mux *http.ServeMux, wm *engine.WorkspaceManager) {
 			ResumeAgent     string `json:"resume_agent"`
 			SSHHost         string `json:"ssh_host,omitempty"`
 			RemoteDir       string `json:"remote_dir,omitempty"`
+			RemoteWorktree  bool   `json:"remote_worktree,omitempty"`
+			KeepRemote      bool   `json:"keep_remote,omitempty"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("body 必须为 JSON: %w", err))
@@ -202,7 +205,7 @@ func AddWorkspaceRoutes(mux *http.ServeMux, wm *engine.WorkspaceManager) {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("agent 不能为空"))
 			return
 		}
-		known := false
+		known := body.Kind == engine.WorkspaceKindSSH // 装没装在远端，本机不知道
 		for _, a := range agents {
 			if a.Name == body.Agent {
 				known = true
@@ -223,7 +226,7 @@ func AddWorkspaceRoutes(mux *http.ServeMux, wm *engine.WorkspaceManager) {
 		ws, err := wm.Create(engine.CreateWorkspaceRequest{
 			Name: body.Name, Agent: body.Agent, Branch: body.Branch, BaseBranch: body.BaseBranch, Prompt: body.Prompt, Kind: body.Kind, Dir: body.Dir,
 			ResumeSessionID: body.ResumeSessionID, ResumeAgent: body.ResumeAgent,
-			SSHHost: body.SSHHost, RemoteDir: body.RemoteDir,
+			SSHHost: body.SSHHost, RemoteDir: body.RemoteDir, RemoteWorktree: body.RemoteWorktree, KeepRemote: body.KeepRemote,
 		})
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err)

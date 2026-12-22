@@ -75,6 +75,7 @@ func (a *app) captureSessionSnapshots() []persistedSessionWorkspace {
 			BaseBranch:     s.BaseBranch,
 			SSHHost:        s.SSHHost,
 			RemoteDir:      s.RemoteDir,
+			KeepRemote:     s.KeepRemote,
 			Agent:          s.Agent,
 			AgentSessionID: s.AgentSessionID,
 			ResumeAgent:    s.ResumeAgent,
@@ -183,7 +184,7 @@ func (a *app) restoreSavedSessionAction() {
 			}
 			if kind == "ssh" {
 				req = client.CreateWorkspaceRequest{
-					Name: saved.Name, Agent: "shell", Kind: kind, SSHHost: saved.SSHHost, RemoteDir: saved.RemoteDir,
+					Name: saved.Name, Agent: agName, Kind: kind, SSHHost: saved.SSHHost, RemoteDir: saved.RemoteDir, KeepRemote: saved.KeepRemote,
 				}
 			}
 			ws, cErr := a.cli.CreateWorkspace(req)

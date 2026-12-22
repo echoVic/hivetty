@@ -185,6 +185,10 @@ type app struct {
 	fDirBranches           []string
 	fSSHHost               string
 	fRemoteDir             string
+	fSSHAgent              string // 远端启动什么，和本机的选择分开记
+	fSSHWorktree           bool
+	fSSHKeep               bool
+	sshNoKeep              bool     // 上次新建时关掉了「断线后任务接着跑」
 	sshConfigHosts         []string // ~/.ssh/config 里的主机，每次打开弹窗时重新读
 	sshRecentHosts         []string // 最近成功创建过工作区的主机，新的在前
 
