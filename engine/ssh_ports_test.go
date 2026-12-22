@@ -127,3 +127,43 @@ while True: s.accept()[0].close()"`)
 		t.Error("无效端口应拒绝")
 	}
 }
+
+func TestSSHForwardFallsBackToSharedConnection(t *testing.T) {
+	home, args := useShareSSH(t, "", `case "$*" in
+  *"-W 127.0.0.1:1"*|*"-O cancel"*) exit 0 ;;
+  *ControlPath=*) ;;
+  *) echo "Permission denied (password)." >&2; exit 255 ;;
+esac
+while [ "$1" != -L ]; do shift; done
+port=${2#127.0.0.1:}; port=${port%%:*}
+/usr/bin/python3 -c "
+import socket
+s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(('127.0.0.1',$port)); s.listen(5)
+while True: s.accept()[0].close()" </dev/null & p=$!
+trap 'kill $p' TERM
+cat; kill $p`)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if _, err := StartSSHForward(ctx, "dev", 3000, 0); err == nil || !strings.Contains(err.Error(), "Permission denied") {
+		t.Fatalf("终端没登录时应报错: %v", err)
+	}
+	writeRemote(t, home, "master", "Master running (pid=1)\n", 0o600)
+	f, err := StartSSHForward(ctx, "dev", 3000, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := fmt.Sprintf("-L 127.0.0.1:%d:localhost:3000 ", f.LocalPort)
+	// 开着远端会话才能留住共享连接，所以不能带 -N。
+	if got := lastLine(mustRead(t, args)); !strings.HasSuffix(got, spec+shareOpt+" -- dev exec cat") || strings.Contains(got, "-N") {
+		t.Errorf("ssh 参数 = %q", got)
+	}
+	f.Close()
+	select {
+	case <-f.Done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("关闭后隧道没有结束")
+	}
+	if got := lastLine(mustRead(t, args)); got != "-O cancel "+spec+shareOpt+" -- dev" {
+		t.Errorf("应从共享连接上取消转发: %q", got)
+	}
+}

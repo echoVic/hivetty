@@ -94,15 +94,17 @@ type SSHForward struct {
 	cancel func()
 }
 
-// 隧道跟着 Hivetty 的界面走：标准输入一关（包括界面崩溃），就结束 ssh。
+// 隧道跟着 Hivetty 的界面走：标准输入一关（包括界面崩溃），就结束 ssh。标准输入里不会有内容，
+// 同时接给 ssh，借用终端连接时远端的 cat 靠它一直等着。
 const sshForwardWrapper = `exec 3<&0
-"$@" </dev/null 3<&- & p=$!
+"$@" <&3 3<&- & p=$!
 { cat <&3; kill "$p"; } >/dev/null 2>&1 &
 exec 3<&-
 wait "$p"`
 
 // StartSSHForward 建立到 host 上 remotePort 的隧道，连通后才返回。本机优先用同一个端口号，
 // 被占用时换一个空闲的；localPort 不为 0 时只用它（重连时已经打开的网页还指着它）。只监听 127.0.0.1。
+// 能自己登录就单独连一条，不和终端抢带宽；登录不了再借用终端的连接。
 func StartSSHForward(ctx context.Context, host string, remotePort, localPort int) (*SSHForward, error) {
 	target, err := parseSSHHost(host)
 	if err != nil {
@@ -122,15 +124,29 @@ func StartSSHForward(ctx context.Context, host string, remotePort, localPort int
 	if localPort != 0 && local != localPort {
 		return nil, fmt.Errorf("本机端口 %d 被占用", localPort)
 	}
-	spec := fmt.Sprintf("127.0.0.1:%d:localhost:%d", local, remotePort)
-	dest := []string{"--", target.dest}
-	if target.port != "" {
-		dest = append([]string{"-p", target.port}, dest...)
+	dest := target.args()
+	f, err := startSSHForward(ctx, host, dest, nil, remotePort, local)
+	if err != nil && ctx.Err() == nil {
+		if share := sshShareOptions(ctx, dest); share != nil {
+			return startSSHForward(ctx, host, dest, share, remotePort, local)
+		}
 	}
+	return f, err
+}
+
+func startSSHForward(ctx context.Context, host string, dest, share []string, remotePort, local int) (*SSHForward, error) {
+	spec := fmt.Sprintf("127.0.0.1:%d:localhost:%d", local, remotePort)
 	// 用户配置里的 LocalForward 可能已经被交互会话占着，所以不能设 ExitOnForwardFailure。
-	args := append([]string{"-c", sshForwardWrapper, "hivetty-forward", sshBin, "-N", "-T", "-o", "BatchMode=yes",
+	args := []string{"-c", sshForwardWrapper, "hivetty-forward", sshBin, "-T", "-o", "BatchMode=yes",
 		"-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
-		"-o", "ExitOnForwardFailure=no", "-o", "RemoteCommand=none", "-o", "ControlMaster=no", "-L", spec}, dest...)
+		"-o", "ExitOnForwardFailure=no", "-o", "RemoteCommand=none", "-o", "ControlMaster=no", "-L", spec}
+	target := append(share, dest...)
+	if share == nil {
+		args = append(append(args, "-N"), target...)
+	} else {
+		// 只有转发时，共享连接会在终端全关之后退出；开着一个会话才能留住它。
+		args = append(append(args, target...), "exec cat")
+	}
 	cmd := exec.Command("/bin/sh", args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = 2 * time.Second
@@ -150,15 +166,15 @@ func StartSSHForward(ctx context.Context, host string, remotePort, localPort int
 	}()
 	f := &SSHForward{Host: host, RemotePort: remotePort, LocalPort: local, Done: done, stdin: stdin}
 	f.cancel = func() {
-		// 用户开了连接复用时，转发挂在主连接上，结束 ssh 并不会取消它。
+		// 复用连接时，转发挂在主连接上，结束 ssh 并不会取消它。
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = exec.CommandContext(ctx, sshBin, append([]string{"-O", "cancel", "-L", spec}, dest...)...).Run()
+		_ = exec.CommandContext(ctx, sshBin, append([]string{"-O", "cancel", "-L", spec}, target...)...).Run()
 	}
 	for {
 		select {
 		case <-done:
-			return nil, fmt.Errorf("后台连不上 %s，需要能用密钥或 Kerberos 免密登录：%s", host, lastLine(stderr.String()))
+			return nil, sshLoginError(host, stderr.String())
 		case <-ctx.Done():
 			f.Close()
 			return nil, fmt.Errorf("连接 %s 超时或已取消", host)

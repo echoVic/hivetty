@@ -276,7 +276,7 @@ func (a *app) sshHooksAlert() {
 		message := func() string {
 			a.observe()
 			if a.sshHooksEnable {
-				return tr("新版 Claude Code 会自己上报状态，不用接入；Codex、旧版 Claude Code 或在远端 tmux 里使用时才需要。\n\n会在远端安装 ~/.hivetty/agent-status，并在 ~/.claude/settings.json 和 ~/.codex/config.toml 里加上调用它的 hook，原文件备份为 .hivetty-bak。只上报状态和工具名，不发送对话内容。需要能免密登录。")
+				return tr("新版 Claude Code 会自己上报状态，不用接入；Codex、旧版 Claude Code 或在远端 tmux 里使用时才需要。\n\n会在远端安装 ~/.hivetty/agent-status，并在 ~/.claude/settings.json 和 ~/.codex/config.toml 里加上调用它的 hook，原文件备份为 .hivetty-bak。只上报状态和工具名，不发送对话内容。要输密码的主机，请先在终端里登录。")
 			}
 			return tr("会从远端的 ~/.claude/settings.json 和 ~/.codex/config.toml 里去掉 Hivetty 加的 hook，其余设置不变。")
 		}

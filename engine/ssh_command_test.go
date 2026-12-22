@@ -11,11 +11,16 @@ import (
 	"github.com/echoVic/hivetty/engine/vtscreen"
 )
 
-// useFakeSSH 把 ssh 换成一段脚本。-G 查询统一回答没有配置保活。
+// useFakeSSH 把 ssh 换成一段脚本。-G 查询统一回答没有配置保活、自己配了 ControlPath（不共享连接）。
 func useFakeSSH(t *testing.T, body string) {
 	t.Helper()
+	setSSHBin(t, "if [ \"$1\" = -G ]; then echo 'serveraliveinterval 0'; echo 'controlpath /x'; exit 0; fi\n"+body)
+}
+
+func setSSHBin(t *testing.T, script string) {
+	t.Helper()
 	bin := filepath.Join(t.TempDir(), "ssh")
-	writeExecutableScript(t, bin, "#!/bin/sh\nif [ \"$1\" = -G ]; then echo 'serveraliveinterval 0'; exit 0; fi\n"+body+"\n")
+	writeExecutableScript(t, bin, "#!/bin/sh\n"+script+"\n")
 	prev := sshBin
 	sshBin = bin
 	t.Cleanup(func() { sshBin = prev })
@@ -48,13 +53,11 @@ func TestParseSSHHost(t *testing.T) {
 }
 
 // useScriptSSH 把 ssh 换成一段脚本，-G 查询也交给脚本自己处理。
+// HOME 换成临时目录，免得在真实的家目录里建 socket 目录；它的路径太长，所以默认不共享连接。
 func useScriptSSH(t *testing.T, script string) {
 	t.Helper()
-	bin := filepath.Join(t.TempDir(), "ssh")
-	writeExecutableScript(t, bin, "#!/bin/sh\n"+script+"\n")
-	prev := sshBin
-	sshBin = bin
-	t.Cleanup(func() { sshBin = prev })
+	t.Setenv("HOME", t.TempDir())
+	setSSHBin(t, script)
 }
 
 func TestBuildSSHCommand(t *testing.T) {

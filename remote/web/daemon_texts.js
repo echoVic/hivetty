@@ -179,7 +179,7 @@
     "只改访问密钥不应取消托管": "Changing only the access key should preserve management",
     "只能上传文件，%s 不是": "Only files can be uploaded; %s is not one",
     "名字、兼容日期或入口不一致: %+v": "The name, compatibility date, or entry point differs: %+v",
-    "后台连不上 %s，需要能用密钥或 Kerberos 免密登录：%s": "Couldn't connect to %s in the background. It needs passwordless login with a key or Kerberos: %s",
+    "后台连不上 %s，先在它的终端里登录，或者用密钥、Kerberos 免密登录：%s": "Couldn't connect to %s in the background. Log in from its terminal first, or set up passwordless login with a key or Kerberos: %s",
     "启动 agent PTY: %w": "Starting the agent PTY: %w",
     "启动终端: %w": "Starting the terminal: %w",
     "命令已完成 (%.1fs)": "command finished (%.1fs)",

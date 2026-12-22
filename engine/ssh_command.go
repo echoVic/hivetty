@@ -16,6 +16,14 @@ type sshTarget struct {
 	port string // 空表示由 ssh 配置决定
 }
 
+// args 是 ssh 命令行里指定主机的部分。
+func (t sshTarget) args() []string {
+	if t.port == "" {
+		return []string{"--", t.dest}
+	}
+	return []string{"-p", t.port, "--", t.dest}
+}
+
 // parseSSHHost 解析用户填的主机：host、user@host、host:port、user@host:port、[IPv6]:port。
 func parseSSHHost(raw string) (sshTarget, error) {
 	raw = strings.TrimSpace(raw)
@@ -71,15 +79,11 @@ func buildSSHCommand(host, remoteDir string) ([]string, error) {
 	if strings.ContainsFunc(remoteDir, unicode.IsControl) {
 		return nil, fmt.Errorf("远端目录 %q 不能包含控制字符", remoteDir)
 	}
-	dest := []string{"--", target.dest}
-	if target.port != "" {
-		dest = append([]string{"-p", target.port}, dest...)
-	}
 	argv := []string{"/bin/sh", "-c", sshWrapperScript(), "hivetty-ssh", sshBin, "-t"}
 	if remoteDir != "" {
 		argv = append(argv, "-o", "RemoteCommand=none")
 	}
-	argv = append(argv, dest...)
+	argv = append(argv, target.args()...)
 	if remoteDir != "" {
 		argv = append(argv, remoteShellCommand(remoteDir))
 	}
@@ -113,20 +117,28 @@ func sshWrapperScript() string {
 	return strings.Replace(sshWrapperTemplate, "{{note}}", note, 1)
 }
 
-// 用户的配置没开保活时补上 ServerAliveInterval，查询失败就不加。查询放在脚本里，daemon 不用等它；
-// 它在 trap 之前，卡住时（比如配置里的 Match exec）Ctrl-C 能直接结束。
+// 用户的配置没开保活时补上 ServerAliveInterval，没配 ControlPath 时共享连接（见 sshShareScript），查询失败就都不加。
+// 查询放在脚本里，daemon 不用等它；它在 trap 之前，卡住时（比如配置里的 Match exec）Ctrl-C 能直接结束。
 // ssh 自己出错（连不上、断线）时退出码是 255，其余是远端 shell 的退出码。
 // ?1049l 退出全屏时会恢复保存过的光标，没进过全屏就会跳到左上角，所以先用 ESC 7 存下当前位置。
 // 它连字符集和颜色一起恢复，这两样要在它之后复位。远端上报过的状态（OSC 7501）随连接一起作废。
 // 在提示上粘贴多行时只认第一个回车，剩下的读掉丢弃，免得在新的远端 shell 里执行。
-const sshWrapperTemplate = `ssh=$1; shift
-if cfg=$("$ssh" -G "$@" </dev/null 2>/dev/null) && printf "%s" "$cfg" | grep -qx "serveraliveinterval 0"; then
-  set -- -o ServerAliveInterval=30 "$@"
+const sshWrapperTemplate = sshShareScript + `ssh=$1; shift
+share=
+if cfg=$("$ssh" -G "$@" </dev/null 2>/dev/null); then
+  if printf "%s" "$cfg" | grep -qx "serveraliveinterval 0"; then
+    set -- -o ServerAliveInterval=30 "$@"
+  fi
+  dir=$HOME/.hivetty/ssh
+  if can_share "$cfg" && (umask 077; mkdir -p "$dir" && chmod 700 "$dir") 2>/dev/null; then
+    share=1
+    set -- -o ControlMaster=auto -o "$cp" -o ControlPersist=10m "$@"
+  fi
 fi
-set -- "$ssh" "$@"
 trap ':' INT
 while :; do
-  "$@"
+  [ -z "$share" ] || drop_dead "$@"
+  "$ssh" "$@"
   ec=$?
   [ "$ec" -eq 255 ] || exit "$ec"
   stty sane 2>/dev/null

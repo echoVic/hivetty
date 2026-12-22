@@ -15,7 +15,7 @@ import (
 
 func TestSSHWorkspaceHasNoGitOnPhone(t *testing.T) {
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte("#!/bin/sh\n[ \"$1\" = -G ] && exit 0\nexec cat\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte("#!/bin/sh\n[ \"$1\" = -G ] && echo controlpath /x && exit 0\nexec cat\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
@@ -88,7 +88,7 @@ func TestSSHWorkspaceHasNoGitOnPhone(t *testing.T) {
 func TestSSHWorkspaceDiffOnPhone(t *testing.T) {
 	bin, far := t.TempDir(), t.TempDir()
 	// 远端命令在本机的另一个家目录里执行。
-	fake := "#!/bin/sh\n[ \"$1\" = -G ] && exit 0\n[ \"$1\" = -T ] || exec cat\nwhile [ \"$1\" != -- ]; do shift; done\nshift 2\nHOME=" + far + "; export HOME; cd\nexec /bin/sh -c \"$*\"\n"
+	fake := "#!/bin/sh\n[ \"$1\" = -G ] && echo controlpath /x && exit 0\n[ \"$1\" = -T ] || exec cat\nwhile [ \"$1\" != -- ]; do shift; done\nshift 2\nHOME=" + far + "; export HOME; cd\nexec /bin/sh -c \"$*\"\n"
 	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(fake), 0o755); err != nil {
 		t.Fatal(err)
 	}

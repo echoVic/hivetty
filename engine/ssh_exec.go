@@ -22,18 +22,18 @@ const (
 )
 
 // runSSHScript 在后台连到 host，用 sh 执行 script，返回带 sshOutputMark 前缀的输出行（前缀已去掉）。
-// 没有终端可以输密码，所以只支持免密登录。用户配置里的端口转发和 RemoteCommand 只属于交互会话，这里关掉。
+// 没有终端可以输密码：优先借用工作区终端登录好的连接，没有就自己免密登录。
+// 用户配置里的端口转发和 RemoteCommand 只属于交互会话，这里关掉。
 func runSSHScript(ctx context.Context, host, script string) ([]string, error) {
 	target, err := parseSSHHost(host)
 	if err != nil {
 		return nil, err
 	}
-	args := []string{"-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ClearAllForwardings=yes",
-		"-o", "RemoteCommand=none", "-o", "ControlMaster=no"}
-	if target.port != "" {
-		args = append(args, "-p", target.port)
-	}
-	cmd := exec.CommandContext(ctx, sshBin, append(args, "--", target.dest, "exec sh -s")...)
+	dest := target.args()
+	args := append([]string{"-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ClearAllForwardings=yes",
+		"-o", "RemoteCommand=none", "-o", "ControlMaster=no"}, sshShareOptions(ctx, dest)...)
+	args = append(append(args, dest...), "exec sh -s")
+	cmd := exec.CommandContext(ctx, sshBin, args...)
 	cmd.WaitDelay = 2 * time.Second
 	cmd.Stdin = strings.NewReader(script)
 	var stdout, stderr bytes.Buffer
@@ -45,7 +45,7 @@ func runSSHScript(ctx context.Context, host, script string) ([]string, error) {
 	var exit *exec.ExitError
 	switch {
 	case errors.As(err, &exit) && exit.ExitCode() == 255:
-		return nil, fmt.Errorf("后台连不上 %s，需要能用密钥或 Kerberos 免密登录：%s", host, lastLine(stderr.String()))
+		return nil, sshLoginError(host, stderr.String())
 	case err != nil:
 		return nil, fmt.Errorf("在 %s 上执行失败：%w", host, errors.Join(err, errors.New(lastLine(stderr.String()))))
 	}
@@ -56,6 +56,10 @@ func runSSHScript(ctx context.Context, host, script string) ([]string, error) {
 		}
 	}
 	return lines, nil
+}
+
+func sshLoginError(host, stderr string) error {
+	return fmt.Errorf("后台连不上 %s，先在它的终端里登录，或者用密钥、Kerberos 免密登录：%s", host, lastLine(stderr))
 }
 
 func lastLine(s string) string {

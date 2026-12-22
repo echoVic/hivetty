@@ -2,6 +2,14 @@
 
 All notable changes to Hivetty will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- **要输密码的 SSH 主机也能用 Diff、上传、端口和手机上的 Git 操作**：在工作区的终端里登录一次，新标签、分屏和这些后台功能会复用这条连接，不用再输密码或验证码，也不用改 `~/.ssh/config`。终端全关后连接保留 10 分钟。自己配了 `ControlPath` 的主机，仍按你的配置来。
+
+更新前就开着的 SSH 终端不会被复用，重新连接一次即可。
+
 ## [0.5.7] - 2026-12-22
 
 ### Changed
