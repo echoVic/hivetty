@@ -2,6 +2,12 @@
 
 All notable changes to Hivetty will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- **SSH 终端工作区**：`⇧⌘N` 新增「SSH 主机」，可以选 `~/.ssh/config` 里的主机，也可以直接填 `user@host:port`，并可指定远端目录。新标签和分屏连同一台主机；断线后按回车重连。只重启界面或升级 daemon 不会断开连接；daemon 完全重启后会重新登录，远端原来的进程不会恢复，需要的话请在远端用 tmux。这类工作区暂不支持 Diff、端口、远端 Agent 状态，以及粘贴图片和文件。退回 0.5.2 或更早的版本后，SSH 工作区会变成 Mac 家目录下的本机终端。
+
 ## [0.5.2] - 2026-12-19
 
 ### Fixed

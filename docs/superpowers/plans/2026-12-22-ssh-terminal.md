@@ -391,6 +391,8 @@ Expected: FAIL，`undefined: sshBin`
 
 - [ ] **Step 3: 实现 `engine/ssh_command.go`**
 
+> 注：实现时把保活探测（`sshLacksKeepAlive`）挪进了包装脚本，因为放在 Go 里会拖慢 daemon 的启动。下面的代码是最初的草稿，以 `engine/ssh_command.go` 和 `docs/superpowers/specs/2026-12-22-ssh-terminal-design.md` 为准，它们才是最新的。
+
 ```go
 package engine
 
