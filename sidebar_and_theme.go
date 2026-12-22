@@ -156,6 +156,9 @@ func workspaceRepoGroup(ws *client.Workspace) (key, label string) {
 	if ws == nil {
 		return "_misc", tr("未分组")
 	}
+	if isSSHWorkspace(ws) {
+		return "ssh:" + ws.SSHHost, "SSH · " + ws.SSHHost
+	}
 	raw := strings.TrimSpace(ws.RepoRoot)
 	if raw == "" {
 		raw = liveWorkspaceDir(ws)

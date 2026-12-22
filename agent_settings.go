@@ -337,7 +337,7 @@ func (a *app) runAgentPackageAction(entry engine.AgentCatalogEntry, command stri
 		return
 	}
 
-	if s := a.selWorkspace(); s != nil {
+	if s := a.agentInstallWorkspace(); s != nil {
 		sid := s.ID
 		cwd := a.paneLiveDir(s, "")
 		go func() {
@@ -372,7 +372,7 @@ func (a *app) runAgentPackageAction(entry engine.AgentCatalogEntry, command stri
 		return
 	}
 
-	// 当前还没有任何工作区时，自动新建一个本地 Shell 工作区承载安装流程。
+	// 没有可用的本地工作区（还没有工作区，或选中的是 SSH）时，自动新建一个本地 Shell 工作区承载安装流程。
 	go func() {
 		ws, err := a.cli.CreateWorkspace(client.CreateWorkspaceRequest{
 			Name:  tabTitle,

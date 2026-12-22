@@ -601,11 +601,17 @@ func (a *app) dialTermEntry(e *termEntry, wsDir string) {
 				return false
 			},
 			OnPaste: func(d transfer.Data) bool {
+				if pasteNeedsLocalFile(d) && a.refuseSSH(sid, tr("SSH 工作区暂不支持粘贴图片或文件")) {
+					return true
+				}
 				return handleTerminalPaste(d, func(s string) {
 					if a.termViews[key] == e && e.term != nil {
 						e.term.Paste(s)
 					}
 				})
+			},
+			OnDrop: func([]string) bool {
+				return a.refuseSSH(sid, tr("SSH 工作区暂不支持粘贴图片或文件"))
 			},
 			OnTitle: func(title string) {
 				title = strings.TrimSpace(title)
@@ -645,7 +651,7 @@ func (a *app) dialTermEntry(e *termEntry, wsDir string) {
 						dir = d
 					}
 				}
-				return a.handleTerminalLink(link, dir)
+				return a.openTerminalLink(sid, link, dir)
 			},
 		})
 		if err != nil {
@@ -896,7 +902,7 @@ func (a *app) activeTerminal() *terminal.Terminal {
 // ── 终端动作（开新 shell、关 Tab、递归分屏、缩放、方向导航、重启）──
 
 func (a *app) terminalLiveDir(s *client.Workspace, tid string) string {
-	if s == nil || tid == "" {
+	if s == nil || tid == "" || isSSHWorkspace(s) {
 		return ""
 	}
 	if e := a.termViews[termKey(s.ID, tid)]; e != nil && e.term != nil {
@@ -1480,6 +1486,9 @@ func (a *app) termTabLabel(s *client.Workspace, tm *client.WorkspaceTerminal) st
 	if tm.Title != "" && tm.Title != "shell" {
 		return tm.Title
 	}
+	if isSSHWorkspace(s) {
+		return s.SSHHost
+	}
 	dir := tm.Cwd
 	if dir == "" {
 		dir = liveWorkspaceDir(s)
@@ -1858,7 +1867,7 @@ func (a *app) renderPaneTab(t *ui.Theme, wid string, leaf *paneNode, tid string,
 			}
 		}
 		if tip == "" {
-			tip = tm.Cwd
+			tip = tabLocationTip(ws, tm)
 		}
 		if detail := tm.StateReason.Detail; detail != "" {
 			if tip == "" {
@@ -2082,7 +2091,7 @@ func (a *app) renderActiveTerminal(t *ui.Theme, wid, tid string, layout func() *
 			if hovered := active.entry.hover; hovered != nil {
 				ui.OnCleanup(func() { hovered.Set(terminalHover{}) })
 				ui.DynamicOn(hovered.Get, func(hover terminalHover) {
-					if hover.link == "" {
+					if hover.link == "" || (hover.path && isSSHWorkspace(a.findWorkspace(wid))) {
 						return
 					}
 					dir := active.term.Dir()
@@ -2171,6 +2180,9 @@ func (a *app) termExitedBar(t *ui.Theme, wid string, entry *termEntry, exitCode 
 			return
 		}
 		resumeCmd := extractClaudeResumeCmd(entry.term.Text())
+		if isSSHWorkspace(a.findWorkspace(wid)) {
+			resumeCmd = "" // 会话在远端，本机续接不了
+		}
 		if resumeCmd != "" {
 			ui.Button(a.localeText("复制 resume 命令")).Key("term-copy-resume-" + entry.key).Style(buttonStyle).Tooltip(resumeCmd).
 				OnClick(func() {

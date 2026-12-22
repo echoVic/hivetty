@@ -73,6 +73,8 @@ func (a *app) captureSessionSnapshots() []persistedSessionWorkspace {
 			RepoRoot:       s.RepoRoot,
 			Branch:         s.Branch,
 			BaseBranch:     s.BaseBranch,
+			SSHHost:        s.SSHHost,
+			RemoteDir:      s.RemoteDir,
 			Agent:          s.Agent,
 			AgentSessionID: s.AgentSessionID,
 			ResumeAgent:    s.ResumeAgent,
@@ -162,7 +164,7 @@ func (a *app) restoreSavedSessionAction() {
 				continue
 			}
 			kind := saved.Kind
-			if kind != "worktree" && kind != "local" {
+			if kind != "worktree" && kind != "local" && kind != "ssh" {
 				kind = "local"
 			}
 			agName := strings.TrimSpace(saved.Agent)
@@ -178,6 +180,11 @@ func (a *app) restoreSavedSessionAction() {
 				BaseBranch:      saved.BaseBranch,
 				ResumeSessionID: saved.AgentSessionID,
 				ResumeAgent:     saved.ResumeAgent,
+			}
+			if kind == "ssh" {
+				req = client.CreateWorkspaceRequest{
+					Name: saved.Name, Agent: "shell", Kind: kind, SSHHost: saved.SSHHost, RemoteDir: saved.RemoteDir,
+				}
 			}
 			ws, cErr := a.cli.CreateWorkspace(req)
 			if cErr != nil && req.ResumeSessionID != "" {
@@ -200,6 +207,9 @@ func (a *app) restoreSavedSessionAction() {
 				tDir := strings.TrimSpace(tm.Cwd)
 				if tDir == "" {
 					tDir = dir
+				}
+				if kind == "ssh" {
+					tDir = "" // 本机目录在远端不存在，daemon 也会拒绝
 				}
 				createdTerm, tErr := a.cli.AddTerminalInDir(ws.ID, tm.Role, tm.Title, tDir)
 				if tErr == nil && createdTerm.ID != "" {
@@ -271,6 +281,7 @@ func matchRestoredWorkspaceIDs(saved []persistedSessionWorkspace, live []client.
 		for _, candidate := range live {
 			if claimed[candidate.ID] || candidate.Kind != ws.Kind ||
 				filepath.Clean(strings.TrimSpace(candidate.Dir)) != dir ||
+				candidate.SSHHost != ws.SSHHost || candidate.RemoteDir != ws.RemoteDir ||
 				(ws.Kind != "worktree" && candidate.Name != ws.Name) {
 				continue
 			}

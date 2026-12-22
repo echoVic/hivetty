@@ -297,7 +297,11 @@ var enMessages = map[string]string{
 	"归档失败":   "Archive failed",
 	"已刷新":    "Refreshed",
 	"刷新 ":    "Refresh ",
-	"Worktree 有未提交改动，无法归档":        "The worktree has uncommitted changes and cannot be archived",
+	"Worktree 有未提交改动，无法归档": "The worktree has uncommitted changes and cannot be archived",
+
+	"SSH 工作区暂不支持粘贴图片或文件": "SSH workspaces can't take pasted images or files yet",
+	"SSH 工作区暂不支持 Diff":   "SSH workspaces don't support diffs yet",
+
 	"查看 Diff 评审":                  "Open diff review",
 	"切换工作区栏":                      "Toggle workspace sidebar",
 	"展开/收起工作区栏 ⌘B":                "Show or hide the workspace sidebar ⌘B",

@@ -144,6 +144,8 @@ type persistedSessionWorkspace struct {
 	RepoRoot       string                     `json:"repo_root,omitempty"`
 	Branch         string                     `json:"branch,omitempty"`
 	BaseBranch     string                     `json:"base_branch,omitempty"`
+	SSHHost        string                     `json:"ssh_host,omitempty"`
+	RemoteDir      string                     `json:"remote_dir,omitempty"`
 	Agent          string                     `json:"agent"`
 	AgentSessionID string                     `json:"agent_session_id,omitempty"`
 	ResumeAgent    string                     `json:"resume_agent,omitempty"`

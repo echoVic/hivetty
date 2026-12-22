@@ -1097,7 +1097,7 @@ func (a *app) totalUnread() int {
 }
 
 func liveWorkspaceDir(s *client.Workspace) string {
-	if s == nil {
+	if s == nil || isSSHWorkspace(s) {
 		return ""
 	}
 	if s.Cwd != "" {
@@ -2045,10 +2045,12 @@ func (a *app) renderWorkspaceCard(t *ui.Theme, s *client.Workspace, tab workspac
 		m.Item(tr("新建 Worktree 隔离工作区…")).OnClick(onUI(a, func() {
 			a.openCreate()
 		}))
-		m.Item(tr("查看 Diff 评审")).OnClick(onUI(a, func() {
-			a.selectWorkspace(s.ID)
-			a.openDiffTab(s.ID)
-		}))
+		if !isSSHWorkspace(s) {
+			m.Item(tr("查看 Diff 评审")).OnClick(onUI(a, func() {
+				a.selectWorkspace(s.ID)
+				a.openDiffTab(s.ID)
+			}))
+		}
 		if s.AgentSessionID != "" {
 			m.Item(tr("续接 Agent 对话 (Resume)")).OnClick(onUI(a, func() {
 				a.resumeWorkspaceMain(s.ID)
@@ -2093,7 +2095,9 @@ func (a *app) renderWorkspaceCard(t *ui.Theme, s *client.Workspace, tab workspac
 	}
 
 	dirs := s.DirEntries
-	if len(dirs) == 0 {
+	if isSSHWorkspace(s) {
+		dirs = nil
+	} else if len(dirs) == 0 {
 		if d := liveWorkspaceDir(s); d != "" || s.Branch != "" {
 			dirs = []client.DirEntry{{Cwd: d, Branch: s.Branch, Dirty: s.Dirty}}
 		}
@@ -2230,6 +2234,9 @@ func (a *app) renderWorkspaceCard(t *ui.Theme, s *client.Workspace, tab workspac
 
 			// 第 4..N 行：每个活跃窗格的分支（含 dirty * + PR 徽标 + Diff 计数）与完整路径
 
+			if isSSHWorkspace(s) {
+				ui.Text(sshWorkspaceLabel(s)).Style(style.FontSize(11), style.TextColor(subCol), style.SingleLine(true))
+			}
 			for idx, ent := range dirs {
 				if ent.Branch != "" {
 					br := ent.Branch

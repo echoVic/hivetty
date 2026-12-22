@@ -63,6 +63,9 @@ func (a *app) paletteItems(query string) []paletteItem {
 		if dir != "" {
 			subParts = append(subParts, a.shortHomePath(dir))
 		}
+		if isSSHWorkspace(s) {
+			subParts = append(subParts, sshWorkspaceLabel(s))
+		}
 		if s.Branch != "" {
 			subParts = append(subParts, s.Branch)
 		}
@@ -71,8 +74,12 @@ func (a *app) paletteItems(query string) []paletteItem {
 		}
 		sub := strings.Join(subParts, " · ")
 
+		cwd, home := s.Cwd, s.Dir
+		if isSSHWorkspace(s) {
+			cwd, home = "", "" // 本机家目录不是这个工作区的位置
+		}
 		haystack := strings.ToLower(strings.Join([]string{
-			s.Name, s.Branch, s.Cwd, s.Dir, s.Agent, s.StatusText,
+			s.Name, s.Branch, cwd, home, s.Agent, s.StatusText, s.SSHHost, s.RemoteDir,
 		}, " "))
 		if q != "" && !strings.Contains(haystack, q) {
 			continue
