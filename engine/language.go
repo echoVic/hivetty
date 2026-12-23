@@ -29,3 +29,11 @@ func UILanguage() string {
 }
 
 func englishUI() bool { return UILanguage() == "en" }
+
+// bilingual 按界面语言选一句。写进终端的话界面翻译不到，只能写的时候就选好。
+func bilingual(zh, en string) string {
+	if englishUI() {
+		return en
+	}
+	return zh
+}

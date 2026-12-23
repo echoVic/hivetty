@@ -212,7 +212,7 @@ Hivetty 在 Mac 上运行时，可以用手机浏览器给 Agent 派任务、看
 
 ## Worktree 生命周期初始化（`.hivetty.json` / `.hivetty.local.json`）
 
-在 Git 仓库根目录放置 `.hivetty.json`（及可选个人覆盖 `.hivetty.local.json`），新建 Worktree 时会自动在启动终端前执行 `symlink` / `copy`（不覆盖已有文件、校验路径不越权），随后在后台按序执行 `setup` 命令并在侧栏显示进度：
+在 Git 仓库根目录放置 `.hivetty.json`（及可选个人覆盖 `.hivetty.local.json`），新建 Worktree 时先执行 `symlink` / `copy`（不覆盖已有文件、校验路径不越权），再在主终端里按序运行 `setup` 命令，全部成功后才启动 Agent、填入任务：
 
 ```json
 {
@@ -223,6 +223,10 @@ Hivetty 在 Mac 上运行时，可以用手机浏览器给 Agent 派任务、看
   }
 }
 ```
+
+- `setup` 是仓库带来的命令，头一次会在终端里列出来问你要不要运行。同意后，这个仓库的这组命令不再问；命令有改动会重新问。答 `n` 只跳过这一次，直接启动 Agent。
+- 有一条没成功就停下，不启动 Agent，终端留在 shell 里给你处理。处理好以后重启工作区，Agent 会启动，任务会填进输入框，由你按回车。
+- 运行中按 `Ctrl-C` 可以停下。
 
 ## 主要 HTTP / WebSocket API
 

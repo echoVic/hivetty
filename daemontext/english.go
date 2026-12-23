@@ -39,10 +39,16 @@ var English = map[string]string{
 	"疑似%s":                   "probably %s",
 	"重命名为 %s":                "renamed to %s",
 	"终端":                     "Terminal",
+	"等你确认要不要运行 setup 命令":     "asking whether to run the setup commands",
+	"setup 第 %d 条没有成功 (code=%d)，Agent 没有启动": "setup step %d failed (code=%d); the agent was not started",
 
 	// ── 通知 ──
 	".hivetty.json 解析失败": "Could not parse .hivetty.json",
 	"Worktree setup 失败":  "Worktree setup failed",
+	"setup 等你确认":         "Setup needs your OK",
+	"这个仓库的 .hivetty.json 要先运行几条命令，在终端里回答 y 或 n":          "This repository's .hivetty.json wants to run a few commands first. Answer y or n in the terminal",
+	"`%s` 没有成功 (code=%d)，Agent 没有启动。处理好以后重启工作区":          "`%s` failed (code=%d), so the agent was not started. Fix it, then restart the workspace",
+	"`%s` 没有成功 (code=%d)，Agent 没有启动。处理好以后重启工作区，任务会填进输入框": "`%s` failed (code=%d), so the agent was not started. Fix it, then restart the workspace; your task will be filled in",
 
 	// ── Agent 说明 ──
 	"本机默认交互式 Shell":                                            "This Mac's default interactive shell",
@@ -141,8 +147,6 @@ var English = map[string]string{
 	"不允许盘符路径: %q":            "Drive-letter paths are not allowed: %q",
 	"不允许越权路径: %q":            "Paths outside the worktree are not allowed: %q",
 	"非法相对路径: %q":             "Invalid relative path: %q",
-	"`%s` 失败 (%v): %s":       "`%s` failed (%v): %s",
-	"`%s` 失败: %w":            "`%s` failed: %w",
 	"symlink %q 检查目标失败: %v":  "symlink %q: checking the target failed: %v",
 	"symlink %q 创建父目录失败: %v": "symlink %q: creating the parent folder failed: %v",
 	"symlink %q 失败: %v":      "symlink %q failed: %v",

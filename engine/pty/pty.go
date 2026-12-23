@@ -115,6 +115,8 @@ type Session struct {
 	progStatus   *ProgramStatus
 	progLast     *ProgramStatus // 上一次被清掉的根状态，用来认出重连后重放的
 	agentRunning bool
+	setup        SetupProgress
+	runMark      int64 // 报告 Agent 启动时已经输出了多少字节，见 WaitForReady
 	progSubTasks map[string]ProgramStatus
 	progRevision uint64
 }
@@ -527,7 +529,7 @@ func (s *Session) recordLocked(data []byte, now time.Time) (reply7501 bool) {
 		}
 		for _, raw7501 := range osc7501s {
 			if mark, ok := strings.CutPrefix(raw7501, "hivetty="); ok {
-				s.agentRunning = mark == "run"
+				s.applyLaunchMarkLocked(mark, data, now)
 				continue
 			}
 			st, isClear, isQuery, ok := parseOSC7501(raw7501, now)
@@ -891,13 +893,14 @@ func (s *Session) Close() error {
 }
 
 // WaitForReady 等待终端就绪：首次有输出后，连续 quiet 没有新输出视为就绪。
+// 启动脚本报告过 Agent 启动的，从那以后才算。
 // 进程已退出时立即返回 false。
 func (s *Session) WaitForReady(quiet, timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		s.mu.Lock()
 		exited := s.exited
-		seen := s.totalWritten > 0
+		seen := s.totalWritten > s.runMark // 启动脚本自己的输出不算
 		last := s.lastOutputAt
 		s.mu.Unlock()
 		if exited {
@@ -1036,12 +1039,72 @@ func (s *Session) ClearProgramStatus(states ...string) {
 	}
 }
 
-// AgentRunning 表示 SSH 启动脚本报告远端 Agent 正在运行（OSC 7501 的 hivetty=run）。
+// AgentRunning 表示启动脚本报告 Agent 正在运行（OSC 7501 的 hivetty=run）。
 func (s *Session) AgentRunning() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.agentRunning
 }
+
+// 启动脚本在 Agent 之前要做的事走到了哪一步。
+const (
+	SetupAsking  = "asking"  // 等用户确认要不要运行
+	SetupRunning = "running" // 正在运行第 Step 条
+	SetupFailed  = "failed"  // 第 Step 条没有成功，Agent 没有启动
+)
+
+// SetupProgress 是启动脚本经 OSC 7501 的 hivetty=setup… 报告的进度，零值表示没有 setup 或已经结束。
+type SetupProgress struct {
+	Phase string    `json:"phase,omitempty"`
+	Step  int       `json:"step,omitempty"`
+	Total int       `json:"total,omitempty"`
+	Code  int       `json:"code,omitempty"`
+	At    time.Time `json:"at,omitzero"`
+	// Approved 表示用户在终端里同意了运行这些命令。
+	Approved bool `json:"approved,omitempty"`
+}
+
+// Setup 返回启动脚本报告的 setup 进度。
+func (s *Session) Setup() SetupProgress {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.setup
+}
+
+// applyLaunchMarkLocked 处理启动脚本自己的标记：
+//
+//	run / end                  Agent 启动了 / 退出了
+//	setup-ask                  正在问用户要不要运行 setup
+//	setup-yes                  用户同意了
+//	setup;步;总数              开始运行第几条
+//	setup-failed;步;总数;退出码  这一条没有成功
+func (s *Session) applyLaunchMarkLocked(mark string, data []byte, now time.Time) {
+	name, rest, _ := strings.Cut(mark, ";")
+	var n [3]int
+	for i, f := range strings.SplitN(rest, ";", 3) {
+		n[i], _ = strconv.Atoi(f)
+	}
+	approved := s.setup.Approved
+	s.agentRunning = name == "run"
+	switch name {
+	case "setup-ask":
+		s.setup = SetupProgress{Phase: SetupAsking, At: now}
+	case "setup-yes":
+		s.setup = SetupProgress{Phase: SetupRunning, At: now, Approved: true}
+	case "setup":
+		s.setup = SetupProgress{Phase: SetupRunning, Step: n[0], Total: n[1], At: now, Approved: approved}
+	case "setup-failed":
+		s.setup = SetupProgress{Phase: SetupFailed, Step: n[0], Total: n[1], Code: n[2], At: now, Approved: approved}
+	case "run":
+		s.setup = SetupProgress{Approved: approved}
+		s.runMark = s.totalWritten
+		if i := bytes.LastIndex(data, []byte(runMarkBody)); i >= 0 { // 同一段里标记后面可能已经是 Agent 的输出
+			s.runMark -= int64(len(data) - i - len(runMarkBody) - 1)
+		}
+	}
+}
+
+const runMarkBody = "7501;hivetty=run"
 
 // Cwd 返回进程经 OSC 7 上报的最新工作目录（初始为 Spawn 传入的 dir）。
 func (s *Session) Cwd() string {

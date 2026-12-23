@@ -485,6 +485,12 @@ func (m *WorkspaceManager) restoreState(st PersistedDaemonState, adopt *adoption
 		for _, tm := range w.terminals {
 			m.watchTerminalExit(w, tm)
 		}
+		if sp := w.main().PTY; w.setup != nil && sp.Setup().Phase == "" && !sp.AgentRunning() {
+			w.setup = nil // 终端没接回来，新起的那个直接就是 Agent
+		}
+		if w.setup != nil || (w.pending != nil && w.main().PTY.Setup().Phase != pty.SetupFailed) {
+			go m.superviseLaunch(w, w.main().PTY) // 交接时还没启动完的接着跟
+		}
 		restored++
 	}
 

@@ -1,13 +1,13 @@
 package engine
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -229,7 +229,8 @@ type Workspace struct {
 	hookInfo  string
 	hookAgent string
 
-	setupCancel context.CancelFunc
+	setup   *worktreeSetup // 新建时要在 Agent 之前跑的命令，没有则为 nil
+	pending *pendingPrompt // 还没交给 Agent 的任务描述
 }
 
 // WorkspaceManager 管理工作区的生命周期。
@@ -244,6 +245,7 @@ type WorkspaceManager struct {
 	shimDir     string
 	shimsSynced bool
 	statePath   string
+	repos       repoSettingsStore
 
 	eventMu     sync.Mutex
 	eventSeq    uint64
@@ -479,7 +481,10 @@ sh_bin="$1"; ag_name="$2"; shift 2
 "$@"
 ec=$?
 printf '\033[?9;1000;1002;1003;1004;1005;1006;1015;1016l\033[=0;1u\033[>4;0m\033[?25h\r\n\033[2m{{note}}\033[0m\r\n' "$ag_name" "$ec"
-if [ -n "${HIVETTY_FALLBACK_ZDOTDIR:-}" ]; then
+` + interactiveShellTail
+
+// interactiveShellTail 是启动脚本的最后一段：换成交互式 shell，程序是 $sh_bin。
+const interactiveShellTail = `if [ -n "${HIVETTY_FALLBACK_ZDOTDIR:-}" ]; then
   if [ "${ZDOTDIR+x}" = "x" ]; then
     export HIVETTY_ORIG_ZDOTDIR="$ZDOTDIR"
   fi
@@ -701,8 +706,23 @@ func (m *WorkspaceManager) Create(req CreateWorkspaceRequest) (*Workspace, error
 			}
 		}
 	}
-	spawnEnv := m.workspaceEnv(env, id, MainTerminalID, 1)
-	ps, err := pty.Spawn(dir, spawnEnv, defaultCols, defaultRows, argv)
+	var pending *pendingPrompt
+	if req.Prompt != "" || len(req.PromptImages) > 0 {
+		pending = &pendingPrompt{Text: req.Prompt, Images: req.PromptImages, Submit: req.SubmitPrompt}
+	}
+	var setup *worktreeSetup
+	launchArgv, launchEnv := argv, env
+	if wtHookCfg != nil && len(wtHookCfg.Setup) > 0 {
+		setup = &worktreeSetup{RepoRoot: repoRoot, Cmds: wtHookCfg.Setup}
+		shellBin := DefaultShell()
+		if filepath.Base(shellBin) == "zsh" && !slices.Contains(env, "HIVETTY_PREPARE_ZSH=1") {
+			launchEnv = append(slices.Clone(env), "HIVETTY_PREPARE_ZSH=1")
+		}
+		ask := !m.commandsApproved(repoRoot, approvalSetup, setup.Cmds)
+		launchArgv = wrapWithSetup(*setup, &Workspace{Dir: dir, Branch: branch, BaseBranch: baseBranch}, ask, shellBin, req.Agent == "shell", argv)
+	}
+	spawnEnv := m.workspaceEnv(launchEnv, id, MainTerminalID, 1)
+	ps, err := pty.Spawn(dir, spawnEnv, defaultCols, defaultRows, launchArgv)
 	if err != nil {
 		if kind == WorkspaceKindWorktree && reqDir == "" {
 			_ = wsOrch.RemoveWorktree(dir)
@@ -717,7 +737,7 @@ func (m *WorkspaceManager) Create(req CreateWorkspaceRequest) (*Workspace, error
 		Dir: dir, Agent: req.Agent,
 		CreatedAt: now, orch: wsOrch, customName: customName,
 		Epoch: 1, ReviewState: ReviewNone,
-		argv: argv, env: env,
+		argv: argv, env: env, setup: setup, pending: pending,
 		dirBranchCache: map[string]cachedBranchEntry{
 			dir: {branch: branch, dirty: initDirty, at: now},
 		},
@@ -745,73 +765,9 @@ func (m *WorkspaceManager) Create(req CreateWorkspaceRequest) (*Workspace, error
 
 	if wtHookErr != nil {
 		_, _ = m.Notify(w.ID, ".hivetty.json 解析失败", wtHookErr.Error())
-	} else if wtHookCfg != nil && len(wtHookCfg.Setup) > 0 {
-		setupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-		w.mu.Lock()
-		w.setupCancel = cancel
-		w.mu.Unlock()
-
-		cmds := append([]string(nil), wtHookCfg.Setup...)
-		go func() {
-			defer cancel()
-			err := RunWorktreeSetup(setupCtx, repoRoot, dir, w.ID, branch, baseBranch, cmds, func(step, total int, cmdStr string) {
-				status := fmt.Sprintf("setup (%d/%d): %s", step, total, cmdStr)
-				w.mu.Lock()
-				w.statusText = status
-				w.mu.Unlock()
-				m.PublishEvent(Event{
-					Type:        EventWorkspaceUpdated,
-					WorkspaceID: w.ID,
-					At:          time.Now(),
-					Data:        map[string]any{"status_text": status},
-				})
-			})
-			w.mu.Lock()
-			w.setupCancel = nil
-			wasSetup := strings.HasPrefix(w.statusText, "setup (")
-			if err == nil {
-				if wasSetup {
-					w.statusText = ""
-				}
-			} else if !errors.Is(setupCtx.Err(), context.Canceled) {
-				if wasSetup || w.statusText == "" {
-					w.statusText = "setup failed"
-				}
-			}
-			curStatus := w.statusText
-			w.mu.Unlock()
-
-			if err == nil {
-				m.PublishEvent(Event{
-					Type:        EventWorkspaceUpdated,
-					WorkspaceID: w.ID,
-					At:          time.Now(),
-					Data:        map[string]any{"status_text": curStatus},
-				})
-			} else if !errors.Is(setupCtx.Err(), context.Canceled) {
-				_, _ = m.Notify(w.ID, "Worktree setup 失败", err.Error())
-			}
-		}()
 	}
-
-	// 预填 prompt：等终端就绪（首次输出后连续静默）再 bracketed paste，不自动回车。
-	if req.Prompt != "" || len(req.PromptImages) > 0 {
-		go func() {
-			if !ps.WaitForReady(1500*time.Millisecond, 20*time.Second) {
-				log.Printf("workspace %s: 等待终端就绪超时，放弃注入 prompt", id)
-				return
-			}
-			// 新目录里 agent 可能先弹出必须由用户回答的启动确认（Claude Code 的「是否信任此目录」，
-			// 默认选中「No, exit」）。此时投递会被对话框吃掉，自动提交的回车还会直接选中默认项。
-			// 等用户在 Mac 或手机上回答完，终端重新就绪后再投递。
-			if waited, ok := waitStartupDialogGone(ps, startupDialogTimeout); !ok {
-				log.Printf("workspace %s: 启动确认未处理，放弃注入 prompt", id)
-				return
-			} else if waited {
-				ps.WaitForReady(1500*time.Millisecond, 20*time.Second)
-			}
-			_ = writePastes(ps, req.PromptImages, req.Prompt, req.SubmitPrompt)
-		}()
+	if w.setup != nil || w.pending != nil {
+		go m.superviseLaunch(w, ps)
 	}
 	return w, nil
 }
@@ -857,20 +813,9 @@ func (m *WorkspaceManager) CloseAll() {
 	m.stopWatcher()
 	m.saveStateBestEffort()
 	for _, w := range m.List() {
-		w.cancelSetup()
 		for _, t := range w.Terminals() {
 			t.stop(300*time.Millisecond, true)
 		}
-	}
-}
-
-func (s *Workspace) cancelSetup() {
-	s.mu.Lock()
-	cancel := s.setupCancel
-	s.setupCancel = nil
-	s.mu.Unlock()
-	if cancel != nil {
-		cancel()
 	}
 }
 
@@ -1180,6 +1125,26 @@ func osc7501Reason(ps ProgramStatus) StateReason {
 	}
 }
 
+// blockedOnScreen 从屏幕末尾几行的文字猜终端是不是在等人回答。
+func blockedOnScreen(t *WorkspaceTerminal, now time.Time) (StateReason, bool) {
+	var lines []string
+	for _, l := range strings.Split(stripANSI(t.PTY.Tail(2048)), "\n") {
+		if tr := strings.TrimSpace(l); tr != "" {
+			lines = append(lines, strings.ToLower(tr))
+		}
+	}
+	if len(lines) > 6 {
+		lines = lines[len(lines)-6:]
+	}
+	tail := strings.Join(lines, "\n")
+	for _, r := range blockedRules {
+		if strings.Contains(tail, r.match) {
+			return StateReason{Source: "heuristic", Rule: r.match, Detail: "疑似" + r.reason, At: now}, true
+		}
+	}
+	return StateReason{}, false
+}
+
 // DetectTerminalState 判定工作区内单个终端窗格当前在做什么：
 // 进程退出 > OSC 7501 协议 > hook 上报（含 done/blocked/error/working/idle）> 屏幕阻塞启发式 > OSC 133 命令完成 > 输出活跃度 / 前台进程 > idle。
 func (s *Workspace) DetectTerminalState(t *WorkspaceTerminal) (string, StateReason) {
@@ -1189,6 +1154,18 @@ func (s *Workspace) DetectTerminalState(t *WorkspaceTerminal) (string, StateReas
 	}
 	if exited, code := t.PTY.Exited(); exited {
 		return AgentStateExited, StateReason{Source: "process", Detail: fmt.Sprintf("进程已退出 (code=%d)", code), At: now}
+	}
+	sp := s.setupProgress(t)
+	switch sp.Phase {
+	case pty.SetupAsking:
+		return AgentStateBlocked, StateReason{Source: "setup", Rule: "confirm", Detail: "等你确认要不要运行 setup 命令", At: sp.At}
+	case pty.SetupFailed:
+		return AgentStateError, StateReason{Source: "setup", Rule: "failed", Detail: fmt.Sprintf("setup 第 %d 条没有成功 (code=%d)，Agent 没有启动", sp.Step, sp.Code), At: sp.At}
+	case pty.SetupRunning:
+		if reason, ok := blockedOnScreen(t, now); ok {
+			return AgentStateBlocked, reason
+		}
+		return AgentStateWorking, StateReason{Source: "setup", Rule: "running", Detail: s.setupText(sp), At: now}
 	}
 	lastOut := t.PTY.LastOutputAt()
 	lastIn := t.PTY.LastInputAt()
@@ -1255,20 +1232,8 @@ func (s *Workspace) DetectTerminalState(t *WorkspaceTerminal) (string, StateReas
 		}
 	}
 
-	var lines []string
-	for _, l := range strings.Split(stripANSI(t.PTY.Tail(2048)), "\n") {
-		if tr := strings.TrimSpace(l); tr != "" {
-			lines = append(lines, strings.ToLower(tr))
-		}
-	}
-	if len(lines) > 6 {
-		lines = lines[len(lines)-6:]
-	}
-	tail := strings.Join(lines, "\n")
-	for _, r := range blockedRules {
-		if strings.Contains(tail, r.match) {
-			return AgentStateBlocked, StateReason{Source: "heuristic", Rule: r.match, Detail: "疑似" + r.reason, At: now}
-		}
+	if reason, ok := blockedOnScreen(t, now); ok {
+		return AgentStateBlocked, reason
 	}
 
 	oscDone := hasCmdDone && !cmdRunning && cmdDur >= 1500*time.Millisecond &&
@@ -1590,6 +1555,12 @@ func (s *Workspace) Info() WorkspaceInfo {
 			wsResumed = true
 		}
 	}
+	statusText := s.statusText
+	s.mu.Unlock()
+	if statusText == "" && len(terms) > 0 {
+		statusText = s.setupText(s.setupProgress(terms[0]))
+	}
+	s.mu.Lock()
 	info := WorkspaceInfo{
 		ID: s.ID, Name: s.Name, Kind: s.Kind, Branch: branch, Dirty: dirty,
 		RepoRoot: s.RepoRoot, BaseBranch: s.BaseBranch,
@@ -1597,7 +1568,7 @@ func (s *Workspace) Info() WorkspaceInfo {
 		Dir: s.Dir, Cwd: liveCwd, DirEntries: dirEntries, Agent: s.Agent,
 		SSHHost: s.SSHHost, RemoteDir: s.RemoteDir, KeepRemote: s.KeepRemote,
 		Ports:          append([]int(nil), s.cachedPorts...),
-		StatusText:     s.statusText,
+		StatusText:     statusText,
 		UnreadCount:    s.unread,
 		LastNotify:     lastNotify,
 		ActiveCmd:      activeCmd,
@@ -1873,7 +1844,6 @@ func (m *WorkspaceManager) archive(wid string, keepWorktree bool) error {
 		_ = t.PTY.StopGraceful(time.Second)
 	}
 	s.endRemote(s.Terminals(), !keepWorktree)
-	s.cancelSetup()
 	if s.Kind == WorkspaceKindWorktree && !keepWorktree {
 		if err := wsOrch.RemoveWorktree(s.Dir); err != nil {
 			return err

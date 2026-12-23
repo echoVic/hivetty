@@ -59,6 +59,8 @@ type HandoffWorkspace struct {
 	HookAt           time.Time              `json:"hook_at,omitempty"`
 	HookInfo         string                 `json:"hook_info,omitempty"`
 	HookAgent        string                 `json:"hook_agent,omitempty"`
+	Setup            *worktreeSetup         `json:"setup,omitempty"`   // 还没跑完的 setup
+	Pending          *pendingPrompt         `json:"pending,omitempty"` // 还没交给 Agent 的任务
 }
 
 // PrepareHandoff 冻结所有仍在运行的终端并导出交接内容，各 PTY 的 fd 设成 exec 后保持打开。
@@ -81,6 +83,8 @@ func (m *WorkspaceManager) PrepareHandoff() (*DaemonHandoff, error) {
 			HookAt:           w.hookAt,
 			HookInfo:         w.hookInfo,
 			HookAgent:        w.hookAgent,
+			Setup:            w.setup,
+			Pending:          w.pending,
 		})
 		terms := append([]*WorkspaceTerminal(nil), w.terminals...)
 		metas := make([]HandoffTerminal, len(terms))
@@ -224,4 +228,6 @@ func (a *adoption) applyWorkspace(w *Workspace) {
 	w.hookAt = hw.HookAt
 	w.hookInfo = hw.HookInfo
 	w.hookAgent = hw.HookAgent
+	w.setup = hw.Setup
+	w.pending = hw.Pending
 }

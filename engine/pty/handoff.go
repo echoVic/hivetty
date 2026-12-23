@@ -39,6 +39,9 @@ type Handoff struct {
 	HasCmdDone    bool                     `json:"has_cmd_done,omitempty"`
 	ProgStatus    *ProgramStatus           `json:"prog_status,omitempty"`
 	ProgSubTasks  map[string]ProgramStatus `json:"prog_sub_tasks,omitempty"`
+	AgentRunning  bool                     `json:"agent_running,omitempty"`
+	RunMark       int64                    `json:"run_mark,omitempty"`
+	Setup         SetupProgress            `json:"setup,omitzero"`
 }
 
 var (
@@ -130,6 +133,9 @@ func (s *Session) Freeze() (*Handoff, error) {
 		LastCmdDur:    s.lastCmdDur,
 		LastCmdExit:   s.lastCmdExit,
 		HasCmdDone:    s.hasCmdDone,
+		AgentRunning:  s.agentRunning,
+		RunMark:       s.runMark,
+		Setup:         s.setup,
 	}
 	if s.progStatus != nil {
 		ps := *s.progStatus
@@ -264,6 +270,9 @@ func Adopt(h Handoff) (*Session, error) {
 		hasCmdDone:    h.HasCmdDone,
 		progStatus:    h.ProgStatus,
 		progSubTasks:  h.ProgSubTasks,
+		agentRunning:  h.AgentRunning,
+		runMark:       h.RunMark,
+		setup:         h.Setup,
 	}
 	_, _ = s.scroll.Write(h.Scrollback)
 	if s.screen != nil {

@@ -18,6 +18,7 @@ var daemonPackages = []string{"engine", "engine/pty", "server", "remote", "clien
 
 // 不会显示在界面上的中文：日志、命令行输出、命令行参数说明、写进 git 的内容等。按所在的调用判断。
 var notShownCalls = map[string]bool{
+	"bilingual":  true, // 两种语言写在一起
 	"log.Printf": true, "log.Println": true, "fmt.Printf": true, "fmt.Println": true, "fmt.Fprintf": true,
 	"fs.String": true, "fs.Bool": true, "fs.Int": true, "flag.String": true, "flag.Bool": true,
 	"o.git":            true, // 提交说明

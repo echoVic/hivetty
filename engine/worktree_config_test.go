@@ -138,7 +138,8 @@ func TestWorkspaceCreateRunsWorktreeHooks(t *testing.T) {
 		t.Fatalf("Create 返回后 .env.local 复制应已就绪: got=%q err=%v", got, err)
 	}
 
-	// setup 异步执行完成后应写出标记文件并清理 status_text
+	answerSetup(t, ws, "y")
+	// setup 跑完后应写出标记文件并清理 status_text
 	deadline := time.Now().Add(4 * time.Second)
 	var marker []byte
 	for time.Now().Before(deadline) {
@@ -163,30 +164,4 @@ func TestWorkspaceCreateRunsWorktreeHooks(t *testing.T) {
 	if st := ws.Info().StatusText; st != "" {
 		t.Fatalf("setup 成功后 status_text 应清空，实际 %q", st)
 	}
-
-	// 失败 case：setup 返回非 0 退出码应产生错误通知与 setup failed 状态
-	if err := os.WriteFile(filepath.Join(repo, ".hivetty.json"), []byte(`{"setup":["echo boom >&2; exit 2"]}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	wsFail, err := wm.Create(CreateWorkspaceRequest{
-		Name:   "hook-fail",
-		Kind:   WorkspaceKindWorktree,
-		Branch: "feat/hook-fail",
-		Agent:  "sh",
-	})
-	if err != nil {
-		t.Fatalf("Create fail case: %v", err)
-	}
-	deadline = time.Now().Add(4 * time.Second)
-	for time.Now().Before(deadline) {
-		info := wsFail.Info()
-		if info.LastNotify != nil && info.LastNotify.Title == "Worktree setup 失败" {
-			if !strings.Contains(info.LastNotify.Body, "boom") {
-				t.Fatalf("setup 失败通知应包含命令输出 boom，实际 %q", info.LastNotify.Body)
-			}
-			return
-		}
-		time.Sleep(30 * time.Millisecond)
-	}
-	t.Fatalf("setup 失败超时未收到 Worktree setup 失败 通知，info=%+v", wsFail.Info())
 }

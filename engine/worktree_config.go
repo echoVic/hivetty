@@ -1,18 +1,16 @@
 package engine
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 )
 
 // WorktreeHookConfig 描述 .hivetty.json / .hivetty.local.json 中的 worktree 初始化配置。
-// 支持 symlink（软链仓库根目录下未追踪文件如 .env）、copy（复制文件/目录）、setup（异步初始化命令）。
+// 支持 symlink（软链仓库根目录下未追踪文件如 .env）、copy（复制文件/目录）、setup（启动 Agent 之前在终端里运行的命令，见 worktree_setup.go）。
 type WorktreeHookConfig struct {
 	Symlink []string `json:"symlink,omitempty"`
 	Copy    []string `json:"copy,omitempty"`
@@ -233,50 +231,4 @@ func copyFileOrDir(src, dst string, info os.FileInfo) error {
 		return err
 	}
 	return out.Close()
-}
-
-// RunWorktreeSetup 在 worktreeDir 下串行执行 setup 初始化命令列表。
-func RunWorktreeSetup(
-	ctx context.Context,
-	repoRoot, worktreeDir, wid, branch, baseBranch string,
-	cmds []string,
-	onStep func(step, total int, cmd string),
-) error {
-	filtered := make([]string, 0, len(cmds))
-	for _, c := range cmds {
-		c = strings.TrimSpace(c)
-		if c != "" {
-			filtered = append(filtered, c)
-		}
-	}
-	if len(filtered) == 0 {
-		return nil
-	}
-	env := append(os.Environ(),
-		"HIVETTY_REPO_ROOT="+repoRoot,
-		"HIVETTY_WORKTREE_DIR="+worktreeDir,
-		"HIVETTY_WORKSPACE_ID="+wid,
-		"HIVETTY_BRANCH="+branch,
-		"HIVETTY_BASE_BRANCH="+baseBranch,
-	)
-	for i, cmdStr := range filtered {
-		if onStep != nil {
-			onStep(i+1, len(filtered), cmdStr)
-		}
-		c := exec.CommandContext(ctx, "/bin/sh", "-c", cmdStr)
-		c.Dir = worktreeDir
-		c.Env = env
-		out, err := c.CombinedOutput()
-		if err != nil {
-			tail := strings.TrimSpace(string(out))
-			if len(tail) > 400 {
-				tail = "…" + tail[len(tail)-400:]
-			}
-			if tail != "" {
-				return fmt.Errorf("`%s` 失败 (%v): %s", cmdStr, err, tail)
-			}
-			return fmt.Errorf("`%s` 失败: %w", cmdStr, err)
-		}
-	}
-	return nil
 }

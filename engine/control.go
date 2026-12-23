@@ -471,8 +471,20 @@ func (m *WorkspaceManager) RestartWithOptions(wid string, opts RestartOptions) (
 	s.hookState, s.hookInfo, s.hookAgent = "", "", ""
 	s.detectedAgent, s.activeCmd = "", ""
 	s.cachedDiffAt = time.Time{}
+	// 重启不再跑 setup。还没交出去的任务接着交，但不替用户回车；续接会话时不需要它了。
+	s.setup = nil
+	if p := s.pending; p != nil {
+		s.pending = nil
+		if !resumed {
+			s.pending = &pendingPrompt{Text: p.Text, Images: p.Images}
+		}
+	}
+	pending := s.pending != nil
 	s.mu.Unlock()
 
+	if pending {
+		go m.superviseLaunch(s, ps)
+	}
 	m.watchTerminalExit(s, newMain)
 	m.ensureWatcher()
 	m.saveStateBestEffort()
