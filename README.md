@@ -24,7 +24,7 @@ A native macOS terminal for running Claude Code, Codex and other CLI coding agen
 
 ### 谁在等你，一眼就知道
 
-每个任务一张卡片，写着跑到哪了、在哪个分支、改了多少行。要你确认的会变黄，同时发桌面通知。关掉窗口，任务也接着跑。
+每个任务一张卡片，写着跑到哪了、在哪个分支、改了多少行。要你确认的会排到侧栏最上面，写明在等什么，比如要运行哪条命令，点一下就到，同时发桌面通知。关掉窗口，任务也接着跑。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/notify-dark.webp">
@@ -50,7 +50,9 @@ A native macOS terminal for running Claude Code, Codex and other CLI coding agen
 
 ### 还有这些
 
-- **几件事同时改，互不影响**：每个任务可以开自己的 Git Worktree 和分支。
+- **几件事同时改，互不影响**：每个任务可以开自己的 Git Worktree 和分支。新建前先获取远端的最新提交，归档前列出会删掉什么。
+- **网页项目点一下就能看**：标题栏的 `▶` 启动开发服务器，好了以后自动打开网页预览。
+- **Agent 干活时电脑不会闲置睡眠**：屏幕照常关，干完再睡。合上盖子还是会睡。
 - **代码在开发机上也行**：用 SSH 连过去，直接在远端开 Agent、派任务。合上电脑或断网，远端的任务接着跑，回来自动接上。
 - **认得 17 种 CLI Agent**：Claude Code、Codex、Gemini CLI、OpenCode 等，自动找出本机装了哪些。
 - **Agent 也能指挥它**：用命令行或 MCP 开窗格、跑命令、读输出，把活派给另一个 Agent。
@@ -350,6 +352,12 @@ go test -count=1 ./...
 go build -o /tmp/hivetty .
 go build -o /tmp/hivettyd ./cmd/hivettyd
 go build -o /tmp/hivettyctl ./cmd/hivettyctl
+```
+
+界面改了以后，用这条命令重出产品截图（演示数据，不开窗口）：
+
+```sh
+HIVETTY_SCREENSHOTS=/tmp/shots go test -count=1 -run TestProductScreenshots .
 ```
 
 ## 打赏
