@@ -33,10 +33,12 @@ type HealthInfo struct {
 
 // StateReason 解释一次 agent_state 判定的依据。
 type StateReason struct {
-	Source string    `json:"source"`
-	Rule   string    `json:"rule,omitempty"`
-	Detail string    `json:"detail"`
-	At     time.Time `json:"at"`
+	Source string `json:"source"`
+	Rule   string `json:"rule,omitempty"`
+	Detail string `json:"detail"`
+	// Subject 是在等用户对什么点头，比如要运行的命令。
+	Subject string    `json:"subject,omitempty"`
+	At      time.Time `json:"at"`
 }
 
 // DirEntry 描述工作区里一个活跃目录的 Git 分支与脏状态。

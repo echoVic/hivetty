@@ -46,10 +46,12 @@ var ErrNotApproved = errors.New("engine: 工作区尚未评审通过，不能合
 
 // StateReason 解释一次 agent_state 判定的依据（供 GUI 悬停查看）。
 type StateReason struct {
-	Source string    `json:"source"` // "osc7501" | "hook" | "heuristic" | "process" | "osc133"
-	Rule   string    `json:"rule,omitempty"`
-	Detail string    `json:"detail"`
-	At     time.Time `json:"at"`
+	Source string `json:"source"` // "osc7501" | "hook" | "heuristic" | "process" | "osc133"
+	Rule   string `json:"rule,omitempty"`
+	Detail string `json:"detail"`
+	// Subject 是在等用户对什么点头，比如要运行的命令，只有一行；不知道时为空。
+	Subject string    `json:"subject,omitempty"`
+	At      time.Time `json:"at"`
 }
 
 // WorkspaceTerminal 是工作区里的一个 PTY 终端。
@@ -1168,7 +1170,7 @@ func (s *Workspace) DetectTerminalState(t *WorkspaceTerminal) (string, StateReas
 	sp := s.setupProgress(t)
 	switch sp.Phase {
 	case pty.SetupAsking:
-		return AgentStateBlocked, StateReason{Source: "setup", Rule: "confirm", Detail: "等你确认要不要运行 setup 命令", At: sp.At}
+		return AgentStateBlocked, StateReason{Source: "setup", Rule: "confirm", Detail: "等你确认要不要运行 setup 命令", Subject: s.setupSubject(), At: sp.At}
 	case pty.SetupFailed:
 		return AgentStateError, StateReason{Source: "setup", Rule: "failed", Detail: fmt.Sprintf("setup 第 %d 条没有成功 (code=%d)，Agent 没有启动", sp.Step, sp.Code), At: sp.At}
 	case pty.SetupRunning:
@@ -1213,6 +1215,10 @@ func (s *Workspace) DetectTerminalState(t *WorkspaceTerminal) (string, StateReas
 	activeCmd, detectedAgent, hookAgent := t.activeCmd, t.detectedAgent, t.hookAgent
 	isMain := len(s.terminals) > 0 && s.terminals[0] == t
 	wsAgent := s.Agent
+	subject := ""
+	if hs == AgentStateBlocked && isMain && s.permission != nil {
+		subject = truncateOneLine(s.permission.Input, 160)
+	}
 	if hs == AgentStateDone && !lastIn.IsZero() && lastIn.After(hat) && !lastOut.IsZero() && lastOut.After(lastIn) {
 		t.hookState = ""
 		t.hookInfo = ""
@@ -1243,7 +1249,7 @@ func (s *Workspace) DetectTerminalState(t *WorkspaceTerminal) (string, StateReas
 					hinfo = "agent 经 hook 上报"
 				}
 			}
-			return hs, StateReason{Source: "hook", Detail: hinfo, At: hat}
+			return hs, StateReason{Source: "hook", Detail: hinfo, Subject: subject, At: hat}
 		}
 	}
 

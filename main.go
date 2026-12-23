@@ -754,7 +754,7 @@ func terminalsEqual(a, b []client.WorkspaceTerminal) bool {
 			x.Cwd != y.Cwd || x.Branch != y.Branch || x.Dirty != y.Dirty || x.LiveTitle != y.LiveTitle ||
 			x.Alive != y.Alive || x.ExitCode != y.ExitCode || x.Gen != y.Gen || x.Cols != y.Cols || x.Rows != y.Rows ||
 			x.AgentState != y.AgentState || x.ActiveCmd != y.ActiveCmd || x.DetectedAgent != y.DetectedAgent ||
-			x.StateReason.Source != y.StateReason.Source || x.StateReason.Rule != y.StateReason.Rule || x.StateReason.Detail != y.StateReason.Detail ||
+			x.StateReason.Source != y.StateReason.Source || x.StateReason.Rule != y.StateReason.Rule || x.StateReason.Detail != y.StateReason.Detail || x.StateReason.Subject != y.StateReason.Subject ||
 			x.StatusKind != y.StatusKind || !intPtrEqual(x.StatusProgress, y.StatusProgress) || !subTasksEqual(x.SubTasks, y.SubTasks) ||
 			x.AgentSessionID != y.AgentSessionID || x.ResumeAgent != y.ResumeAgent || x.Resumed != y.Resumed {
 			return false
@@ -777,7 +777,7 @@ func workspacesEqual(a, b []client.Workspace) bool {
 			x.ActiveCmd != y.ActiveCmd || x.DetectedAgent != y.DetectedAgent ||
 			x.StatusKind != y.StatusKind || !intPtrEqual(x.StatusProgress, y.StatusProgress) || !subTasksEqual(x.SubTasks, y.SubTasks) ||
 			x.AgentSessionID != y.AgentSessionID || x.ResumeAgent != y.ResumeAgent || x.Resumed != y.Resumed ||
-			x.StateReason.Source != y.StateReason.Source || x.StateReason.Rule != y.StateReason.Rule || x.StateReason.Detail != y.StateReason.Detail ||
+			x.StateReason.Source != y.StateReason.Source || x.StateReason.Rule != y.StateReason.Rule || x.StateReason.Detail != y.StateReason.Detail || x.StateReason.Subject != y.StateReason.Subject ||
 			x.UnreadCount != y.UnreadCount || !notifyEqual(x.LastNotify, y.LastNotify) ||
 			!slices.Equal(x.DirEntries, y.DirEntries) || !slices.Equal(x.Ports, y.Ports) || !terminalsEqual(x.Terminals, y.Terminals) {
 			return false
@@ -995,12 +995,16 @@ func (a *app) jumpToLatestUnread() {
 		}
 	}
 
-	chosen := targets[pick]
-	a.selectWorkspace(chosen.wid)
-	if s := a.findWorkspace(chosen.wid); s != nil && chosen.tid != "" {
+	a.jumpToTerminal(targets[pick].wid, targets[pick].tid)
+}
+
+// jumpToTerminal 切到某个工作区，并把焦点放到指定的终端上。
+func (a *app) jumpToTerminal(wid, tid string) {
+	a.selectWorkspace(wid)
+	if s := a.findWorkspace(wid); s != nil && tid != "" {
 		su := a.workspaceViewState(s)
-		if leaf := su.findLeafByTID(chosen.tid); leaf != nil {
-			leaf.activeTID = chosen.tid
+		if leaf := su.findLeafByTID(tid); leaf != nil {
+			leaf.activeTID = tid
 			su.focusedPaneID = leaf.id
 			if su.zoomedPaneID != "" && su.zoomedPaneID != leaf.id {
 				su.zoomedPaneID = ""
@@ -1800,6 +1804,7 @@ func (a *app) sidebar(t *ui.Theme) {
 			ui.Spacer()
 			a.titleBarControls(t, binding(a, &a.sidebarOpen).Get)
 		})
+		a.needsYouSection(t)
 		ui.DynamicOn(func() int {
 			a.observe()
 			switch {

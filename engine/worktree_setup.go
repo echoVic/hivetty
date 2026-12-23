@@ -174,6 +174,15 @@ func (w *Workspace) setupText(sp pty.SetupProgress) string {
 	return ""
 }
 
+func (w *Workspace) setupSubject() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.setup == nil {
+		return ""
+	}
+	return truncateOneLine(visibleCommand(strings.Join(w.setup.Cmds, "; ")), 160)
+}
+
 // setupProgress 返回终端里 setup 的进度。只有新建 Worktree 时启动的主终端才有；
 // 失败以后用户在终端里动过手，就当作已经在处理了。
 func (w *Workspace) setupProgress(t *WorkspaceTerminal) pty.SetupProgress {

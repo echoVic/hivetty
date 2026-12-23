@@ -372,6 +372,7 @@ var enMessages = map[string]string{
 	"刷新":                          "Refresh",
 	"刷新工作区 ⌘R":                    "Refresh workspaces ⌘R",
 	"新开终端标签页":                     "New terminal tab",
+	"等你处理":                        "Needs you",
 	"重命名工作区…":                     "Rename workspace…",
 	"新建 Worktree 隔离工作区…":          "New isolated worktree workspace…",
 	"续接 Agent 对话 (Resume)":        "Resume agent conversation",
