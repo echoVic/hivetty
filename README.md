@@ -107,6 +107,8 @@ go run ./cmd/hivettyctl workspaces list             # CLI 查看所有工作区
 
 - **Workspace 工作区与多仓库分组**：每个工作区可绑定任意本地目录或独立 Git Worktree（`⇧⌘N` 创建时支持自由选择基线分支 `base_branch`）；同时开发多个项目时支持按仓库折叠分组或切换为平铺拖拽排序。右键侧栏工作区可设标签颜色或固定到顶部。侧栏卡片显示路径、Git 分支与脏状态、Diff 计数、监听端口、Agent 状态与 MR/PR 徽标。
 - **SSH 终端**：点左下角「＋ Worktree」旁的箭头选「连接 SSH 主机…」（或按 `⇧⌘N` 切到「SSH 主机」），从 `~/.ssh/config` 选一台或直接填 `user@host:port`，即可登录开发机或虚拟机；新标签和分屏连同一台主机。新建时可以顺便选 Agent、写任务，填了远端目录还能勾选「开独立分支」，在远端另开一个 worktree。勾选「断线后任务接着跑」（默认打开，远端要有 `python3`）后，断网、合上电脑或退出 Hivetty 都不影响远端的任务，网络恢复后自动接回原来的画面；没人连着超过 7 天才会结束。认证交给系统 `ssh`，密钥、Kerberos、跳板机配置照常生效，Hivetty 不保存密码。只在 `.zshrc` 里设置的 ssh agent、Kerberos 环境变量可能传不到 SSH 工作区，请在 `~/.ssh/config` 里用 `IdentityAgent` 指定 agent。远端的新版 Claude Code 会直接显示状态并发通知；要输密码或验证码的主机，在终端里登录一次就行：新标签和下面这些功能都会复用这条连接，终端全关后保留 10 分钟（`~/.ssh/config` 里自己配了 `ControlPath` 的，按你的配置来）。还可以在 Diff 面板里查看、批注、还原和提交远端仓库的改动，用远端的 `gh` 提 PR，把远端端口接到本机打开，粘贴或拖入图片和文件（自动传到远端），并在右键菜单里接入 Codex 的状态。手机上同样能看 Diff、提交、通过或打回。
+- **等你处理与防睡眠**：侧栏顶部列出等你确认或出错的终端，写明在等什么，点一下就到。Agent 干活时电脑不会闲置睡眠（屏幕照常关，合上盖子还是会睡），配对过手机的在 Agent 停下后多等 30 分钟；可以在「设置 → Agent 接入」里关掉。
+- **一键启动开发服务器**：标题栏的 `▶` 运行这个仓库的启动命令，好了以后自动打开网页预览，再点一下停止；右键可以重启、换一条命令或修改命令。
 - **统一分屏 Panel Tab 架构**：终端、Diff 评审、多实例内置 WebView 预览与文件 / Markdown 查看统一纳入递归分屏树的原生标签体系，支持跨窗格拖拽重组、`⌘D` / `⇧⌘D` 任意分屏、`⌘W` 独立关闭与布局持久化。打开 Diff、WebView 或文件预览时自动向右拆出对照分屏（或复用到非主 Agent 的旁侧窗格），关闭右侧全部 Tab 后自动合拢回单屏。
 - **Diff 评审闭环与 Git / PR 集成**：`⇧⌘G` 打开 Diff 面板，提供树形文件筛选、统一 / 并排对比、交互式 Minimap 与改动块跳转；支持单 Hunk 真实还原（`git apply -R`）、行内批注一键回流终端（Send Back）、就地 Commit、调用 `gh pr create` 一键提 PR，以及合并回基线分支与归档清理。
 - **终端 MR / PR 智能链接清洗与便捷直达**：在流式终端输出进入终端网格前实时清洗误吞中文标点或反引号的 OSC 8 超链接，按住 `⌘` 悬停时在底部自动浮出真实目标预览胶囊；同时自动识别 GitLab / GitHub / Gitee / Bitbucket 的 MR 与 PR 链接，在终端顶栏、侧栏卡片与 Diff 底栏常驻可点击与右键打开 / 复制 / 内置 WebView 预览入口。
@@ -231,6 +233,26 @@ Hivetty 在 Mac 上运行时，可以用手机浏览器给 Agent 派任务、看
 - 有一条没成功就停下，不启动 Agent，终端留在 shell 里给你处理。处理好以后重启工作区，Agent 会启动，任务会填进输入框，由你按回车。
 - 运行中按 `Ctrl-C` 可以停下。
 
+新建时会先从远端获取最新提交，弹窗里写明基准分支落后多少，点一下就能改成从远端分支开始。归档时会列出要删的东西，分支已经合并的可以一起删掉。
+
+### 启动开发服务器（`run`）
+
+标题栏的 `▶` 用哪条命令，可以写在同一个文件里：
+
+```json
+{ "run": "pnpm dev" }
+```
+
+有好几个服务时给每个起个名字，`▶` 启动第一个，其余的在右键菜单里：
+
+```json
+{ "run": { "web": "pnpm dev", "api": "go run ./cmd/api" } }
+```
+
+- 命令在 Worktree 目录里用你自己的 shell 运行，日志在单独的标签页里。
+- 和 `setup` 一样，仓库带来的命令头一次运行前会问你，命令有改动会重新问。
+- 没写 `run` 时，点 `▶` 会让你填一条（有 `package.json` 的会先填好建议）。你填的命令只存在这台电脑上，优先于仓库里的。
+
 ## 主要 HTTP / WebSocket API
 
 <details>
@@ -241,7 +263,9 @@ Hivetty 在 Mac 上运行时，可以用手机浏览器给 Agent 派任务、看
 | GET | `/healthz` | 存活探针与仓库信息 |
 | GET / POST | `/api/v1/agents` · `/api/v1/agents/rescan` | 查询或重扫可用 CLI Agent 列表 |
 | GET / POST | `/api/v1/workspaces` | 列出 / 新建工作区 |
-| GET / PATCH / DELETE | `/api/v1/workspaces/{wid}` | 获取、重命名/更新状态或归档工作区 |
+| GET / PATCH / DELETE | `/api/v1/workspaces/{wid}` | 获取、重命名/更新状态或归档工作区（`?delete_branch=<commit>` 同时删分支） |
+| GET | `/api/v1/workspaces/{wid}/archive-preview` | 归档会删掉什么、分支合并了没有（`?fetch=1` 先获取远端） |
+| GET / PUT / POST | `/api/v1/workspaces/{wid}/dev-server` | 查询 / 修改启动命令，启动开发服务器 |
 | POST | `/api/v1/workspaces/{wid}/restart` | 重启工作区主终端（支持 `--resume` 续接） |
 | POST | `/api/v1/workspaces/{wid}/run` | 在新窗格/终端执行命令（支持 `wait` / `split`） |
 | GET | `/api/v1/events` | daemon 实时 SSE 状态与分屏事件流 |
@@ -258,6 +282,7 @@ Hivetty 在 Mac 上运行时，可以用手机浏览器给 Agent 派任务、看
 | GET / POST | `/api/v1/workspaces/{wid}/git/pr` | 查询或创建 GitHub Pull Request |
 | POST | `/api/v1/state/save` | 立即持久化会话快照 |
 | POST | `/api/v1/hook` | 接收 `hivettyctl hook` 上报的 Agent 状态事件 |
+| GET / PUT | `/api/v1/settings` | 查询 / 修改 daemon 设置（Agent 干活时不让电脑睡眠） |
 | GET / PUT | `/api/v1/remote` | 查询 / 修改远程访问设置（仅限本机回环访问） |
 | POST / DELETE | `/api/v1/remote/pairing` · `/api/v1/remote/devices/{id}` | 生成一次性配对码 / 移除已配对设备（仅限本机回环访问） |
 

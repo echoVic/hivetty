@@ -34,6 +34,11 @@ func normalizePreviewURL(raw string) string {
 }
 
 func (a *app) defaultWebPreviewURL() string {
+	for _, tm := range a.devTerminals(a.selID) {
+		if tm.URL != "" {
+			return tm.URL
+		}
+	}
 	if s := a.selWorkspace(); s != nil && len(s.Ports) > 0 {
 		return fmt.Sprintf("http://127.0.0.1:%d", s.Ports[0])
 	}

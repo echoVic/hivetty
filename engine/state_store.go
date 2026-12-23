@@ -161,9 +161,13 @@ func (m *WorkspaceManager) snapshotState() PersistedDaemonState {
 			if t.PTY != nil && s.Kind == WorkspaceKindSSH {
 				cols, rows = t.PTY.Size()
 			}
+			role := t.Role
+			if role == TerminalRoleDev {
+				role = "shell" // 重新启动后不自己把命令再跑一遍；交接时由 HandoffTerminal.DevID 带过去
+			}
 			pw.Terminals = append(pw.Terminals, PersistedTerminal{
 				ID:             t.ID,
-				Role:           t.Role,
+				Role:           role,
 				Title:          t.Title,
 				Dir:            tDir,
 				AgentSessionID: sid,

@@ -29,10 +29,14 @@ const maxRepoApprovals = 100
 const approvalSetup = "setup"
 
 type repoSettings struct {
-	Approved []string `json:"approved,omitempty"` // commandsHash 的值，按同意的先后
+	Approved  []string `json:"approved,omitempty"`   // commandsHash 的值，按同意的先后
+	Dev       string   `json:"dev,omitempty"`        // 用户自己填的开发服务器启动命令
+	NoPreview bool     `json:"no_preview,omitempty"` // 启动后不打开网页预览
 }
 
-func (r *repoSettings) empty() bool { return r == nil || len(r.Approved) == 0 }
+func (r *repoSettings) empty() bool {
+	return r == nil || len(r.Approved) == 0 && r.Dev == "" && !r.NoPreview
+}
 
 type repoSettingsFile struct {
 	Version int                      `json:"version"`
@@ -92,7 +96,9 @@ func (m *WorkspaceManager) repoSettings(repoRoot string) repoSettings {
 		log.Printf("hivettyd: 读不到仓库设置: %v", err)
 	}
 	if r := f.Repos[filepath.Clean(repoRoot)]; r != nil {
-		return repoSettings{Approved: slices.Clone(r.Approved)}
+		out := *r
+		out.Approved = slices.Clone(r.Approved)
+		return out
 	}
 	return repoSettings{}
 }

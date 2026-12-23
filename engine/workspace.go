@@ -57,7 +57,8 @@ type StateReason struct {
 // WorkspaceTerminal 是工作区里的一个 PTY 终端。
 type WorkspaceTerminal struct {
 	ID             string
-	Role           string // "agent" | "shell"
+	Role           string // "agent" | "shell" | "dev"
+	DevID          string // 仅 dev 终端：跑的是哪条启动命令
 	Title          string
 	InitialDir     string
 	PTY            *pty.Session
@@ -80,6 +81,8 @@ type WorkspaceTerminal struct {
 	lastState     string
 	stateSince    time.Time // lastState 是从什么时候开始的
 	lastProgRev   uint64
+	devURL        string    // 仅 dev 终端：开发服务器的网址，还没启动好时为空
+	devPortAt     time.Time // 仅 dev 终端：什么时候看到它开始监听端口
 }
 
 // SendBackComment 是评审时挂在 diff 某行上的批注。
@@ -115,6 +118,8 @@ type TerminalInfo struct {
 	AgentSessionID string
 	ResumeAgent    string
 	Resumed        bool
+	DevID          string // 仅 dev 终端：跑的是哪条启动命令
+	URL            string // 仅 dev 终端：开发服务器的网址，还没启动好时为空
 }
 
 // DirEntry 记录工作区里各窗格聚合去重后的目录、Git 分支与脏状态。
@@ -252,6 +257,7 @@ type WorkspaceManager struct {
 	statePath   string
 	repos       repoSettingsStore
 	awake       keepAwake
+	devMu       sync.Mutex // 连点两次 ▶ 只启动一个
 
 	eventMu     sync.Mutex
 	eventSeq    uint64
@@ -1181,6 +1187,10 @@ func (s *Workspace) DetectTerminalState(t *WorkspaceTerminal) (string, StateReas
 		}
 		return AgentStateWorking, StateReason{Source: "setup", Rule: SetupRunningRule, Detail: s.setupText(sp), At: now}
 	}
+	if t.Role == TerminalRoleDev {
+		// 日志里什么话都可能有，不拿来猜状态。
+		return AgentStateIdle, StateReason{Source: "process", Detail: "开发服务器正在运行", At: now}
+	}
 	lastOut := t.PTY.LastOutputAt()
 	lastIn := t.PTY.LastInputAt()
 	cmdRunning, hasCmdDone, cmdExit, cmdDoneAt, cmdDur := t.PTY.CommandState()
@@ -1442,6 +1452,7 @@ func (s *Workspace) Info() WorkspaceInfo {
 		tSID := t.AgentSessionID
 		tResumeAg := t.ResumeAgent
 		tResumed := t.Resumed
+		tURL := t.devURL
 		s.mu.Unlock()
 
 		termInfos = append(termInfos, TerminalInfo{
@@ -1451,6 +1462,7 @@ func (s *Workspace) Info() WorkspaceInfo {
 			AgentState: tState, ActiveCmd: tActiveCmd, DetectedAgent: tDetAgent, StateReason: tReason,
 			StatusKind: tStatusKind, StatusProgress: tStatusProg, SubTasks: progSubs,
 			AgentSessionID: tSID, ResumeAgent: tResumeAg, Resumed: tResumed,
+			DevID: t.DevID, URL: tURL,
 		})
 	}
 
@@ -1662,6 +1674,7 @@ func (s *Workspace) refreshRuntime(termPIDs map[string]int) {
 		if m, ok := perTerm[t.ID]; ok {
 			t.detectedAgent = m.detectedAgent
 			t.activeCmd = m.activeCmd
+			t.updateDevURL(m.ports, now)
 		} else {
 			t.detectedAgent = ""
 			t.activeCmd = ""
@@ -1713,15 +1726,19 @@ func normalizeSplitDir(split string) string {
 
 // AddTerminalSplit 在指定目录新开终端，并通过 SSE 广播可选的 GUI 分屏方向（horizontal / vertical）。
 func (m *WorkspaceManager) AddTerminalSplit(wid, role, title, dir, split string, cmd []string) (*WorkspaceTerminal, error) {
-	s, err := m.Get(wid)
-	if err != nil {
-		return nil, err
-	}
 	if role == "" {
 		role = "shell"
 	}
 	if role != "shell" && role != "agent" {
 		return nil, fmt.Errorf("未知终端角色 %q（可选 shell / agent）", role)
+	}
+	return m.spawnTerminal(wid, role, title, dir, split, cmd, "")
+}
+
+func (m *WorkspaceManager) spawnTerminal(wid, role, title, dir, split string, cmd []string, devID string) (*WorkspaceTerminal, error) {
+	s, err := m.Get(wid)
+	if err != nil {
+		return nil, err
 	}
 	if s.Kind == WorkspaceKindSSH {
 		if strings.TrimSpace(dir) != "" || len(cmd) > 0 {
@@ -1769,7 +1786,7 @@ func (m *WorkspaceManager) AddTerminalSplit(wid, role, title, dir, split string,
 		return nil, fmt.Errorf("启动终端: %w", err)
 	}
 	now := time.Now()
-	t := &WorkspaceTerminal{ID: tid, Role: role, Title: title, InitialDir: spawnDir, PTY: ps, RemoteSession: session, lastState: AgentStateIdle, CreatedAt: now}
+	t := &WorkspaceTerminal{ID: tid, Role: role, DevID: devID, Title: title, InitialDir: spawnDir, PTY: ps, RemoteSession: session, lastState: AgentStateIdle, CreatedAt: now}
 	s.mu.Lock()
 	s.terminals = append(s.terminals, t)
 	s.mu.Unlock()

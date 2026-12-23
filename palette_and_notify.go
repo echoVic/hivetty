@@ -137,6 +137,15 @@ func (a *app) paletteItems(query string) []paletteItem {
 			run: a.toggleDiffTab,
 		},
 		{
+			id: "cmd-dev-server", kind: "command",
+			title: tr("启动/停止开发服务器"), subtitle: tr("运行这个仓库的启动命令，好了以后打开网页预览"), shortcut: "",
+			run: func() {
+				if !isSSHWorkspace(a.selWorkspace()) {
+					a.toggleDevServer(a.selID)
+				}
+			},
+		},
+		{
 			id: "cmd-web-preview", kind: "command",
 			title: tr("新建 Web 预览标签页"), subtitle: tr("自动分屏新建内嵌 WebView 预览本地端口或网页"), shortcut: "",
 			run: func() { a.openNewWebTab(a.defaultWebPreviewURL()) },

@@ -3,6 +3,7 @@
 // daemon 发出的文字（错误、工作区状态说明）的英文；键是 daemon 代码里的格式串，规则见 i18n.js 的 daemonText。
 (function (root) {
   root.HV_DAEMON_TEXTS = {
+    "\"run\" 要写成 \"命令\" 或 {\"名字\": \"命令\"}": "\"run\" must be \"command\" or {\"name\": \"command\"}",
     "%q → %q %v，应为 %q": "%q → %q %v, want %q",
     "%q 应不合法": "%q should be invalid",
     "%s 上传得不对": "%s was uploaded incorrectly",
@@ -240,6 +241,7 @@
     "应返回 cfError: %#v": "Should return cfError: %#v",
     "应部署到选中的账号: %v": "Should deploy to the selected account: %v",
     "应部署成功: %+v": "Deployment should succeed: %+v",
+    "开发服务器正在运行": "Dev server is running",
     "开启前请先选择绑定地址，或填写中继地址": "Before turning it on, choose a bind address or enter a relay address",
     "当前分支没有可提交的改动": "The current branch has no changes to commit",
     "当前没有可提交的改动": "There are no changes to commit",
@@ -295,6 +297,7 @@
     "没有托管的中继时应拒绝: %v": "Should reject updates without a managed relay: %v",
     "没有检测到远端 Agent，或它正在等确认，批注没有发送": "No remote agent was detected, or it is waiting for approval. Comments were not sent",
     "没有版本接口的旧中继应返回空字符串: %q %v": "An older relay without a version endpoint should return an empty string: %q %v",
+    "没能记住这次确认: %w": "Couldn't save your approval: %w",
     "消息过大": "Message too large",
     "清单应包含全部 %d 个文件: manifest=%d stored=%d": "The manifest should contain all %d files: manifest=%d stored=%d",
     "清空中继应取消托管并删掉 Token": "Clearing the relay should remove the managed record and token",
@@ -372,6 +375,7 @@
     "运行中: %s": "running: %s",
     "还原改动块失败: %s": "Reverting the hunk failed: %s",
     "还原改动块失败: %w": "Reverting the hunk failed: %w",
+    "还没有设置启动命令": "No dev command has been set",
     "这个 Cloudflare 账号还没开通 workers.dev 子域。请在 Cloudflare 控制台的 Workers 页面开通，或者填写自己的域名": "This Cloudflare account has no workers.dev subdomain yet. Set one up on the Workers page of the Cloudflare dashboard, or enter your own domain",
     "这个 Cloudflare 账号里已经没有中继了，请重新一键部署": "The relay is no longer in this Cloudflare account. Deploy it again.",
     "这个 Token 访问不到任何 Cloudflare 账号，请用「创建 Token」链接重新创建": "This token cannot reach any Cloudflare account. Create a new one with the “Create token” link",
@@ -385,6 +389,7 @@
     "这个账号里已经有一个 Hivetty 中继，继续会换一个新的访问密钥": "This account already has a Hivetty relay; deploying gives it a new access key",
     "这台设备还没有开启通知": "Notifications are not turned on for this device",
     "这是一条测试通知": "This is a test notification",
+    "这条启动命令来自仓库，确认后才能运行": "This command comes from the repository and needs your approval before it runs",
     "这条连接没有设备信息": "This connection has no device information",
     "进度不对: %v": "Unexpected progress: %v",
     "进程已退出": "process exited",

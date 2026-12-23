@@ -43,6 +43,7 @@ type HandoffTerminal struct {
 	HookInfo      string    `json:"hook_info,omitempty"`
 	HookAgent     string    `json:"hook_agent,omitempty"`
 	LastState     string    `json:"last_state,omitempty"`
+	DevID         string    `json:"dev_id,omitempty"`
 }
 
 // HandoffWorkspace 是一个工作区不在状态文件里的运行时状态。
@@ -94,7 +95,7 @@ func (m *WorkspaceManager) PrepareHandoff() (*DaemonHandoff, error) {
 				WID: w.ID, TID: t.ID,
 				Gen: t.Gen, Resumed: t.Resumed, DetectedAgent: t.detectedAgent, ActiveCmd: t.activeCmd,
 				HookState: t.hookState, HookEpoch: t.hookEpoch, HookAt: t.hookAt, HookInfo: t.hookInfo, HookAgent: t.hookAgent,
-				LastState: t.lastState,
+				LastState: t.lastState, DevID: t.DevID,
 			}
 		}
 		w.mu.Unlock()
@@ -208,6 +209,9 @@ func (ht *HandoffTerminal) applyTo(t *WorkspaceTerminal) {
 	t.hookAgent = ht.HookAgent
 	if ht.LastState != "" {
 		t.lastState = ht.LastState
+	}
+	if ht.DevID != "" {
+		t.Role, t.DevID = TerminalRoleDev, ht.DevID
 	}
 }
 

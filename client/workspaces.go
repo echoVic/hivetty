@@ -85,6 +85,8 @@ type WorkspaceTerminal struct {
 	AgentSessionID string          `json:"agent_session_id,omitempty"`
 	ResumeAgent    string          `json:"resume_agent,omitempty"`
 	Resumed        bool            `json:"resumed,omitempty"`
+	DevID          string          `json:"dev_id,omitempty"` // 仅 dev 终端：跑的是哪条启动命令
+	URL            string          `json:"url,omitempty"`    // 仅 dev 终端：开发服务器的网址，还没启动好时为空
 }
 
 // WorkspaceNotification 描述工作区的一条最近通知。
@@ -214,6 +216,9 @@ func parseAPIError(status int, body []byte) error {
 		if ae.Error == "branch_moved" {
 			return ErrBranchMoved
 		}
+		if ae.Error == "needs_approval" {
+			return ErrDevNeedsApproval
+		}
 		if ae.Error == "terminal_busy" {
 			return &TerminalBusyError{Message: ae.Message}
 		}
@@ -286,6 +291,58 @@ func (c *Client) CreateWorkspace(req CreateWorkspaceRequest) (Workspace, error) 
 	var ws Workspace
 	err := c.doJSON(http.MethodPost, "/api/v1/workspaces", req, &ws)
 	return ws, err
+}
+
+// TerminalRoleDev 是跑着开发服务器的终端。
+const TerminalRoleDev = "dev"
+
+// DevCommand 是一条能启动开发服务器的命令，字段含义见 engine.DevCommand。
+type DevCommand struct {
+	ID       string `json:"id"`
+	Name     string `json:"name,omitempty"`
+	Command  string `json:"command"`
+	Shown    string `json:"shown"`
+	Source   string `json:"source"` // user | repo | detected
+	Approved bool   `json:"approved"`
+}
+
+// DevServer 是一个工作区能怎么启动开发服务器，第一条是点 ▶ 时用的。
+type DevServer struct {
+	Commands []DevCommand `json:"commands"`
+	Preview  bool         `json:"preview"`
+}
+
+// ErrDevNeedsApproval 表示命令来自仓库，用户还没同意过。
+var ErrDevNeedsApproval = errors.New("这条启动命令来自仓库，确认后才能运行")
+
+// DevServer 查工作区的启动命令。
+func (c *Client) DevServer(wid string) (DevServer, error) {
+	var d DevServer
+	err := c.doJSON(http.MethodGet, "/api/v1/workspaces/"+wid+"/dev-server", nil, &d)
+	return d, err
+}
+
+// SetDevServer 改用户自己的启动命令和「启动后打开网页预览」，nil 表示不改。
+func (c *Client) SetDevServer(wid string, command *string, preview *bool) (DevServer, error) {
+	body := map[string]any{}
+	if command != nil {
+		body["command"] = *command
+	}
+	if preview != nil {
+		body["preview"] = *preview
+	}
+	var d DevServer
+	err := c.doJSON(http.MethodPut, "/api/v1/workspaces/"+wid+"/dev-server", body, &d)
+	return d, err
+}
+
+// StartDevServer 运行启动命令，返回跑着它的终端。approve 是用户刚看过并同意的命令原文，不需要确认时留空。
+func (c *Client) StartDevServer(wid, id, approve string) (string, error) {
+	var out struct {
+		TerminalID string `json:"terminal_id"`
+	}
+	err := c.doJSON(http.MethodPost, "/api/v1/workspaces/"+wid+"/dev-server", map[string]string{"id": id, "approve": approve}, &out)
+	return out.TerminalID, err
 }
 
 // archiveTimeout 要够删掉一个装满依赖的目录。

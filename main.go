@@ -237,6 +237,9 @@ type app struct {
 
 	// 脏 Worktree 归档警告弹窗
 	archive          archiveDialog
+	devDialog        devDialog
+	devInfo          map[string]client.DevServer // 各工作区的启动命令，给右键菜单用
+	devStarting      map[string]bool             // 刚启动、还没给出网址的开发服务器，值为要不要打开预览
 	dirtyArchiveOpen bool
 	dirtyArchiveWID  string
 	dirtyArchiveMsg  string
@@ -475,6 +478,7 @@ func (a *app) selectWorkspace(sid string) {
 	a.clearConfirm()
 	a.resetTermSearch()
 	a.diffFileFilter = ""
+	a.followDevServers()
 
 	if s := a.findWorkspace(sid); s != nil && s.UnreadCount > 0 {
 		s.UnreadCount = 0
@@ -602,6 +606,7 @@ func (a *app) connect() {
 			a.agents = filterVisibleAgents(ags)
 			a.reconcileLoadedLayout(ss)
 			a.syncWorkspaceNotifications(a.workspaces)
+			a.followDevServers()
 			a.recordStates(a.workspaces, false)
 			a.saveLayoutIfChanged()
 			a.refreshSidebarPRs()
@@ -760,7 +765,7 @@ func terminalsEqual(a, b []client.WorkspaceTerminal) bool {
 			x.AgentState != y.AgentState || x.ActiveCmd != y.ActiveCmd || x.DetectedAgent != y.DetectedAgent ||
 			x.StateReason.Source != y.StateReason.Source || x.StateReason.Rule != y.StateReason.Rule || x.StateReason.Detail != y.StateReason.Detail || x.StateReason.Subject != y.StateReason.Subject ||
 			x.StatusKind != y.StatusKind || !intPtrEqual(x.StatusProgress, y.StatusProgress) || !subTasksEqual(x.SubTasks, y.SubTasks) ||
-			x.AgentSessionID != y.AgentSessionID || x.ResumeAgent != y.ResumeAgent || x.Resumed != y.Resumed {
+			x.AgentSessionID != y.AgentSessionID || x.ResumeAgent != y.ResumeAgent || x.Resumed != y.Resumed || x.DevID != y.DevID || x.URL != y.URL {
 			return false
 		}
 	}
@@ -1392,6 +1397,8 @@ var (
 	svgChevronRight = svgIcon(`<path d="M6 4l4 4-4 4"/>`)
 	svgExternal     = svgIcon(`<path d="M9.5 2.5h4v4M13.5 2.5L7.5 8.5M12 9v3.5a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1H7"/>`)
 	svgGear         = svgIcon(`<circle cx="8" cy="8" r="2.2"/><path d="M8 2.2v1.3M8 12.5v1.3M3.9 3.9l.9.9M11.2 11.2l.9.9M2.2 8h1.3M12.5 8h1.3M3.9 12.1l.9-.9M11.2 4.8l.9-.9"/>`)
+	svgPlay         = svgIcon(`<path d="M5 3.2v9.6L12.5 8z" fill="currentColor"/>`)
+	svgStop         = svgIcon(`<rect x="4" y="4" width="8" height="8" rx="1" fill="currentColor"/>`)
 	svgGitDiff      = svgIcon(`<path d="M5 4.2v4.6M2.7 6.5h4.6M2.7 11.5h4.6M10.5 3.5v9M13.5 5.5l-3 2.5 3 2.5"/>`)
 
 	iconSidebar      = uiIcon{sf: "sidebar.left", svg: svgSidebar}
@@ -1414,6 +1421,8 @@ var (
 	iconChevronRight = uiIcon{sf: "chevron.right", svg: svgChevronRight}
 	iconExternal     = uiIcon{sf: "arrow.up.right.square", svg: svgExternal}
 	iconGear         = uiIcon{sf: "gearshape", svg: svgGear}
+	iconPlay         = uiIcon{sf: "play.fill", svg: svgPlay}
+	iconStop         = uiIcon{sf: "stop.fill", svg: svgStop}
 	iconGitDiff      = uiIcon{sf: "plus.forwardslash.minus", svg: svgGitDiff}
 )
 
@@ -1513,6 +1522,7 @@ func (a *app) view() {
 	a.prCreateModal(t)
 	a.daemonUpgradeDialog()
 	a.archiveModal()
+	a.devServerModal()
 	a.dirtyArchiveAlert()
 	a.sshHooksAlert()
 	a.sshPortsModal()

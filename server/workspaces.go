@@ -42,6 +42,8 @@ type TerminalJSON struct {
 	AgentSessionID string                 `json:"agent_session_id,omitempty"`
 	ResumeAgent    string                 `json:"resume_agent,omitempty"`
 	Resumed        bool                   `json:"resumed,omitempty"`
+	DevID          string                 `json:"dev_id,omitempty"`
+	URL            string                 `json:"url,omitempty"`
 }
 
 // WorkspaceJSON 是工作区对外视图。
@@ -96,6 +98,7 @@ func toTerminalJSON(t engine.TerminalInfo) TerminalJSON {
 		AgentState: t.AgentState, ActiveCmd: t.ActiveCmd, DetectedAgent: t.DetectedAgent, StateReason: t.StateReason,
 		StatusKind: t.StatusKind, StatusProgress: t.StatusProgress, SubTasks: t.SubTasks,
 		AgentSessionID: t.AgentSessionID, ResumeAgent: t.ResumeAgent, Resumed: t.Resumed,
+		DevID: t.DevID, URL: t.URL,
 	}
 }
 
@@ -484,6 +487,69 @@ func AddWorkspaceRoutes(mux *http.ServeMux, wm *engine.WorkspaceManager) {
 			return
 		}
 		writeJSON(w, res)
+	})
+
+	mux.HandleFunc("GET "+prefix+"/{wid}/dev-server", func(w http.ResponseWriter, r *http.Request) {
+		ws, ok := workspace(w, r)
+		if !ok {
+			return
+		}
+		info, err := wm.DevServer(ws.ID)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, info)
+	})
+	// 改用户自己的启动命令，没带的字段不动。
+	mux.HandleFunc("PUT "+prefix+"/{wid}/dev-server", func(w http.ResponseWriter, r *http.Request) {
+		ws, ok := workspace(w, r)
+		if !ok {
+			return
+		}
+		var body struct {
+			Command *string `json:"command"`
+			Preview *bool   `json:"preview"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("body 必须为 JSON: %w", err))
+			return
+		}
+		if err := wm.SetDevServer(ws.ID, body.Command, body.Preview); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		info, err := wm.DevServer(ws.ID)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, info)
+	})
+	// 启动：approve 是用户刚看过并同意的命令原文，仓库带来的命令头一次运行时要有。停止就是关掉那个终端。
+	mux.HandleFunc("POST "+prefix+"/{wid}/dev-server", func(w http.ResponseWriter, r *http.Request) {
+		ws, ok := workspace(w, r)
+		if !ok {
+			return
+		}
+		var body struct {
+			ID      string `json:"id"`
+			Approve string `json:"approve"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("body 必须为 JSON: %w", err))
+			return
+		}
+		t, err := wm.StartDevServer(ws.ID, body.ID, body.Approve)
+		if errors.Is(err, engine.ErrDevNeedsApproval) {
+			writeJSONStatus(w, http.StatusConflict, map[string]string{"error": "needs_approval", "message": err.Error()})
+			return
+		}
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, map[string]string{"workspace_id": ws.ID, "terminal_id": t.ID, "title": t.Title})
 	})
 
 	mux.HandleFunc("DELETE "+prefix+"/{wid}/terminals/{tid}", func(w http.ResponseWriter, r *http.Request) {

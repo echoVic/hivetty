@@ -1001,6 +1001,7 @@ func (a *app) closeTerminalTab(sid, tid string) {
 	if sid == "" || tid == "" || tid == "agent" {
 		return
 	}
+	delete(a.devStarting, termKey(sid, tid))
 	if a.skipDial || a.cli == nil {
 		if cur := a.findWorkspace(sid); cur != nil {
 			out := cur.Terminals[:0]
@@ -1045,11 +1046,14 @@ func (a *app) handleTerminalCleanExit(sid, tid string, exitCode int) {
 		}
 		entry.autoClosed = true
 	}
+	s := a.findWorkspace(sid)
+	if tm := terminalByID(s, tid); tm != nil && tm.Role == client.TerminalRoleDev {
+		return // 启动命令自己结束了，留着输出给人看
+	}
 	if tid != "agent" {
 		a.closeTerminalTab(sid, tid)
 		return
 	}
-	s := a.findWorkspace(sid)
 	if s != nil && s.Agent == "shell" && s.Kind == "local" && len(s.Terminals) == 1 && len(a.workspaces) > 1 {
 		a.archiveWorkspaceQuiet(sid)
 	}
@@ -1787,6 +1791,7 @@ func (a *app) terminalPaneIcon(t *ui.Theme, key string, icon uiIcon, size, width
 
 func (a *app) renderPaneReviewControls(t *ui.Theme, wid string, layout func() *workspaceUI, disconnected func() bool) {
 	a.paneReviewPill(t, wid, nil)
+	a.devServerButton(t, wid, disconnected)
 	activePanel := func() *panelTab {
 		if su := layout(); su != nil {
 			if leaf := su.findLeaf(su.focusedPaneID); leaf != nil {
@@ -2182,6 +2187,14 @@ func (a *app) termExitedBar(t *ui.Theme, wid string, entry *termEntry, exitCode 
 		ui.Text(func() string { return fmt.Sprintf(format(), exitCode()) }).Style(style.FontSize(12), style.TextColor(statusColor))
 		ui.Spacer()
 		buttonStyle := style.Of(style.Height(24), style.Radius(radiusSm), style.FontSize(11))
+		if tm := terminalByID(a.findWorkspace(wid), entry.tid); tm != nil && tm.Role == client.TerminalRoleDev {
+			id := tm.DevID
+			ui.PrimaryButton(a.localeText("↻ 重新启动")).Key("term-exit-dev-" + entry.key).Style(buttonStyle).
+				OnClick(onUI(a, func() { a.startDevServer(wid, id, true) }))
+			ui.Button(a.localeText("✕ 关闭标签页")).Key("term-exit-close-" + entry.key).Style(buttonStyle).
+				OnClick(onUI(a, func() { a.closeTerminalTab(wid, entry.tid) }))
+			return
+		}
 		if entry.tid != "agent" {
 			ui.PrimaryButton(a.localeText("↻ 重新打开")).Key("term-exit-reopen-" + entry.key).Style(buttonStyle).
 				OnClick(onUI(a, func() { a.reopenShellTab(wid, entry.tid) }))

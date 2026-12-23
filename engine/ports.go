@@ -4,6 +4,7 @@ import (
 	"context"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,6 +27,7 @@ type processSnapshot struct {
 type termRuntimeMetric struct {
 	detectedAgent string
 	activeCmd     string
+	ports         []int // 这个终端里的进程监听的端口
 }
 
 // collectRuntimeMetrics 单次采集 ps 快照，同时识别前台进程/Agent 与子孙进程监听的 TCP 端口。
@@ -69,6 +71,7 @@ func collectWorkspaceRuntimeMetrics(termPIDs map[string]int) (ports []int, perTe
 	}
 
 	pids := roots
+	owners := make(map[string][]int, len(termPIDs))
 	if snap, ok := snapshotProcesses(); ok {
 		for tid, pid := range termPIDs {
 			if pid <= 0 {
@@ -76,17 +79,35 @@ func collectWorkspaceRuntimeMetrics(termPIDs map[string]int) (ports []int, perTe
 			}
 			ag, cmd := detectActiveProcess([]int{pid}, snap)
 			perTerm[tid] = termRuntimeMetric{detectedAgent: ag, activeCmd: cmd}
+			owners[tid] = collectDescendantPIDs([]int{pid}, snap.children)
 		}
 		if desc := collectDescendantPIDs(roots, snap.children); len(desc) > 0 {
 			pids = desc
 		}
 	}
-	return collectPortsForPIDs(pids), perTerm
+	out := listeningSockets(pids)
+	byPID := parseLsofPortsByPID(out)
+	for tid, owned := range owners {
+		var ports []int
+		for _, pid := range owned {
+			ports = append(ports, byPID[pid]...)
+		}
+		sort.Ints(ports)
+		metric := perTerm[tid]
+		metric.ports = slices.Compact(ports)
+		perTerm[tid] = metric
+	}
+	return parseLsofListeningPorts(out), perTerm
 }
 
 func collectPortsForPIDs(pids []int) []int {
+	return parseLsofListeningPorts(listeningSockets(pids))
+}
+
+// listeningSockets 返回 lsof 列出的、这些进程正在监听的 TCP 端口。
+func listeningSockets(pids []int) string {
 	if len(pids) == 0 {
-		return nil
+		return ""
 	}
 	pidArgs := make([]string, 0, len(pids))
 	for _, p := range pids {
@@ -98,9 +119,9 @@ func collectPortsForPIDs(pids []int) []int {
 	cmd := exec.CommandContext(ctx, "lsof", "-nP", "-a", "-p", strings.Join(pidArgs, ","), "-iTCP", "-sTCP:LISTEN", "-Fpn")
 	out, err := cmd.Output()
 	if err != nil && len(out) == 0 {
-		return nil
+		return ""
 	}
-	return parseLsofListeningPorts(string(out))
+	return string(out)
 }
 
 // collectListeningPorts 查找 rootPIDs 及其全部子孙进程正在监听的 TCP 端口（升序去重）。
@@ -456,28 +477,32 @@ func detectActiveProcess(rootPIDs []int, snap processSnapshot) (detectedAgent, a
 }
 
 func parseLsofListeningPorts(out string) []int {
-	seen := make(map[int]struct{})
 	var ports []int
-	for _, line := range strings.Split(out, "\n") {
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "n") {
-			continue
-		}
-		addr := strings.TrimPrefix(line, "n")
-		colon := strings.LastIndexByte(addr, ':')
-		if colon < 0 || colon+1 >= len(addr) {
-			continue
-		}
-		portStr := addr[colon+1:]
-		port, err := strconv.Atoi(portStr)
-		if err != nil || port <= 0 || port > 65535 {
-			continue
-		}
-		if _, ok := seen[port]; !ok {
-			seen[port] = struct{}{}
-			ports = append(ports, port)
-		}
+	for _, owned := range parseLsofPortsByPID(out) {
+		ports = append(ports, owned...)
 	}
 	sort.Ints(ports)
+	return slices.Compact(ports)
+}
+
+// parseLsofPortsByPID 把 lsof -Fpn 的输出按进程分开：p 行是进程号，跟着的 n 行是它的地址。
+func parseLsofPortsByPID(out string) map[int][]int {
+	ports := map[int][]int{}
+	pid := 0
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if rest, ok := strings.CutPrefix(line, "p"); ok {
+			pid, _ = strconv.Atoi(rest)
+			continue
+		}
+		addr, ok := strings.CutPrefix(line, "n")
+		colon := strings.LastIndexByte(addr, ':')
+		if !ok || colon < 0 {
+			continue
+		}
+		if port, err := strconv.Atoi(addr[colon+1:]); err == nil && port > 0 && port <= 65535 {
+			ports[pid] = append(ports[pid], port)
+		}
+	}
 	return ports
 }

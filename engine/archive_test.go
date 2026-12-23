@@ -78,7 +78,9 @@ func TestPreviewArchiveListsWhatGoesAway(t *testing.T) {
 func TestPreviewArchiveRecognizesMerges(t *testing.T) {
 	// 每种情况都是在「网页上」合并：只有远端的 main 变了，本地要 fetch 才知道。
 	for name, merge := range map[string]func(f *archiveFixture, other string){
-		"普通合并": func(f *archiveFixture, other string) { f.git(other, "merge", "-q", "--no-ff", "--no-edit", "origin/feat/x") },
+		"普通合并": func(f *archiveFixture, other string) {
+			f.git(other, "merge", "-q", "--no-ff", "--no-edit", "origin/feat/x")
+		},
 		"压缩合并": func(f *archiveFixture, other string) {
 			f.git(other, "merge", "-q", "--squash", "origin/feat/x")
 			f.git(other, "commit", "-q", "-m", "squash")
