@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -26,8 +27,9 @@ type ArchivePreview struct {
 	BaseBranch string `json:"base_branch,omitempty"`
 	MergedInto string `json:"merged_into,omitempty"` // Branch 的改动已经在哪条分支里
 	Unmerged   int    `json:"unmerged,omitempty"`    // 没合并时，还有几个提交不在基准分支里
-	Unpushed   int    `json:"unpushed,omitempty"`    // 其中几个从没推送过
+	Unpushed   int    `json:"unpushed,omitempty"`    // 其中几个远端没有，只在这台电脑上
 
+	BaseOf     string `json:"base_of,omitempty"`     // 这个工作区以分支为基准，所以分支不能删
 	KeptBranch string `json:"kept_branch,omitempty"` // Worktree 里检出的是别的分支，它会留下
 	Orphans    int    `json:"orphans,omitempty"`     // 不在任何分支上的提交，归档后找不回来
 
@@ -52,7 +54,7 @@ type ArchiveResult struct {
 var ErrBranchMoved = errors.New("分支刚刚有了新的提交，请重新确认后再归档")
 
 // PreviewArchive 查出归档 wid 会删掉什么。fetch 为真时先从远端获取最新提交，刚在网页上合并的 PR 才认得出来。
-func (m *WorkspaceManager) PreviewArchive(ctx context.Context, wid string, fetch bool) (ArchivePreview, error) {
+func (m *WorkspaceManager) PreviewArchive(ctx context.Context, wid string, fetch bool) (p ArchivePreview, err error) {
 	s, err := m.Get(wid)
 	if err != nil {
 		return ArchivePreview{}, err
@@ -64,7 +66,7 @@ func (m *WorkspaceManager) PreviewArchive(ctx context.Context, wid string, fetch
 	if wsOrch == nil {
 		wsOrch = m.orch
 	}
-	p := ArchivePreview{Dir: s.Dir, BaseBranch: s.BaseBranch}
+	p = ArchivePreview{Dir: s.Dir, BaseBranch: s.BaseBranch}
 	if p.BaseBranch == "" {
 		p.BaseBranch = wsOrch.DefaultBranch()
 	}
@@ -80,8 +82,13 @@ func (m *WorkspaceManager) PreviewArchive(ctx context.Context, wid string, fetch
 			p.Working++
 		}
 	}
-	if out, err := gitOutput(s.Dir, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "--no-empty-directory", "-z"); err == nil {
-		for _, name := range strings.Split(out, "\x00") {
+	ignored := make(chan string, 1) // 装满依赖的目录列起来慢，和后面的一起跑
+	go func() {
+		out, _ := gitOutput(s.Dir, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "--no-empty-directory", "-z")
+		ignored <- out
+	}()
+	defer func() {
+		for _, name := range strings.Split(<-ignored, "\x00") {
 			if name == "" {
 				continue
 			}
@@ -90,9 +97,10 @@ func (m *WorkspaceManager) PreviewArchive(ctx context.Context, wid string, fetch
 				p.Ignored = append(p.Ignored, name)
 			}
 		}
-	}
+	}()
+	remote := ""
 	if fetch {
-		if _, err := FetchForBase(ctx, wsOrch.repoDir, p.BaseBranch); err != nil {
+		if remote, err = FetchForBase(ctx, wsOrch.repoDir, p.BaseBranch); err != nil {
 			p.FetchError = err.Error()
 		}
 	}
@@ -105,7 +113,10 @@ func (m *WorkspaceManager) PreviewArchive(ctx context.Context, wid string, fetch
 		p.KeptBranch = current
 	}
 	head, err := gitOutput(s.Dir, "rev-parse", "--verify", "--quiet", "refs/heads/"+s.Branch+"^{commit}")
-	if s.Branch == "" || err != nil || s.Branch == p.BaseBranch {
+	if s.Branch == "" || err != nil || s.Branch == p.BaseBranch || s.Branch == wsOrch.DefaultBranch() {
+		return p, nil
+	}
+	if p.BaseOf = m.basedOn(s); p.BaseOf != "" {
 		return p, nil
 	}
 	if current != s.Branch {
@@ -122,8 +133,30 @@ func (m *WorkspaceManager) PreviewArchive(ctx context.Context, wid string, fetch
 	if p.MergedInto = mergedInto(ctx, s.Dir, head, targets); p.MergedInto == "" {
 		p.Unmerged = countCommits(s.Dir, append([]string{head, "--not"}, targets...)...)
 		p.Unpushed = countCommits(s.Dir, head, "--not", "--remotes")
+		if fetch && p.FetchError == "" && p.Unpushed < p.Unmerged {
+			gone, err := goneRemoteBranches(ctx, s.Dir, remote, s.Branch)
+			if err != nil {
+				p.FetchError = err.Error()
+			} else if len(gone) > 0 {
+				args := []string{head, "--not"}
+				for _, ref := range gone {
+					args = append(args, "--exclude="+ref)
+				}
+				p.Unpushed = countCommits(s.Dir, append(args, "--remotes")...)
+			}
+		}
 	}
 	return p, nil
+}
+
+// basedOn 返回以 s 的分支为基准的另一个工作区的名字。分支删了，那个工作区的 Diff 就没有可以比的了。
+func (m *WorkspaceManager) basedOn(s *Workspace) string {
+	for _, o := range m.List() {
+		if o.ID != s.ID && s.Branch != "" && o.BaseBranch == s.Branch && o.RepoRoot == s.RepoRoot {
+			return o.Info().Name
+		}
+	}
+	return ""
 }
 
 func countCommits(dir string, args ...string) int {
@@ -135,58 +168,158 @@ func countCommits(dir string, args ...string) int {
 	return n
 }
 
-// mergeTargets 列出算「已合并」时要看的分支：基准分支、默认分支，以及它们在远端的样子。
+// mergeTargets 列出算「已合并」时要看的分支：基准分支、默认分支，以及它们在远端的样子，都是完整的引用名。
+// self 自己推送到远端的那条不算：推送过不等于合并了。
 func mergeTargets(dir, base, def, self string) []string {
-	var out []string
-	seen := map[string]bool{"": true, self: true}
-	add := func(ref string) {
-		if seen[ref] {
-			return
+	upstream := map[string]string{} // 仓库里所有的分支，和本地分支设的 upstream
+	refs, _ := gitOutput(dir, "for-each-ref", "--format=%(refname) %(upstream)", "refs/heads/", "refs/remotes/")
+	for _, line := range strings.Split(refs, "\n") {
+		ref, up, _ := strings.Cut(line, " ")
+		upstream[ref] = up
+	}
+	remotes, _ := gitOutput(dir, "remote")
+	remoteBranch := func(ref string) string { // refs/remotes/origin/main 返回 main
+		for _, name := range strings.Fields(remotes) {
+			if b, ok := strings.CutPrefix(ref, remoteRefs+name+"/"); ok {
+				return b
+			}
 		}
-		seen[ref] = true
-		if _, err := gitOutput(dir, "rev-parse", "--verify", "--quiet", "--end-of-options", ref+"^{commit}"); err == nil {
+		return ""
+	}
+	var out []string
+	add := func(ref string) {
+		if _, ok := upstream[ref]; ok && ref != localRefs+self && remoteBranch(ref) != self && !slices.Contains(out, ref) {
 			out = append(out, ref)
 		}
 	}
-	for _, b := range []string{base, BaseBranchName(dir, base), def} {
-		add(b)
-		add(CompareUpstream(dir, b).Upstream)
+	addBranch := func(b string) {
+		up, ok := upstream[localRefs+b]
+		if !ok {
+			add(remoteRefs + b)
+			return
+		}
+		add(localRefs + b)
+		if !strings.HasPrefix(up, remoteRefs) {
+			up = remoteRefs + "origin/" + b
+		}
+		add(up)
 	}
+	addBranch(base)
+	if _, local := upstream[localRefs+base]; !local {
+		if b := remoteBranch(remoteRefs + base); b != "" {
+			addBranch(b)
+		} else if _, err := gitOutput(dir, "rev-parse", "--verify", "--quiet", "--end-of-options", base+"^{commit}"); err == nil {
+			out = append(out, base) // 基准是标签或者某个提交
+		}
+	}
+	addBranch(def)
 	return out
 }
+
+const localRefs, remoteRefs = "refs/heads/", "refs/remotes/"
 
 // mergedInto 找出 head 的改动已经进了 targets 里的哪一条，都没有则为空。
 // 除了普通合并，也认得 GitHub 上的 Squash and merge 和 Rebase and merge。
 func mergedInto(ctx context.Context, dir, head string, targets []string) string {
+	short := func(ref string) string {
+		return strings.TrimPrefix(strings.TrimPrefix(ref, localRefs), remoteRefs)
+	}
 	for _, target := range targets {
 		if _, err := gitOutput(dir, "merge-base", "--is-ancestor", head, target); err == nil {
-			return target
+			return short(target)
+		}
+	}
+	// 本地 main 落后于 origin/main 时，只用比 origin/main。
+	if len(targets) > 1 {
+		if out, err := gitOutput(dir, append([]string{"merge-base", "--independent"}, targets...)...); err == nil {
+			tips := strings.Fields(out)
+			targets = slices.DeleteFunc(slices.Clone(targets), func(ref string) bool {
+				tip, err := gitOutput(dir, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
+				i := slices.Index(tips, tip)
+				if i >= 0 {
+					tips = slices.Delete(tips, i, i+1)
+				}
+				return err == nil && i < 0
+			})
 		}
 	}
 	// 落后很多的分支比对起来慢，超时就当没合并。
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	for _, target := range targets {
-		// 分支里有合并提交时，解决冲突的改动不在 git cherry 的比对里，只能拿总的改动去比。
+		// 分支里有合并提交时，解决冲突的改动不在逐个提交的比对里，只能拿总的改动去比。
 		linear := countCommits(dir, "--merges", head, "--not", target) == 0
-		if linear && samePatches(ctx, dir, nil, target, head) || squashMerged(ctx, dir, target, head) {
-			return target
+		if linear && samePatches(ctx, dir, nil, target, head) {
+			return short(target)
+		}
+		// 只有一个提交时，总的改动就是它，刚才已经比过了。
+		if linear && countCommits(dir, head, "--not", target) == 1 {
+			continue
+		}
+		if squashMerged(ctx, dir, target, head) {
+			return short(target)
 		}
 	}
 	return ""
 }
 
-// samePatches 报告 head 独有的每个提交是不是都有一个改动相同的提交在 target 里。
+// samePatches 报告 head 独有的每个提交是不是都有一个改动一模一样的提交在 target 里。
+// git 找相同改动时不看空白，只改了缩进的提交也会被当成已经有了，所以找出来以后再逐字比一遍。
 func samePatches(ctx context.Context, dir string, env []string, target, head string) bool {
-	cmd := exec.CommandContext(ctx, "git", "-C", dir, "cherry", target, head)
-	cmd.Env = append(append(os.Environ(), "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0"), env...)
-	out, err := cmd.Output()
-	lines := strings.Fields(strings.ReplaceAll(string(out), "\n", " "))
-	if err != nil || len(lines) == 0 {
+	git := func(stdin string, args ...string) (string, bool) {
+		cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+		cmd.Env = append(append(os.Environ(), "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0"), env...)
+		cmd.Stdin = strings.NewReader(stdin)
+		out, err := cmd.Output()
+		return string(out), err == nil
+	}
+	// 每行一个提交，在另一边有相同改动的以 = 开头。
+	marked := func(side string) (same []string, all bool) {
+		out, ok := git("", "rev-list", "--no-merges", "--cherry-mark", side, head+"..."+target)
+		lines := strings.Fields(out)
+		for _, line := range lines {
+			if commit, found := strings.CutPrefix(line, "="); found {
+				same = append(same, commit)
+			}
+		}
+		return same, ok && len(same) > 0 && len(same) == len(lines)
+	}
+	// 没有改动的提交算不出 id，不会出现在结果里。
+	patchIDs := func(commits []string) (map[string]string, bool) {
+		patches, ok := git(strings.Join(commits, "\n")+"\n", "diff-tree", "--stdin", "--root", "-r", "-p", "--full-index",
+			"--no-color", "--no-renames", "--no-ext-diff", "--no-textconv")
+		if !ok {
+			return nil, false
+		}
+		out, ok := git(patches, "patch-id", "--verbatim") // git 2.39 才有；更旧的一律当没合并
+		ids := map[string]string{}
+		for _, line := range strings.Split(out, "\n") {
+			if id, commit, found := strings.Cut(line, " "); found {
+				ids[commit] = id
+			}
+		}
+		return ids, ok
+	}
+
+	mine, all := marked("--left-only")
+	if !all {
 		return false
 	}
-	for i := 0; i < len(lines); i += 2 {
-		if lines[i] != "-" {
+	theirs, _ := marked("--right-only")
+	want, ok := patchIDs(mine)
+	if !ok || len(want) != len(mine) {
+		return false
+	}
+	have, ok := patchIDs(theirs)
+	if !ok {
+		return false
+	}
+	known := map[string]bool{}
+	for _, id := range have {
+		known[id] = true
+	}
+	for _, id := range want {
+		if !known[id] {
 			return false
 		}
 	}

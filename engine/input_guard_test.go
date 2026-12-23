@@ -116,3 +116,45 @@ func TestAnsweredDialogIsNoLongerBlocked(t *testing.T) {
 		t.Fatalf("回答以后应能发消息: %v", err)
 	}
 }
+
+// 普通程序问的 [y/N] 回答完以后，问题还留在屏幕上，但已经不在等人了。
+func TestAnsweredYesNoPromptIsNoLongerBlocked(t *testing.T) {
+	if err := vtscreen.Register(); err != nil {
+		t.Skipf("libghostty-vt 不可用: %v", err)
+	}
+	defer pty.SetScreenFactory(nil)
+	m := newWorkspaceTestManager(t, newGitRepoForSessions(t), Agent{Name: "shell", Bin: "/bin/sh"})
+	w, err := m.Create(CreateWorkspaceRequest{Agent: "shell", Kind: WorkspaceKindLocal, Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Input(w.ID, "", InputRequest{Data: `printf 'Proceed? [y/%s] ' N; read a; echo installed`, Submit: true}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 5*time.Second, "在等回答", func() bool { return w.Info().AgentState == AgentStateBlocked })
+	if err := m.Input(w.ID, "", InputRequest{Data: "message", Submit: true}); !isBusy(err) {
+		t.Fatalf("还在等回答，不该发: %v", err)
+	}
+	if err := m.Input(w.ID, "", InputRequest{Data: "y", Submit: true, Force: true}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 5*time.Second, "回答以后不再拦着", func() bool { return m.Input(w.ID, "", InputRequest{Data: "echo next", Submit: true}) == nil })
+	if screen, _ := m.ScreenText(w.ID, "", 50); !strings.Contains(screen, "[y/N]") {
+		t.Fatalf("问题应该还在屏幕上，否则没测到: %q", screen)
+	}
+}
+
+func TestPromptAnswered(t *testing.T) {
+	for text, want := range map[string]bool{
+		"proceed? [y/n] ":                  false,
+		"proceed? [y/n]: y":                false, // 还没回车
+		"proceed? [y/n]\n> ":               false,
+		"proceed? [y/n] y\n":               true,
+		"proceed? [y/n] \ninstalled\n$ ":   true,
+		"one [y/n] y\nagain, sure? [y/n] ": false,
+	} {
+		if got := promptAnswered(text, "[y/n]"); got != want {
+			t.Errorf("%q: %v", text, got)
+		}
+	}
+}

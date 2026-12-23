@@ -24,9 +24,11 @@ func TestArchiveMergedWorkspace(t *testing.T) {
 	defer srv.Close()
 	c := New(srv.URL)
 	for name, bad := range map[string]ArchivePreview{
-		"没合并":   {Branch: "feat/x", Head: "abc", BaseBranch: "main", Unmerged: 2},
-		"没有分支":  {KeptBranch: "other"},
-		"有没提交的": {Branch: "feat/x", Head: "abc", MergedInto: "main", Dirty: []string{"a"}},
+		"没合并":    {Branch: "feat/x", Head: "abc", BaseBranch: "main", Unmerged: 2},
+		"没有分支":   {KeptBranch: "other"},
+		"有游离提交":  {Branch: "feat/x", Head: "abc", MergedInto: "main", Orphans: 1},
+		"是别人的基准": {BaseOf: "b"},
+		"有没提交的":  {Branch: "feat/x", Head: "abc", MergedInto: "main", Dirty: []string{"a"}},
 	} {
 		p = bad
 		if _, err := c.ArchiveMergedWorkspace("w1"); err == nil || len(deletes) != 0 {

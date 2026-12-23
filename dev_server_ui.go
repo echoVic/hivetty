@@ -194,6 +194,26 @@ func (d *devDialog) unchanged() bool {
 	return d.cmd.ID != "" && d.cmd.Source != "detected" && strings.TrimSpace(d.text) == d.cmd.Shown
 }
 
+// wholeCommand 是单行输入框里显示不全的仓库命令，改成完整列出来：用户点头的必须是看得到的全部内容。
+func (d *devDialog) wholeCommand() string {
+	if d.cmd.Source != "repo" || !d.unchanged() || !strings.Contains(d.cmd.Shown, "\n") && cellWidth(d.cmd.Shown) <= 50 {
+		return ""
+	}
+	return d.cmd.Shown
+}
+
+// cellWidth 是文字在等宽字体里占几格，中日韩文字算两格。
+func cellWidth(s string) int {
+	n := 0
+	for _, r := range s {
+		n++
+		if r >= 0x1100 {
+			n++
+		}
+	}
+	return n
+}
+
 func (d *devDialog) canSubmit() bool {
 	return !d.busy && (strings.TrimSpace(d.text) != "" || d.cmd.Source == "user")
 }
@@ -343,9 +363,21 @@ func (a *app) devServerModal() {
 		})
 		ui.Column().Style(style.Width(style.Fill), style.Padding(14, 18, 14, 18), style.Gap(10)).Children(func() {
 			reactiveField(a.localeText("启动命令"), func(caption ui.Element) {
-				ui.TextInput(text).Placeholder("pnpm dev").OnChange(onUI(a, func() {})).OnSubmit(onUI(a, a.submitDevDialog)).
-					Key("dev-command").AutoFocus().LabelledBy(caption).
-					Style(style.Width(style.Fill), style.Font(func() string { a.observe(); return a.codeFontFamily() }), style.FontSize(12))
+				ui.Show(func() bool { a.observe(); return a.devDialog.wholeCommand() != "" }, func() {
+					ui.ScrollView().Key("dev-whole-command").Style(style.MaxHeight(220), style.Width(style.Fill), style.Padding(8, 10, 8, 10), style.Radius(6),
+						style.Background(func() style.Color { a.observe(); return style.Hex(a.dialogPalette().SidebarBg) })).
+						Role(ui.RoleGroup).LabelledBy(caption).Children(func() {
+						ui.Text(func() string { a.observe(); return a.devDialog.wholeCommand() }).
+							Style(style.Width(style.Fill), style.Font(func() string { a.observe(); return a.codeFontFamily() }), style.FontSize(12), style.LineHeight(1.45))
+					})
+					ui.Row().Style(style.Width(style.Fill)).Children(func() {
+						ui.Button(a.localeText("换成自己的命令")).Key("dev-own-command").OnClick(onUI(a, func() { a.devDialog.text = "" }))
+					})
+				}, func() {
+					ui.TextInput(text).Placeholder("pnpm dev").OnChange(onUI(a, func() {})).OnSubmit(onUI(a, a.submitDevDialog)).
+						Key("dev-command").AutoFocus().LabelledBy(caption).
+						Style(style.Width(style.Fill), style.Font(func() string { a.observe(); return a.codeFontFamily() }), style.FontSize(12))
+				})
 				ui.Text(func() string { a.observe(); return a.devCommandNote() }).
 					Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted), style.Width(style.Fill))
 			})

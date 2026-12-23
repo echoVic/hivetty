@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/echoVic/hivetty/engine/pty"
 )
@@ -35,7 +36,20 @@ func (su worktreeSetup) listing() string {
 	for i, c := range su.Cmds {
 		fmt.Fprintf(&b, "  %d. %s\n", i+1, strings.ReplaceAll(visibleCommand(c), "\n", "\n     "))
 	}
-	return strings.TrimRight(b.String(), "\n")
+	out := strings.TrimRight(b.String(), "\n")
+	if n := screenLines(out); n > 15 {
+		out += "\n" + fmt.Sprintf(bilingual("（一共 %d 行，先往上翻，从头看完再决定）", "(%d lines in total: scroll up and read them from the top first)"), n)
+	}
+	return out
+}
+
+// screenLines 估计文字在 80 列的终端里占几行。
+func screenLines(text string) int {
+	n := 0
+	for _, line := range strings.Split(text, "\n") {
+		n += 1 + max(0, utf8.RuneCountInString(line)-1)/80
+	}
+	return n
 }
 
 // AnswerSetup 替用户在终端里回答「要不要运行 setup」。seq 对不上说明那个问题已经过去了。
@@ -126,18 +140,55 @@ func worktreeSetupScript(plainShell bool) string {
 // shellSingleQuoted 让文字能放进脚本里已经写好的一对单引号中间。
 func shellSingleQuoted(s string) string { return strings.ReplaceAll(s, "'", `'\''`) }
 
-// visibleCommand 把命令里看不见的字符写成 \u 的样子：要用户点头的内容必须原样看得到，
-// 不能靠转义序列或双向文字控制符藏起来。
+// visibleCommand 把命令写成看得全的样子：要用户点头的内容必须原样看得到，不能靠转义序列、双向文字控制符
+// 藏起来，也不能用一大片空白挤到视线外面。看不见的字符写成 \u 的样子，大片空白写成 ⏎×行数、␣×个数。
 func visibleCommand(cmd string) string {
 	var b strings.Builder
-	for _, r := range cmd {
-		if r != '\n' && r != '\t' && (unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == unicode.ReplacementChar) {
-			fmt.Fprintf(&b, "\\u%04x", r)
+	runes := []rune(cmd)
+	for i := 0; i < len(runes); {
+		end := i
+		for end < len(runes) && strings.ContainsRune(" \t\n", runes[end]) {
+			end++
+		}
+		if end > i {
+			b.WriteString(visibleBlank(string(runes[i:end])))
+			i = end
 			continue
 		}
-		b.WriteRune(r)
+		r := runes[i]
+		if unicode.IsControl(r) || unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) || r == unicode.ReplacementChar || strings.ContainsRune(blankRunes, r) {
+			fmt.Fprintf(&b, "\\u%04x", r)
+		} else {
+			b.WriteRune(r)
+		}
+		i++
 	}
 	return b.String()
+}
+
+// blankRunes 是不算空白、但画出来什么都没有的字符：空的盲文和几个韩文填充字符。
+const blankRunes = "\u2800\u115f\u1160\u3164\uffa0"
+
+// visibleBlank 原样返回正常的缩进和空行，太大片的换成记号。
+func visibleBlank(blank string) string {
+	const maxLines, maxSpaces = 2, 16
+	lines := strings.Count(blank, "\n")
+	spaces := len(blank) - lines
+	if lines <= maxLines && spaces <= maxSpaces {
+		return blank
+	}
+	var marks []string
+	if lines > maxLines {
+		marks = append(marks, fmt.Sprintf("⏎×%d", lines))
+	}
+	if spaces > maxSpaces {
+		marks = append(marks, fmt.Sprintf("␣×%d", spaces))
+	}
+	end := " "
+	if lines > 0 {
+		end = "\n"
+	}
+	return " " + strings.Join(marks, " ") + end
 }
 
 // wrapWithSetup 把 Agent 的启动命令包成「先 setup 再启动」。plainShell 时 argv 不用，跑完进交互式 shell。
@@ -190,6 +241,14 @@ func (w *Workspace) setupProgress(t *WorkspaceTerminal) pty.SetupProgress {
 		return pty.SetupProgress{}
 	}
 	sp := t.PTY.Setup()
+	if sp.Phase == pty.SetupAsking || sp.Phase == pty.SetupRunning {
+		w.mu.Lock()
+		has := w.setup != nil
+		w.mu.Unlock()
+		if !has { // 没有要跑的 setup，标记是终端里别的程序打印的
+			return pty.SetupProgress{}
+		}
+	}
 	if sp.Phase == pty.SetupFailed && t.PTY.LastInputAt().After(sp.At) {
 		return pty.SetupProgress{}
 	}

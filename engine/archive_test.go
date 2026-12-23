@@ -177,3 +177,126 @@ func TestPreviewArchiveWithOtherCheckout(t *testing.T) {
 		t.Fatalf("不在分支上的提交应提醒: %+v", p)
 	}
 }
+
+// cloneAgain 克隆一份远端仓库，用来在「网页上」合并。
+func (f *archiveFixture) cloneAgain() string {
+	f.t.Helper()
+	other := filepath.Join(f.t.TempDir(), "other")
+	f.git(f.clone, "clone", "-q", f.git(f.clone, "remote", "get-url", "origin"), other)
+	return other
+}
+
+func (f *archiveFixture) squashOnRemote() {
+	f.t.Helper()
+	f.git(f.w.Dir, "push", "-q", "origin", "feat/x")
+	other := f.cloneAgain()
+	f.git(other, "merge", "-q", "--squash", "origin/feat/x")
+	f.git(other, "commit", "-q", "-m", "squash")
+	f.git(other, "push", "-q", "origin", "main")
+}
+
+func TestPreviewArchiveKeepsUnmergedLookalikes(t *testing.T) {
+	t.Run("合并之后只改了缩进", func(t *testing.T) {
+		f := newArchiveFixture(t)
+		f.commit("a.py", "if x:\n    run()\n    return 1\n")
+		f.squashOnRemote()
+		if p := f.preview(true); p.MergedInto != "origin/main" {
+			t.Fatalf("压缩合并应认得出来: %+v", p)
+		}
+		f.commit("a.py", "if x:\n    run()\nreturn 1\n")
+		if p := f.preview(true); p.MergedInto != "" || p.Unmerged == 0 {
+			t.Fatalf("改缩进的提交还没合并: %+v", p)
+		}
+	})
+	t.Run("二进制文件内容不同", func(t *testing.T) {
+		f := newArchiveFixture(t)
+		f.commit("a.bin", "\x00\x01one")
+		f.squashOnRemote()
+		if p := f.preview(true); p.MergedInto != "origin/main" {
+			t.Fatalf("压缩合并应认得出来: %+v", p)
+		}
+		f.commit("a.bin", "\x00\x01two")
+		if p := f.preview(true); p.MergedInto != "" {
+			t.Fatalf("新的内容还没合并: %+v", p)
+		}
+	})
+	t.Run("改了又改回去", func(t *testing.T) {
+		f := newArchiveFixture(t)
+		f.commit("a.txt", "a")
+		f.git(f.w.Dir, "rm", "-q", "a.txt")
+		f.git(f.w.Dir, "commit", "-q", "-m", "undo")
+		f.git(f.clone, "commit", "-q", "--allow-empty", "-m", "trigger ci")
+		if p := f.preview(false); p.MergedInto != "" || p.Unmerged != 2 {
+			t.Fatalf("main 里没有这两个提交: %+v", p)
+		}
+	})
+	t.Run("只是推送到自己的远端分支", func(t *testing.T) {
+		f := newArchiveFixture(t)
+		f.git(f.clone, "branch", "feat/y")
+		f.git(f.clone, "push", "-q", "origin", "feat/y")
+		f.git(f.clone, "branch", "-D", "feat/y")
+		w, err := f.m.Create(CreateWorkspaceRequest{Agent: "cat", Kind: WorkspaceKindWorktree, Dir: f.clone, Branch: "feat/y", BaseBranch: "origin/feat/y"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.w = w
+		f.commit("y.txt", "y")
+		f.git(w.Dir, "push", "-q", "origin", "feat/y")
+		if p := f.preview(true); p.Branch != "feat/y" || p.MergedInto != "" || p.Unmerged != 1 || p.Unpushed != 0 {
+			t.Fatalf("推送过不等于合并了: %+v", p)
+		}
+	})
+}
+
+func TestPreviewArchiveNoticesDeletedRemoteBranch(t *testing.T) {
+	f := newArchiveFixture(t)
+	f.commit("a.txt", "a")
+	f.git(f.w.Dir, "push", "-q", "origin", "feat/x")
+	if p := f.preview(true); p.Unmerged != 1 || p.Unpushed != 0 || p.FetchError != "" {
+		t.Fatalf("远端有备份: %+v", p)
+	}
+	f.git(f.cloneAgain(), "push", "-q", "origin", "--delete", "feat/x") // PR 没合并就关了，远端分支也删了
+	if p := f.preview(true); p.Unmerged != 1 || p.Unpushed != 1 {
+		t.Fatalf("远端已经没有这条分支，提交只在本机: %+v", p)
+	}
+	if f.git(f.clone, "rev-parse", "origin/feat/x") == "" {
+		t.Fatal("预览不该清掉本地记着的远端分支")
+	}
+}
+
+func TestArchiveKeepsBranchesOthersNeed(t *testing.T) {
+	f := newArchiveFixture(t)
+	head := f.preview(false).Head
+	if _, err := f.m.Create(CreateWorkspaceRequest{Name: "叠在上面", Agent: "cat", Kind: WorkspaceKindWorktree, Dir: f.clone, Branch: "feat/top", BaseBranch: "feat/x"}); err != nil {
+		t.Fatal(err)
+	}
+	if p := f.preview(false); p.Branch != "" || p.BaseOf != "叠在上面" {
+		t.Fatalf("别的工作区以它为基准，不该说能删: %+v", p)
+	}
+	if _, err := f.m.ArchiveWith(f.w.ID, ArchiveOptions{DeleteBranchAt: head}); err == nil || !strings.Contains(err.Error(), "叠在上面") {
+		t.Fatalf("应拒绝并说明是谁在用: %v", err)
+	}
+	if _, err := os.Stat(f.w.Dir); err != nil {
+		t.Fatal(err)
+	}
+	// 默认分支从来不提删除。
+	f.git(f.clone, "checkout", "-q", "--detach")
+	f.git(f.w.Dir, "checkout", "-q", "main")
+	f.w.Branch, f.w.BaseBranch = "main", "origin/main"
+	if p := f.preview(false); p.Branch != "" {
+		t.Fatalf("不该提议删除默认分支: %+v", p)
+	}
+}
+
+func TestDirtyFilesIgnoresUserStatusConfig(t *testing.T) {
+	f := newArchiveFixture(t)
+	f.git(f.clone, "config", "status.showUntrackedFiles", "no")
+	writeFile(t, filepath.Join(f.w.Dir, "new-work.go"), "package x")
+	if p := f.preview(false); len(p.Dirty) != 1 {
+		t.Fatalf("没加进 git 的新文件也会跟着目录删掉，应列出来: %+v", p)
+	}
+	var dirty *DirtyWorktreeError
+	if err := f.m.Archive(f.w.ID); !errors.As(err, &dirty) {
+		t.Fatalf("应拒绝归档: %v", err)
+	}
+}

@@ -192,6 +192,9 @@ func (a *app) archiveLines() []archiveLine {
 	if p.KeptBranch != "" {
 		out = append(out, archiveLine{text: trf("分支 %s 会保留", p.KeptBranch)})
 	}
+	if p.BaseOf != "" {
+		out = append(out, archiveLine{text: trf("分支会保留：工作区「%s」以它为基准", p.BaseOf)})
+	}
 	return out
 }
 
@@ -205,11 +208,11 @@ func (a *app) archiveBranchNote() (text string, warn bool) {
 	case p.MergedInto != "":
 		return trf("里面的提交都已经在 %s 里", p.MergedInto), false
 	case p.Unpushed > 0 && d.deleteBranch:
-		return trf("%d 个提交还没合并到 %s，其中 %d 个没推送过，删掉就找不回来", p.Unmerged, p.BaseBranch, p.Unpushed), true
+		return trf("%d 个提交还没合并到 %s，其中 %d 个只在这台电脑上，删掉就找不回来", p.Unmerged, p.BaseBranch, p.Unpushed), true
 	case p.Unpushed > 0:
-		text = trf("%d 个提交还没合并到 %s，其中 %d 个没推送过", p.Unmerged, p.BaseBranch, p.Unpushed)
+		text = trf("%d 个提交还没合并到 %s，其中 %d 个只在这台电脑上", p.Unmerged, p.BaseBranch, p.Unpushed)
 	default:
-		text = trf("%d 个提交还没合并到 %s，远端有备份", p.Unmerged, p.BaseBranch)
+		text = trf("%d 个提交还没合并到 %s，都推送过", p.Unmerged, p.BaseBranch)
 	}
 	if d.checking {
 		text += tr(" · 正在看远端合并了没有…")

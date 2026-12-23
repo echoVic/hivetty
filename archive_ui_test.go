@@ -108,7 +108,7 @@ func TestArchiveDialogChecksRemoteForUnmergedBranch(t *testing.T) {
 	a, tt := d.app(t)
 	a.requestArchive("s-2")
 	waitUI(t, tt, "弹窗", func() bool { return a.archive.open })
-	if a.archive.deleteBranch || !tt.HasText("3 个提交还没合并到 main，其中 1 个没推送过 · 正在看远端合并了没有…") || !tt.HasText("结束 2 个终端，其中 1 个 Agent 还在干活") {
+	if a.archive.deleteBranch || !tt.HasText("3 个提交还没合并到 main，其中 1 个只在这台电脑上 · 正在看远端合并了没有…") || !tt.HasText("结束 2 个终端，其中 1 个 Agent 还在干活") {
 		t.Fatalf("没合并的分支默认留着，并说清楚: %q", tt.Texts())
 	}
 	saveShot(t, tt, "archive-unmerged")
@@ -126,7 +126,7 @@ func TestArchiveDialogChecksRemoteForUnmergedBranch(t *testing.T) {
 		if err := tt.Click("同时删除分支 feat/login"); err != nil {
 			t.Fatal(err)
 		}
-		if a.archive.deleteBranch && !tt.HasText("3 个提交还没合并到 main，其中 1 个没推送过，删掉就找不回来") {
+		if a.archive.deleteBranch && !tt.HasText("3 个提交还没合并到 main，其中 1 个只在这台电脑上，删掉就找不回来") {
 			t.Fatalf("要删没推送过的提交应警告: %q", tt.Texts())
 		}
 		if a.archive.deleteBranch {
@@ -178,5 +178,15 @@ func TestArchiveSkipsDialogForLocalWorkspace(t *testing.T) {
 	waitUI(t, tt, "关闭", func() bool { return a.findWorkspace("s-1") == nil })
 	if a.archive.open {
 		t.Fatal("本地目录不删东西，不用确认")
+	}
+}
+
+func TestArchiveDialogNamesWorkspaceNeedingBranch(t *testing.T) {
+	d := &archiveDaemon{local: client.ArchivePreview{Dir: "/tmp/wt-login", Terminals: 1, BaseOf: "叠在上面"}}
+	a, tt := d.app(t)
+	a.requestArchive("s-2")
+	waitUI(t, tt, "归档弹窗", func() bool { return a.archive.open })
+	if !tt.HasText("分支会保留：工作区「叠在上面」以它为基准") || a.archive.deleteBranch {
+		t.Fatalf("应说明分支为什么留着: %q", tt.Texts())
 	}
 }

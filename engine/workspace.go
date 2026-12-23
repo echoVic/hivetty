@@ -1072,14 +1072,18 @@ func (m *WorkspaceManager) ApplyHookEvent(ev HookEvent) (bool, error) {
 var (
 	ansiRe = regexp.MustCompile(`\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][A-Za-z0-9]|\x1b[=>78DEHMc]`)
 
-	blockedRules = []struct{ match, reason string }{
-		{"do you want to proceed?", "等待权限确认"},
-		{"(y/n)", "等待是否确认"},
-		{"[y/n]", "等待是否确认"},
-		{"yes, i trust this folder", "等待信任目录确认"},
-		{"❯ 1. yes", "等待在选项中确认"},
-		{"allow once", "等待授权确认"},
-		{"press enter to continue", "等待按回车继续"},
+	// inline 的问题在同一行里等回答，回答完还留在屏幕上。
+	blockedRules = []struct {
+		match, reason string
+		inline        bool
+	}{
+		{"do you want to proceed?", "等待权限确认", false},
+		{"(y/n)", "等待是否确认", true},
+		{"[y/n]", "等待是否确认", true},
+		{"yes, i trust this folder", "等待信任目录确认", false},
+		{"❯ 1. yes", "等待在选项中确认", false},
+		{"allow once", "等待授权确认", false},
+		{"press enter to continue", "等待按回车继续", true},
 	}
 )
 
@@ -1142,11 +1146,13 @@ func osc7501Reason(ps ProgramStatus) StateReason {
 }
 
 // blockedOnScreen 从屏幕末尾几行的文字猜终端是不是在等人回答。
-func blockedOnScreen(t *WorkspaceTerminal, now time.Time) (StateReason, bool) {
+// lineByLine 表示里面跑的是逐行输出的普通程序，不是整屏重画的 Agent。
+func blockedOnScreen(t *WorkspaceTerminal, now time.Time, lineByLine bool) (StateReason, bool) {
+	raw := strings.ToLower(stripANSI(t.PTY.Tail(2048)))
 	var lines []string
-	for _, l := range strings.Split(stripANSI(t.PTY.Tail(2048)), "\n") {
+	for _, l := range strings.Split(raw, "\n") {
 		if tr := strings.TrimSpace(l); tr != "" {
-			lines = append(lines, strings.ToLower(tr))
+			lines = append(lines, tr)
 		}
 	}
 	if len(lines) > 6 {
@@ -1159,10 +1165,23 @@ func blockedOnScreen(t *WorkspaceTerminal, now time.Time) (StateReason, bool) {
 			if screen, ok := currentScreen(t); ok && !strings.Contains(screen, r.match) {
 				continue
 			}
+			if lineByLine && r.inline && promptAnswered(raw, r.match) {
+				continue
+			}
 			return StateReason{Source: "heuristic", Rule: r.match, Detail: "疑似" + r.reason, At: now}, true
 		}
 	}
 	return StateReason{}, false
+}
+
+// promptAnswered 判断 [y/n] 这类问题是不是回答过了：回车以后，问题那一行结束，后面又有了别的内容。
+func promptAnswered(text, prompt string) bool {
+	i := strings.LastIndex(text, prompt)
+	if i < 0 {
+		return false
+	}
+	rest := text[i+len(prompt):]
+	return strings.Contains(rest, "\n") && strings.Trim(rest, " \t\n:?>❯›") != ""
 }
 
 // DetectTerminalState 判定工作区内单个终端窗格当前在做什么：
@@ -1182,7 +1201,7 @@ func (s *Workspace) DetectTerminalState(t *WorkspaceTerminal) (string, StateReas
 	case pty.SetupFailed:
 		return AgentStateError, StateReason{Source: "setup", Rule: "failed", Detail: fmt.Sprintf("setup 第 %d 条没有成功 (code=%d)，Agent 没有启动", sp.Step, sp.Code), At: sp.At}
 	case pty.SetupRunning:
-		if reason, ok := blockedOnScreen(t, now); ok {
+		if reason, ok := blockedOnScreen(t, now, true); ok {
 			return AgentStateBlocked, reason
 		}
 		return AgentStateWorking, StateReason{Source: "setup", Rule: SetupRunningRule, Detail: s.setupText(sp), At: now}
@@ -1265,7 +1284,7 @@ func (s *Workspace) DetectTerminalState(t *WorkspaceTerminal) (string, StateReas
 		}
 	}
 
-	if reason, ok := blockedOnScreen(t, now); ok {
+	if reason, ok := blockedOnScreen(t, now, detectedAgent == "" && !(isMain && wsAgent != "shell")); ok {
 		return AgentStateBlocked, reason
 	}
 
@@ -1881,6 +1900,9 @@ func (m *WorkspaceManager) ArchiveWith(wid string, opts ArchiveOptions) (Archive
 		}
 		if err := s.checkBranchHead(opts.DeleteBranchAt); err != nil {
 			return res, err
+		}
+		if name := m.basedOn(s); name != "" {
+			return res, fmt.Errorf("工作区「%s」以分支 %s 为基准，不能删除这条分支", name, s.Branch)
 		}
 	}
 	wsOrch := s.orch

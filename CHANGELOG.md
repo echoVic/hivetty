@@ -9,7 +9,7 @@ All notable changes to Hivetty will be documented in this file.
 - **侧栏顶部列出「等你处理」**：等你确认或出错的终端排在最上面，写明在等什么（比如要运行哪条命令），点一下就到那个终端。处理完自动消失。
 - **Agent 干活时电脑不会闲置睡眠**：屏幕照常关，合上盖子还是会睡。Agent 停下后恢复；配对过手机的多等 30 分钟，方便在手机上接着处理。默认打开，可以在「设置 → Agent 接入」里关掉。
 - **新建 Worktree 前先获取远端的最新提交**：弹窗里会写明基准分支比远端落后多少个提交，点一下就改成从远端分支开始。连不上远端时照常新建。侧栏和 Diff 面板会显示分支领先、落后基准分支多少个提交。
-- **归档 Worktree 前列出会删什么**：包括终端、目录，以及目录里被 Git 忽略、会跟着删掉的文件（如 `.env`）。分支已经合并时可以一起删掉，GitHub 上的 Squash 和 Rebase 合并也认得出来；没合并的默认保留，并写明有几个提交还没推送。`hivettyctl workspaces archive -delete-branch` 和 MCP 的 `archive_workspace` 也能删已合并的分支。
+- **归档 Worktree 前列出会删什么**：包括终端、目录，以及目录里被 Git 忽略、会跟着删掉的文件（如 `.env`）。分支已经合并时可以一起删掉，GitHub 上的 Squash 和 Rebase 合并也认得出来；没合并的默认保留，并写明有几个提交只在这台电脑上。别的工作区以它为基准时，分支不会删。`hivettyctl workspaces archive -delete-branch` 和 MCP 的 `archive_workspace` 也能删已合并的分支。
 - **标题栏的 ▶ 一键启动开发服务器**：启动好以后自动打开网页预览，再点一下停止。命令可以自己填，也可以写在 `.hivetty.json` 的 `run` 里；有 `package.json` 的项目会先填好建议。
 
 ### Changed

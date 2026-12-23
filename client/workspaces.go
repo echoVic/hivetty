@@ -373,6 +373,7 @@ type ArchivePreview struct {
 	MergedInto   string   `json:"merged_into,omitempty"`
 	Unmerged     int      `json:"unmerged,omitempty"`
 	Unpushed     int      `json:"unpushed,omitempty"`
+	BaseOf       string   `json:"base_of,omitempty"`
 	KeptBranch   string   `json:"kept_branch,omitempty"`
 	Orphans      int      `json:"orphans,omitempty"`
 	FetchError   string   `json:"fetch_error,omitempty"`
@@ -414,6 +415,10 @@ func (c *Client) ArchiveMergedWorkspace(wid string) (ArchiveResult, error) {
 	switch {
 	case len(p.Dirty) > 0:
 		return ArchiveResult{}, &DirtyWorktreeError{Files: p.Dirty}
+	case p.Orphans > 0:
+		return ArchiveResult{}, fmt.Errorf("Worktree 里有 %d 个提交不在任何分支上，归档后找不回来，没有归档", p.Orphans)
+	case p.BaseOf != "":
+		return ArchiveResult{}, fmt.Errorf("工作区「%s」以这个工作区的分支为基准，不能删除，没有归档", p.BaseOf)
 	case p.Branch == "":
 		return ArchiveResult{}, errors.New("这个工作区没有可以删除的独立分支")
 	case p.MergedInto == "":

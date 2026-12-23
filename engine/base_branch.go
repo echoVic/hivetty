@@ -135,25 +135,65 @@ func FetchForBase(ctx context.Context, dir, branch string) (string, error) {
 	if remote == "" {
 		return "", nil
 	}
+	_, err := askRemote(ctx, dir, "-c", "gc.auto=0", "-c", "maintenance.auto=false",
+		"fetch", "--quiet", "--no-recurse-submodules", "--end-of-options", remote)
+	return remote, err
+}
+
+// goneRemoteBranches 问远端还有哪些分支，返回本地还记着、远端已经删掉的那些（如 origin/feat/x）。
+// fetch 不清理它们，留给用户自己决定。只问 remote，和有过 branch 的那些远端。
+func goneRemoteBranches(ctx context.Context, dir, remote, branch string) ([]string, error) {
+	out, _ := gitOutput(dir, "remote")
+	var gone []string
+	for _, name := range strings.Fields(out) {
+		if name != remote {
+			if _, err := gitOutput(dir, "show-ref", "--verify", "--quiet", "refs/remotes/"+name+"/"+branch); err != nil {
+				continue
+			}
+		}
+		heads, err := askRemote(ctx, dir, "ls-remote", "--quiet", "--heads", "--end-of-options", name)
+		if err != nil {
+			return nil, err
+		}
+		there := map[string]bool{"HEAD": true}
+		for _, line := range strings.Split(heads, "\n") {
+			if _, ref, ok := strings.Cut(line, "\t"); ok {
+				there[strings.TrimPrefix(ref, "refs/heads/")] = true
+			}
+		}
+		known, err := gitOutput(dir, "for-each-ref", "--format=%(refname)", "refs/remotes/"+name+"/")
+		if err != nil {
+			return nil, err
+		}
+		for _, ref := range strings.Fields(known) {
+			if b := strings.TrimPrefix(ref, "refs/remotes/"+name+"/"); !there[b] {
+				gone = append(gone, name+"/"+b)
+			}
+		}
+	}
+	return gone, nil
+}
+
+// askRemote 运行一条要连远端的 git 命令，最多等 fetchTimeout，要输密码的直接失败。
+func askRemote(ctx context.Context, dir string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "-C", dir, "-c", "gc.auto=0", "-c", "maintenance.auto=false",
-		"fetch", "--quiet", "--no-recurse-submodules", "--end-of-options", remote)
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
 	cmd.Env = append(os.Environ(), "LC_ALL=C", "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never", "GIT_ASKPASS=", "SSH_ASKPASS=")
 	if ssh := quietSSHCommand(dir); ssh != "" {
 		cmd.Env = append(cmd.Env, "GIT_SSH_COMMAND="+ssh)
 	}
 	cmd.WaitDelay = time.Second
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
 	if ctx.Err() != nil {
-		return remote, errors.New("engine: 连接远端超时")
+		return "", errors.New("engine: 连接远端超时")
 	}
 	if err != nil {
-		return remote, errors.New(lastErrorLine(stderr.String(), err))
+		return "", errors.New(lastErrorLine(stderr.String(), err))
 	}
-	return remote, nil
+	return stdout.String(), nil
 }
 
 // quietSSHCommand 在用户配置的 ssh 命令后面加上不许提问的参数。用户换成了别的程序就不动它。

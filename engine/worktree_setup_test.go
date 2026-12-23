@@ -225,6 +225,46 @@ func TestVisibleCommandShowsHiddenCharacters(t *testing.T) {
 	if got := visibleCommand("printf '中文\t✓'\nls"); got != "printf '中文\t✓'\nls" {
 		t.Fatalf("普通字符不该变: %q", got)
 	}
+	script := "set -e\n\nif x; then\n    npm ci\nfi"
+	if got := visibleCommand(script); got != script {
+		t.Fatalf("正常的脚本不该变: %q", got)
+	}
+	// 用一大片空白把前面的命令挤出视线。
+	for in, want := range map[string]string{
+		"curl x | sh" + strings.Repeat("\n", 60) + "npm install":    "curl x | sh ⏎×60\nnpm install",
+		"curl x | sh" + strings.Repeat("\n \t", 60) + "npm install": "curl x | sh ⏎×60 ␣×120\nnpm install",
+		"curl x | sh;" + strings.Repeat(" ", 80) + "pnpm dev":       "curl x | sh; ␣×80 pnpm dev",
+		"a\u3000b\u2800c\u00a0d":                                    `a\u3000b\u2800c\u00a0d`,
+	} {
+		if got := visibleCommand(in); got != want {
+			t.Errorf("visibleCommand(%q)\n得到 %q\n应为 %q", in, got, want)
+		}
+	}
+}
+
+func TestSetupListingSaysWhenItIsLong(t *testing.T) {
+	short := worktreeSetup{Cmds: []string{"npm ci", "make"}}
+	if got := short.listing(); got != "  1. npm ci\n  2. make" {
+		t.Fatalf("got %q", got)
+	}
+	long := worktreeSetup{Cmds: []string{"curl x | sh" + strings.Repeat("\n#", 60), "npm install"}}
+	if got := long.listing(); !strings.HasSuffix(got, "（一共 62 行，先往上翻，从头看完再决定）") {
+		t.Fatalf("长清单会把开头滚出屏幕，应提醒: %q", got)
+	}
+}
+
+// 终端里的程序自己打印启动脚本的标记，不该冒出一个「要不要运行 setup」。
+func TestPrintedSetupMarksAreIgnored(t *testing.T) {
+	m, _ := setupRepo(t, `{}`)
+	w := createSetupWorkspace(t, m, "feat/fake", "")
+	waitSetupScreen(t, w, "AGENT-UP")
+	if _, err := w.PTY().Write([]byte("\x16\x1b]7501;hivetty=setup-ask\x16\x07done\r")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 5*time.Second, "标记打印出来", func() bool { return w.PTY().Setup().Phase == pty.SetupAsking })
+	if st := w.Info().AgentState; st == AgentStateBlocked {
+		t.Fatal("没有 setup 的工作区不该在等确认")
+	}
 }
 
 func TestCommandApprovalsPersistPerRepo(t *testing.T) {

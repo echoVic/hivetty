@@ -11,12 +11,16 @@ import (
 	"time"
 )
 
-type fakeHold struct{ on, starts int }
+type fakeHold struct {
+	on, starts int
+	ended      chan struct{}
+}
 
-func (f *fakeHold) hold() (func(), error) {
+func (f *fakeHold) hold() (*sleepHold, error) {
 	f.on++
 	f.starts++
-	return func() { f.on-- }, nil
+	f.ended = make(chan struct{})
+	return &sleepHold{stop: func() { f.on-- }, ended: f.ended}, nil
 }
 
 func TestKeepAwakeFollowsAgents(t *testing.T) {
@@ -44,9 +48,19 @@ func TestKeepAwakeFollowsAgents(t *testing.T) {
 	if f.on != 1 || !m.KeepAwake().Active {
 		t.Fatal("Agent 在干活时应防止睡眠")
 	}
+	// caffeinate 被别人结束了，要发现并重新拉起来。
+	f.on--
+	close(f.ended)
+	if m.KeepAwake().Active {
+		t.Fatal("caffeinate 已经没了，不该还说在防止睡眠")
+	}
+	m.keepAwakeTick(now, time.Minute)
+	if f.on != 1 || f.starts != 2 || !m.KeepAwake().Active {
+		t.Fatalf("应重新拉起来: %+v", f)
+	}
 	report(AgentStateBlocked)
 	m.keepAwakeTick(now.Add(30*time.Second), time.Minute)
-	if f.on != 1 || f.starts != 1 {
+	if f.on != 1 || f.starts != 2 {
 		t.Fatalf("刚停下时不该来回开关: %+v", f)
 	}
 	m.keepAwakeTick(now.Add(2*time.Minute), 30*time.Minute)
@@ -117,7 +131,7 @@ func TestHoldIdleSleepRunsCaffeinate(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("只有 macOS 有 caffeinate")
 	}
-	stop, err := holdIdleSleep()
+	held, err := holdIdleSleep()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +140,7 @@ func TestHoldIdleSleepRunsCaffeinate(t *testing.T) {
 		return strings.TrimSpace(string(out))
 	}
 	waitFor(t, 5*time.Second, "caffeinate 运行", func() bool { return find() != "" })
-	stop()
+	held.stop()
 	if got := find(); got != "" {
 		t.Fatalf("应已结束: %s", got)
 	}

@@ -49,8 +49,28 @@ type keepAwake struct {
 	settings *daemonSettings // 从文件读进来的，nil 表示还没读
 	paused   bool            // 正在交接给新 daemon
 	lastBusy time.Time
-	stop     func()                 // 结束正在运行的 caffeinate，没有则为 nil
-	hold     func() (func(), error) // 开始防止睡眠；测试里替换
+	held     *sleepHold                 // 正在运行的 caffeinate，没有则为 nil
+	hold     func() (*sleepHold, error) // 开始防止睡眠；测试里替换
+}
+
+// sleepHold 是一个正在防止睡眠的 caffeinate。
+type sleepHold struct {
+	stop  func()
+	ended <-chan struct{} // 它退出时关闭，不管是谁结束的
+}
+
+// activeLocked 报告现在是不是真的在防止睡眠。
+func (k *keepAwake) activeLocked() bool {
+	if k.held == nil {
+		return false
+	}
+	select {
+	case <-k.held.ended:
+		k.held = nil
+		return false
+	default:
+		return true
+	}
 }
 
 func (m *WorkspaceManager) daemonSettingsPath() string {
@@ -81,7 +101,7 @@ func (m *WorkspaceManager) KeepAwake() KeepAwakeStatus {
 	path := m.daemonSettingsPath()
 	m.awake.mu.Lock()
 	defer m.awake.mu.Unlock()
-	return KeepAwakeStatus{Supported: runtime.GOOS == "darwin", Enabled: m.awake.enabledLocked(path), Active: m.awake.stop != nil}
+	return KeepAwakeStatus{Supported: runtime.GOOS == "darwin", Enabled: m.awake.enabledLocked(path), Active: m.awake.activeLocked()}
 }
 
 // SetKeepAwake 打开或关闭防睡眠，马上生效。
@@ -144,26 +164,26 @@ func (m *WorkspaceManager) keepAwakeTick(now time.Time, linger time.Duration) {
 	}
 	want := !k.paused && k.enabledLocked(path) && !k.lastBusy.IsZero() && now.Sub(k.lastBusy) <= linger
 	switch {
-	case want && k.stop == nil:
+	case want && !k.activeLocked():
 		hold := k.hold
 		if hold == nil {
 			hold = holdIdleSleep
 		}
-		stop, err := hold()
+		held, err := hold()
 		if err != nil {
 			log.Printf("hivettyd: 没能防止睡眠: %v", err)
 			return
 		}
-		k.stop = stop
+		k.held = held
 	case !want:
 		k.releaseLocked()
 	}
 }
 
 func (k *keepAwake) releaseLocked() {
-	if k.stop != nil {
-		k.stop()
-		k.stop = nil
+	if k.activeLocked() {
+		k.held.stop()
+		k.held = nil
 	}
 }
 
@@ -178,16 +198,21 @@ func (m *WorkspaceManager) pauseKeepAwake(on bool) {
 	}
 }
 
-// holdIdleSleep 拉起 caffeinate，返回结束它的函数。daemon 意外退出时它靠 -w 自己退出。
-func holdIdleSleep() (func(), error) {
+// holdIdleSleep 拉起 caffeinate。daemon 意外退出时它靠 -w 自己退出。
+func holdIdleSleep() (*sleepHold, error) {
 	cmd := exec.Command("/usr/bin/caffeinate", "-i", "-w", strconv.Itoa(os.Getpid()))
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	return func() {
-		_ = cmd.Process.Kill()
+	ended := make(chan struct{})
+	go func() {
 		_ = cmd.Wait()
-	}, nil
+		close(ended)
+	}()
+	return &sleepHold{ended: ended, stop: func() {
+		_ = cmd.Process.Kill()
+		<-ended
+	}}, nil
 }
 
 // agentWorking 判断现在有没有要靠这台电脑醒着才能干活的 Agent。

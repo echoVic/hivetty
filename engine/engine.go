@@ -490,7 +490,8 @@ func parseGitStatusPorcelainB(out string) (branch string, dirty bool) {
 
 // DirtyFiles 返回 dir 内未提交（含未跟踪）改动的文件列表；干净时为空。
 func (o *Orchestrator) DirtyFiles(dir string) ([]string, error) {
-	out, err := o.git(dir, "status", "--porcelain")
+	// 用户可能设了 status.showUntrackedFiles=no，这里总要看到新文件：归档、合并都靠它判断会不会丢东西。
+	out, err := o.git(dir, "status", "--porcelain", "--untracked-files=normal")
 	if err != nil {
 		return nil, err
 	}
