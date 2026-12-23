@@ -34,9 +34,11 @@ type DiffResult struct {
 
 // DiffStat 是工作区相对主分支的轻量改动统计（用于侧栏徽章轮询，不含 patch 文本）。
 type DiffStat struct {
-	Files int `json:"files"`
-	Add   int `json:"add"`
-	Del   int `json:"del"`
+	Files  int `json:"files"`
+	Add    int `json:"add"`
+	Del    int `json:"del"`
+	Ahead  int `json:"ahead"`  // 比 baseBranch 多几个提交
+	Behind int `json:"behind"` // 比 baseBranch 少几个提交
 }
 
 // Verdict 是评审结论。
@@ -252,6 +254,7 @@ func CollectDiffStat(dir, baseBranch string) (DiffStat, error) {
 	if out, err := run("diff", baseBranch+"...HEAD", "--numstat"); err == nil {
 		addNumstat(out)
 	}
+	stat.Ahead, stat.Behind, _ = AheadBehind(dir, baseBranch, "HEAD")
 	if out, err := run("ls-files", "--others", "--exclude-standard"); err == nil {
 		count := 0
 		for _, p := range strings.Split(strings.TrimSpace(out), "\n") {
@@ -392,7 +395,7 @@ func (o *Orchestrator) MergeBranchTo(tk Task, baseBranch string) (string, error)
 		baseBranch = o.DefaultBranch()
 	}
 	if !o.HasBranch(baseBranch) {
-		if trimmed, ok := strings.CutPrefix(baseBranch, "origin/"); ok && o.HasBranch(trimmed) {
+		if trimmed := BaseBranchName(o.repoDir, baseBranch); trimmed != baseBranch && o.HasBranch(trimmed) {
 			baseBranch = trimmed
 		} else {
 			return "", fmt.Errorf("engine: 目标分支 %q 不是本地分支，请先在主仓库检出后再合并", baseBranch)

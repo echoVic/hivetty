@@ -128,7 +128,7 @@ func inspectGitTarget(ctx context.Context, ws *engine.Workspace) *gitTarget {
 	branch, _ := strings.CutPrefix(ref, "refs/heads/")
 	head, _ := gitRead(ctx, root, "rev-parse", "--verify", "HEAD")
 	origin, _ := gitRead(ctx, root, "remote", "get-url", "--all", "--push", "origin")
-	base := ws.BaseBranch
+	base := engine.BaseBranchName(root, ws.BaseBranch)
 	if ws.Kind == engine.WorkspaceKindLocal || base == "" {
 		remoteHead, _ := gitRead(ctx, root, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
 		base = strings.TrimPrefix(remoteHead, "refs/remotes/origin/")

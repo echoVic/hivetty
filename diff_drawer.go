@@ -458,6 +458,20 @@ func (a *app) diffHeader(ws func() *client.Workspace, diff *ui.Memo[*client.Diff
 				return label
 			}).Style(style.FontSize(11), style.Font(uiMonoFontFamily), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1)).Tooltip(dir)
 		})
+		drift := func() string {
+			if cur := ws(); cur != nil {
+				return aheadBehindLabel(cur.Ahead, cur.Behind)
+			}
+			return ""
+		}
+		ui.Show(func() bool { return drift() != "" }, func() {
+			ui.Text(drift).Key("diff-drift").Tooltip(func() string {
+				if cur := ws(); cur != nil {
+					return trf("和 %s 相比的提交数", cur.BaseBranch)
+				}
+				return ""
+			}).Style(style.FontSize(11), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+		})
 		ui.Show(func() bool { d := diff.Get(); return d != nil && len(d.Files) > 0 }, func() {
 			ui.Text(func() string {
 				if d := diff.Get(); d != nil {

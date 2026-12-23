@@ -149,6 +149,7 @@ type WorkspaceInfo struct {
 	DiffAdd                            int
 	DiffDel                            int
 	DiffFiles                          int
+	Ahead, Behind                      int // 仅 worktree：比 BaseBranch 多、少几个提交
 	DirEntries                         []DirEntry
 	Ports                              []int
 	StatusText                         string
@@ -1600,6 +1601,9 @@ func (s *Workspace) Info() WorkspaceInfo {
 		Resumed:        wsResumed,
 		Epoch:          s.Epoch, ReviewState: s.ReviewState, ReviewNote: s.ReviewNote, CreatedAt: s.CreatedAt,
 		Terminals: termInfos,
+	}
+	if s.Kind == WorkspaceKindWorktree {
+		info.Ahead, info.Behind = s.cachedDiffStat.Ahead, s.cachedDiffStat.Behind
 	}
 	s.mu.Unlock()
 

@@ -183,6 +183,8 @@ type app struct {
 	fDirRepoRoot           string
 	fDirBaseBranch         string
 	fDirBranches           []string
+	baseCheck              baseBranchCheck
+	fetchForBase           func(ctx context.Context, dir, branch string) (string, error) // 测试用，空则真的去获取
 	fSSHHost               string
 	fRemoteDir             string
 	fSSHAgent              string // 远端启动什么，和本机的选择分开记
@@ -773,7 +775,7 @@ func workspacesEqual(a, b []client.Workspace) bool {
 		if x.ID != y.ID || x.Name != y.Name || x.Alive != y.Alive || x.ExitCode != y.ExitCode ||
 			x.Epoch != y.Epoch || x.AgentState != y.AgentState || x.ReviewState != y.ReviewState ||
 			x.Cwd != y.Cwd || x.Branch != y.Branch || x.BaseBranch != y.BaseBranch || x.RepoRoot != y.RepoRoot ||
-			x.Dirty != y.Dirty || x.DiffAdd != y.DiffAdd || x.DiffDel != y.DiffDel || x.DiffFiles != y.DiffFiles ||
+			x.Dirty != y.Dirty || x.DiffAdd != y.DiffAdd || x.DiffDel != y.DiffDel || x.DiffFiles != y.DiffFiles || x.Ahead != y.Ahead || x.Behind != y.Behind ||
 			x.StatusText != y.StatusText ||
 			x.ActiveCmd != y.ActiveCmd || x.DetectedAgent != y.DetectedAgent ||
 			x.StatusKind != y.StatusKind || !intPtrEqual(x.StatusProgress, y.StatusProgress) || !subTasksEqual(x.SubTasks, y.SubTasks) ||
@@ -2292,10 +2294,18 @@ func (a *app) renderWorkspaceCard(t *ui.Theme, s *client.Workspace, tab workspac
 					}
 					hasDiff := idx == 0 && (s.DiffAdd > 0 || s.DiffDel > 0 || s.DiffFiles > 0)
 					hasPR := idx == 0 && pr != nil && pr.Number > 0
-					if hasDiff || hasPR {
+					drift := ""
+					if idx == 0 && ent.Branch == s.Branch {
+						drift = aheadBehindShort(s.Ahead, s.Behind)
+					}
+					if hasDiff || hasPR || drift != "" {
 						ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
 
-							ui.Text(br).Style(style.FontSize(11), style.Font(uiMonoFontFamily), style.TextColor(branchCol), style.SingleLine(true), style.Grow(1))
+							ui.Text(br).Style(style.FontSize(11), style.Font(uiMonoFontFamily), style.TextColor(branchCol), style.SingleLine(true), style.Grow(1), style.Shrink(1))
+							if drift != "" {
+								ui.Text(drift).Key("sb-drift-"+s.ID).Tooltip(trf("和 %s 相比：%s（提交数）", s.BaseBranch, aheadBehindLabel(s.Ahead, s.Behind))).
+									Style(style.FontSize(10), style.Font(uiMonoFontFamily), style.FontFeatures("tnum"), style.TextColor(subCol), style.NoShrink(true))
+							}
 							if hasPR {
 								a.sidebarPRBadge(s.ID, pr, sel)
 							}

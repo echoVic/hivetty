@@ -350,6 +350,7 @@ func (a *app) newWorkspaceModal(_ *ui.Theme) {
 			onUI(a, func() { a.probeModalDir(a.fDir) })()
 		}
 	})
+	a.watchBaseBranch()
 	baseName := func() string {
 		a.observe()
 		if a.fDirBaseBranch != "" {
@@ -448,6 +449,7 @@ func (a *app) newWorkspaceModal(_ *ui.Theme) {
 					})
 				})
 			})
+			ui.Show(func() bool { return kind.Get() == 0 }, a.baseBranchRow)
 			// 远端只开 shell 时没有地方填任务。
 			ui.Show(func() bool { return !isSSH() || parseAgentOption(sshAgent.Get()) != "shell" }, func() {
 				reactiveField(a.localeText("初始 Prompt（可选）"), func(caption ui.Element) {

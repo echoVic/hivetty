@@ -149,6 +149,10 @@ func (o *Orchestrator) CreateWorktrees(specs []TaskSpec) ([]Task, error) {
 		if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
 			args := []string{"worktree", "add", "-b", spec.Branch, dir}
 			if base := strings.TrimSpace(spec.BaseBranch); base != "" {
+				// 从 origin/main 开出来的新分支不要跟踪 origin/main，否则 git push 会冲着 main 去。
+				if _, name, ok := splitRemoteBranch(o.repoDir, base); ok && name != spec.Branch {
+					args = []string{"worktree", "add", "--no-track", "-b", spec.Branch, dir}
+				}
 				if !o.HasStartPoint(base) && !o.HasBranch(base) {
 					return nil, fmt.Errorf("engine: 基础分支 %q 不存在", base)
 				}

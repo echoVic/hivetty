@@ -38,7 +38,7 @@ func (a *app) keepAwakeSetting() {
 	ui.Show(func() bool { a.observe(); return a.keepAwake.Supported }, func() {
 		ui.Column().Style(style.Width(style.Fill), style.Gap(4), style.Padding(0, 0, 4, 0)).Children(func() {
 			on := settingsSignal(func() bool { a.observe(); return a.keepAwake.Enabled })
-			reactiveToggle(on, a.localeText("Agent 干活时不让电脑睡眠")).Key("keep-awake").Style(style.FontSize(12)).
+			ui.Checkbox(on, tr("Agent 干活时不让电脑睡眠")).Key("keep-awake").Style(style.FontSize(12)).
 				OnChange(onUI(a, func() { a.setKeepAwake(on.Peek()) }))
 			ui.Text(func() string {
 				a.observe()
@@ -47,7 +47,7 @@ func (a *app) keepAwakeSetting() {
 					text = tr("现在正在防止睡眠。") + text
 				}
 				return text
-			}).Style(style.FontSize(11), muted, style.Width(style.Fill))
+			}).Style(style.FontSize(11), muted, style.Width(style.Fill), style.Padding(0, 0, 0, 24))
 		})
 	})
 }

@@ -55,6 +55,8 @@ type WorkspaceJSON struct {
 	DiffAdd        int                           `json:"diff_add,omitempty"`
 	DiffDel        int                           `json:"diff_del,omitempty"`
 	DiffFiles      int                           `json:"diff_files,omitempty"`
+	Ahead          int                           `json:"ahead,omitempty"`
+	Behind         int                           `json:"behind,omitempty"`
 	Dir            string                        `json:"dir"`
 	SSHHost        string                        `json:"ssh_host,omitempty"`
 	RemoteDir      string                        `json:"remote_dir,omitempty"`
@@ -102,7 +104,7 @@ func ToWorkspaceJSON(w *engine.Workspace) WorkspaceJSON {
 	info := w.Info()
 	out := WorkspaceJSON{
 		ID: info.ID, Name: info.Name, Branch: info.Branch, BaseBranch: info.BaseBranch, RepoRoot: info.RepoRoot, Dirty: info.Dirty,
-		DiffAdd: info.DiffAdd, DiffDel: info.DiffDel, DiffFiles: info.DiffFiles,
+		DiffAdd: info.DiffAdd, DiffDel: info.DiffDel, DiffFiles: info.DiffFiles, Ahead: info.Ahead, Behind: info.Behind,
 		Dir: info.Dir, SSHHost: info.SSHHost, RemoteDir: info.RemoteDir, KeepRemote: info.KeepRemote, Cwd: info.Cwd, DirEntries: info.DirEntries,
 		Ports: info.Ports, StatusText: info.StatusText,
 		UnreadCount: info.UnreadCount, LastNotify: info.LastNotify,

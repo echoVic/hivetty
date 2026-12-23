@@ -203,10 +203,10 @@ func CreateDraftPullRequest(ctx context.Context, dir, title, body, baseBranch st
 func createPullRequest(ctx context.Context, dir, title, body, baseBranch string, draft *DraftPullRequestSource) (*PRStatus, error) {
 	title = strings.TrimSpace(title)
 	body = strings.TrimSpace(body)
-	baseBranch = strings.TrimSpace(baseBranch)
 	if dir == "" {
 		return nil, fmt.Errorf("工作目录不能为空")
 	}
+	baseBranch = BaseBranchName(dir, baseBranch)
 	if title == "" {
 		return nil, fmt.Errorf("PR 标题不能为空")
 	}

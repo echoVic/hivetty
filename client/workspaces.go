@@ -104,6 +104,8 @@ type Workspace struct {
 	DiffAdd        int                    `json:"diff_add,omitempty"`
 	DiffDel        int                    `json:"diff_del,omitempty"`
 	DiffFiles      int                    `json:"diff_files,omitempty"`
+	Ahead          int                    `json:"ahead,omitempty"`  // 仅 worktree：比 BaseBranch 多几个提交
+	Behind         int                    `json:"behind,omitempty"` // 仅 worktree：比 BaseBranch 少几个提交
 	Dir            string                 `json:"dir"`
 	SSHHost        string                 `json:"ssh_host,omitempty"`
 	RemoteDir      string                 `json:"remote_dir,omitempty"`
