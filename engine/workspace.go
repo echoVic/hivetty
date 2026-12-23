@@ -1838,20 +1838,33 @@ func (m *WorkspaceManager) Restart(wid string) (*Workspace, error) {
 // Archive 结束工作区：worktree 工作区先预检未提交改动，有改动直接拒绝（终端保持原样，
 // 让人回终端里提交或丢弃）；干净才关闭终端并删除 worktree。
 func (m *WorkspaceManager) Archive(wid string) error {
-	return m.archive(wid, false)
+	_, err := m.ArchiveWith(wid, ArchiveOptions{})
+	return err
 }
 
 // CloseKeepingWorktree 关闭工作区但不动它的目录：终端结束、工作区从列表里消失，
 // Worktree 目录、分支和里面没提交的改动原样留在磁盘上。Worktree 有未提交改动（或检查本身出错）
 // 导致归档被拒时，这是不丢东西的出口；之后可以把那个目录当本地目录重新打开。
 func (m *WorkspaceManager) CloseKeepingWorktree(wid string) error {
-	return m.archive(wid, true)
+	_, err := m.ArchiveWith(wid, ArchiveOptions{KeepWorktree: true})
+	return err
 }
 
-func (m *WorkspaceManager) archive(wid string, keepWorktree bool) error {
+// ArchiveWith 按 opts 归档工作区。分支没删成不算归档失败，原因写在结果里。
+func (m *WorkspaceManager) ArchiveWith(wid string, opts ArchiveOptions) (ArchiveResult, error) {
+	var res ArchiveResult
+	keepWorktree := opts.KeepWorktree
 	s, err := m.Get(wid)
 	if err != nil {
-		return err
+		return res, err
+	}
+	if opts.DeleteBranchAt != "" {
+		if keepWorktree {
+			return res, fmt.Errorf("保留 Worktree 时不能删除它的分支")
+		}
+		if err := s.checkBranchHead(opts.DeleteBranchAt); err != nil {
+			return res, err
+		}
 	}
 	wsOrch := s.orch
 	if wsOrch == nil {
@@ -1860,10 +1873,10 @@ func (m *WorkspaceManager) archive(wid string, keepWorktree bool) error {
 	if s.Kind == WorkspaceKindWorktree && !keepWorktree {
 		files, err := wsOrch.DirtyFiles(s.Dir)
 		if err != nil {
-			return err
+			return res, err
 		}
 		if len(files) > 0 {
-			return &DirtyWorktreeError{Dir: s.Dir, Files: files}
+			return res, &DirtyWorktreeError{Dir: s.Dir, Files: files}
 		}
 	}
 	for _, t := range s.Terminals() {
@@ -1872,7 +1885,14 @@ func (m *WorkspaceManager) archive(wid string, keepWorktree bool) error {
 	s.endRemote(s.Terminals(), !keepWorktree)
 	if s.Kind == WorkspaceKindWorktree && !keepWorktree {
 		if err := wsOrch.RemoveWorktree(s.Dir); err != nil {
-			return err
+			return res, err
+		}
+	}
+	if opts.DeleteBranchAt != "" {
+		if err := wsOrch.deleteBranch(s.Branch, opts.DeleteBranchAt); err != nil {
+			res.BranchError = err.Error()
+		} else {
+			res.DeletedBranch = s.Branch
 		}
 	}
 	m.mu.Lock()
@@ -1884,7 +1904,7 @@ func (m *WorkspaceManager) archive(wid string, keepWorktree bool) error {
 		WorkspaceID: wid,
 		At:          time.Now(),
 	})
-	return nil
+	return res, nil
 }
 
 // Diff 采集工作区当前生效目录相对默认主分支的全部改动（local 工作区跟随实时 CWD）。

@@ -166,7 +166,7 @@ hivettyctl workspaces notify -title "..." <message> # 发送通知与未读标�
 hivettyctl workspaces read [<wid>]                  # 清除未读通知计数
 hivettyctl workspaces diff <wid>                    # 查看 worktree 改动统计
 hivettyctl workspaces merge <wid>                   # 合并分支回基线分支
-hivettyctl workspaces archive <wid>                 # 归档/关闭工作区
+hivettyctl workspaces archive <wid>                 # 归档/关闭工作区（加 -delete-branch 同时删掉已合并的分支）
 ```
 
 环境变量：

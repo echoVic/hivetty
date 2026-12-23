@@ -1304,7 +1304,7 @@ func (a *app) reviewFooter(sid string) {
 			ui.Text(func() string { return fmt.Sprintf(merged(), status.Get().base) }).Style(style.FontSize(12), style.FontWeight(style.Weight(uiWeightSemibold)), style.TextColor(style.Palette.Success))
 			ui.Spacer()
 			ui.Button(a.localeText("归档并清理 Worktree")).Key("rv-archive").Style(style.Height(28), style.Radius(radiusSm), style.FontSize(12), style.TextColor(style.Palette.Danger)).
-				Tooltip(a.localeText("关闭工作区终端并删除此 Worktree")).OnClick(onUI(a, func() { a.archiveWorkspace(sid) }))
+				Tooltip(a.localeText("关闭工作区终端并删除此 Worktree")).OnClick(onUI(a, func() { a.requestArchive(sid) }))
 		}, func() {
 			ui.Button(a.localeText("✔ 通过")).Key("rv-approve").Style(style.Height(28), style.Radius(radiusSm), style.FontSize(12)).
 				OnClick(reviewAction("approve", "GUI 评审通过", "已通过评审"))

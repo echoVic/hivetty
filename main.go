@@ -236,6 +236,7 @@ type app struct {
 	daemonUpgradeFailed bool
 
 	// 脏 Worktree 归档警告弹窗
+	archive          archiveDialog
 	dirtyArchiveOpen bool
 	dirtyArchiveWID  string
 	dirtyArchiveMsg  string
@@ -1511,6 +1512,7 @@ func (a *app) view() {
 	a.fontSettingsModal(t)
 	a.prCreateModal(t)
 	a.daemonUpgradeDialog()
+	a.archiveModal()
 	a.dirtyArchiveAlert()
 	a.sshHooksAlert()
 	a.sshPortsModal()
@@ -2111,7 +2113,7 @@ func (a *app) renderWorkspaceCard(t *ui.Theme, s *client.Workspace, tab workspac
 			archLabel = tr("归档并清理 Worktree")
 		}
 		m.Item(archLabel).Danger().OnClick(onUI(a, func() {
-			a.archiveWorkspace(s.ID)
+			a.requestArchive(s.ID)
 		}))
 	})
 
@@ -2191,7 +2193,7 @@ func (a *app) renderWorkspaceCard(t *ui.Theme, s *client.Workspace, tab workspac
 						archTip = tr("归档并清理 Worktree")
 					}
 					iconButton("sb-close-"+s.ID, iconClose, 10, 18, 18, tr("关闭工作区 ")+s.Name, archTip,
-						subCol, style.Transparent, false, onUI(a, func() { a.archiveWorkspace(s.ID) }))
+						subCol, style.Transparent, false, onUI(a, func() { a.requestArchive(s.ID) }))
 				})
 			})
 

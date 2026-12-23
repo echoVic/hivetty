@@ -68,10 +68,13 @@ func cmdWorkspaces(base string, args []string) {
 		}
 		ctlWorkspacesMerge(base, args[1])
 	case "archive":
-		if len(args) < 2 {
-			fatal(fmt.Errorf("archive 需要 <wid>"))
+		fs := flag.NewFlagSet("workspaces archive", flag.ExitOnError)
+		deleteBranch := fs.Bool("delete-branch", false, "同时删除工作区的分支（分支没合并就不归档）")
+		_ = fs.Parse(args[1:])
+		if fs.NArg() != 1 {
+			fatal(fmt.Errorf("archive 需要 [-delete-branch] <wid>"))
 		}
-		ctlWorkspacesArchive(base, args[1])
+		ctlWorkspacesArchive(base, fs.Arg(0), *deleteBranch)
 	case "rename":
 		wid, rest, ok := resolveWorkspaceArg(args[1:], true)
 		if !ok || len(rest) == 0 {
@@ -312,7 +315,19 @@ func ctlWorkspacesMerge(base, wid string) {
 	fmt.Printf("✔ %s 已合并回 %s\n", m.Merged, target)
 }
 
-func ctlWorkspacesArchive(base, wid string) {
+func ctlWorkspacesArchive(base, wid string, deleteBranch bool) {
+	if deleteBranch {
+		res, err := client.New(base).ArchiveMergedWorkspace(wid)
+		if err != nil {
+			fatal(err)
+		}
+		fmt.Printf("✔ 已归档 %s\n", wid)
+		if res.BranchError != "" {
+			fatal(fmt.Errorf("分支没有删掉: %s", res.BranchError))
+		}
+		fmt.Printf("✔ 已删除分支 %s\n", res.DeletedBranch)
+		return
+	}
 	req, _ := http.NewRequest(http.MethodDelete, base+"/api/v1/workspaces/"+wid, nil)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {

@@ -2236,7 +2236,7 @@ func (a *app) termExitedBar(t *ui.Theme, wid string, entry *termEntry, exitCode 
 			}
 			return a.localeText("关闭工作区")()
 		}).Key("term-exit-arch-"+entry.key).Style(buttonStyle, style.TextColor(t.Danger)).
-			OnClick(onUI(a, func() { a.archiveWorkspace(wid) }))
+			OnClick(onUI(a, func() { a.requestArchive(wid) }))
 	})
 }
 

@@ -208,7 +208,8 @@ var registeredTools = []toolSpec{
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"workspace_id": map[string]any{"type": "string", "description": "工作区 ID"},
+				"workspace_id":  map[string]any{"type": "string", "description": "工作区 ID"},
+				"delete_branch": map[string]any{"type": "boolean", "description": "同时删除这个工作区的分支。只在分支已经合并时才行，没合并会返回错误且不归档"},
 			},
 			"required": []string{"workspace_id"},
 		},
@@ -521,13 +522,21 @@ func dispatchTool(ctx context.Context, cli *client.Client, name string, rawArgs 
 
 	case "archive_workspace":
 		var args struct {
-			WorkspaceID string `json:"workspace_id"`
+			WorkspaceID  string `json:"workspace_id"`
+			DeleteBranch bool   `json:"delete_branch"`
 		}
 		if err := decodeArgs(rawArgs, &args); err != nil {
 			return nil, err
 		}
 		if strings.TrimSpace(args.WorkspaceID) == "" {
 			return nil, fmt.Errorf("workspace_id 不能为空")
+		}
+		if args.DeleteBranch {
+			res, err := cli.ArchiveMergedWorkspace(args.WorkspaceID)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"archived": args.WorkspaceID, "ok": true, "deleted_branch": res.DeletedBranch, "branch_error": res.BranchError}, nil
 		}
 		if err := cli.ArchiveWorkspace(args.WorkspaceID); err != nil {
 			return nil, err

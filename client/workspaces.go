@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -210,6 +211,9 @@ func parseAPIError(status int, body []byte) error {
 		if ae.Error == "dirty_worktree" {
 			return &DirtyWorktreeError{Message: ae.Message, Files: ae.Files}
 		}
+		if ae.Error == "branch_moved" {
+			return ErrBranchMoved
+		}
 		if ae.Error == "terminal_busy" {
 			return &TerminalBusyError{Message: ae.Message}
 		}
@@ -284,9 +288,81 @@ func (c *Client) CreateWorkspace(req CreateWorkspaceRequest) (Workspace, error) 
 	return ws, err
 }
 
+// archiveTimeout 要够删掉一个装满依赖的目录。
+const archiveTimeout = 3 * time.Minute
+
+func (c *Client) withTimeout(d time.Duration) *Client {
+	long := *c
+	long.HTTP = &http.Client{Transport: c.HTTP.Transport, Timeout: d}
+	return &long
+}
+
 // ArchiveWorkspace 归档/关闭工作区。worktree 有未提交改动时返回 *DirtyWorktreeError。
 func (c *Client) ArchiveWorkspace(wid string) error {
-	return c.doJSON(http.MethodDelete, "/api/v1/workspaces/"+wid, nil, nil)
+	return c.withTimeout(archiveTimeout).doJSON(http.MethodDelete, "/api/v1/workspaces/"+wid, nil, nil)
+}
+
+// ArchivePreview 说明归档一个 worktree 工作区会删掉什么，字段含义见 engine.ArchivePreview。
+type ArchivePreview struct {
+	Dir          string   `json:"dir"`
+	Dirty        []string `json:"dirty,omitempty"`
+	Ignored      []string `json:"ignored,omitempty"`
+	IgnoredCount int      `json:"ignored_count,omitempty"`
+	Terminals    int      `json:"terminals"`
+	Working      int      `json:"working"`
+	Branch       string   `json:"branch,omitempty"`
+	Head         string   `json:"head,omitempty"`
+	BaseBranch   string   `json:"base_branch,omitempty"`
+	MergedInto   string   `json:"merged_into,omitempty"`
+	Unmerged     int      `json:"unmerged,omitempty"`
+	Unpushed     int      `json:"unpushed,omitempty"`
+	KeptBranch   string   `json:"kept_branch,omitempty"`
+	Orphans      int      `json:"orphans,omitempty"`
+	FetchError   string   `json:"fetch_error,omitempty"`
+}
+
+// ArchiveResult 是归档之后的情况。
+type ArchiveResult struct {
+	DeletedBranch string `json:"deleted_branch,omitempty"`
+	BranchError   string `json:"branch_error,omitempty"` // 目录已经删掉，但分支没删成
+}
+
+// ErrBranchMoved 表示确认之后分支又有了新提交，工作区没有归档。
+var ErrBranchMoved = errors.New("分支刚刚有了新的提交，请重新确认后再归档")
+
+// PreviewArchive 查出归档会删掉什么。fetch 为真时先从远端获取最新提交，会慢几秒。
+func (c *Client) PreviewArchive(wid string, fetch bool) (ArchivePreview, error) {
+	path := "/api/v1/workspaces/" + wid + "/archive-preview"
+	if fetch {
+		path += "?fetch=1"
+	}
+	var p ArchivePreview
+	err := c.withTimeout(time.Minute).doJSON(http.MethodGet, path, nil, &p)
+	return p, err
+}
+
+// ArchiveWorkspaceAndBranch 归档工作区并删除它的分支，head 是预览里的 Head。
+func (c *Client) ArchiveWorkspaceAndBranch(wid, head string) (ArchiveResult, error) {
+	var res ArchiveResult
+	err := c.withTimeout(archiveTimeout).doJSON(http.MethodDelete, "/api/v1/workspaces/"+wid+"?delete_branch="+url.QueryEscape(head), nil, &res)
+	return res, err
+}
+
+// ArchiveMergedWorkspace 归档工作区并删除它的分支，分支还没合并时什么都不做并返回错误。
+func (c *Client) ArchiveMergedWorkspace(wid string) (ArchiveResult, error) {
+	p, err := c.PreviewArchive(wid, true)
+	if err != nil {
+		return ArchiveResult{}, err
+	}
+	switch {
+	case len(p.Dirty) > 0:
+		return ArchiveResult{}, &DirtyWorktreeError{Files: p.Dirty}
+	case p.Branch == "":
+		return ArchiveResult{}, errors.New("这个工作区没有可以删除的独立分支")
+	case p.MergedInto == "":
+		return ArchiveResult{}, fmt.Errorf("分支 %s 还有 %d 个提交没合并到 %s，没有归档", p.Branch, p.Unmerged, p.BaseBranch)
+	}
+	return c.ArchiveWorkspaceAndBranch(wid, p.Head)
 }
 
 // CloseWorkspaceKeepingWorktree 关闭工作区但保留它的 Worktree 目录和分支。

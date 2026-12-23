@@ -323,6 +323,20 @@ func AddWorkspaceRoutes(mux *http.ServeMux, wm *engine.WorkspaceManager) {
 		writeJSON(w, ToWorkspaceJSON(ws))
 	})
 
+	// fetch=1：先从远端获取最新提交再看分支合并了没有，会慢几秒。
+	mux.HandleFunc("GET "+prefix+"/{wid}/archive-preview", func(w http.ResponseWriter, r *http.Request) {
+		ws, ok := workspace(w, r)
+		if !ok {
+			return
+		}
+		p, err := wm.PreviewArchive(r.Context(), ws.ID, r.URL.Query().Get("fetch") == "1")
+		if err != nil {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
+		writeJSON(w, p)
+	})
+
 	mux.HandleFunc("DELETE "+prefix+"/{wid}", func(w http.ResponseWriter, r *http.Request) {
 		ws, ok := workspace(w, r)
 		if !ok {
@@ -337,7 +351,9 @@ func AddWorkspaceRoutes(mux *http.ServeMux, wm *engine.WorkspaceManager) {
 			writeJSON(w, map[string]bool{"ok": true})
 			return
 		}
-		if err := wm.Archive(ws.ID); err != nil {
+		// delete_branch=<commit>：同时删除工作区的分支，前提是它还停在 archive-preview 里看到的那个提交。
+		res, err := wm.ArchiveWith(ws.ID, engine.ArchiveOptions{DeleteBranchAt: strings.TrimSpace(r.URL.Query().Get("delete_branch"))})
+		if err != nil {
 			var de *engine.DirtyWorktreeError
 			if errors.As(err, &de) {
 				writeJSONStatus(w, http.StatusConflict, map[string]any{
@@ -345,10 +361,17 @@ func AddWorkspaceRoutes(mux *http.ServeMux, wm *engine.WorkspaceManager) {
 				})
 				return
 			}
+			if errors.Is(err, engine.ErrBranchMoved) {
+				writeJSONStatus(w, http.StatusConflict, map[string]any{"error": "branch_moved", "message": err.Error()})
+				return
+			}
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
-		writeJSON(w, map[string]bool{"ok": true})
+		writeJSON(w, struct {
+			OK bool `json:"ok"`
+			engine.ArchiveResult
+		}{true, res})
 	})
 
 	mux.HandleFunc("POST "+prefix+"/{wid}/restart", func(w http.ResponseWriter, r *http.Request) {
