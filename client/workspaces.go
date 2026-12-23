@@ -745,3 +745,28 @@ func (c *Client) doJSON(method, path string, body any, out any) error {
 	}
 	return nil
 }
+
+// KeepAwake 是「Agent 干活时不让电脑睡眠」的开关和现状。
+type KeepAwake struct {
+	Supported bool `json:"supported"`
+	Enabled   bool `json:"enabled"`
+	Active    bool `json:"active"`
+}
+
+type daemonSettingsBody struct {
+	KeepAwake KeepAwake `json:"keep_awake"`
+}
+
+// KeepAwake 读取防睡眠的开关和现状。旧 daemon 没有这个接口，返回错误。
+func (c *Client) KeepAwake() (KeepAwake, error) {
+	var out daemonSettingsBody
+	err := c.getJSON("/api/v1/settings", &out)
+	return out.KeepAwake, err
+}
+
+// SetKeepAwake 打开或关闭防睡眠。
+func (c *Client) SetKeepAwake(on bool) (KeepAwake, error) {
+	var out daemonSettingsBody
+	err := c.doJSON(http.MethodPut, "/api/v1/settings", map[string]any{"keep_awake": map[string]bool{"enabled": on}}, &out)
+	return out.KeepAwake, err
+}

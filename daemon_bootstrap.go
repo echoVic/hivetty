@@ -336,6 +336,7 @@ func remoteRoutes(ctx context.Context, wm *engine.WorkspaceManager, listenAddr s
 		return nil
 	}
 	gw := remote.StartForDaemon(ctx, wm, listenAddr, applicationVersion())
+	wm.StartKeepAwake(ctx, gw.KeepAwakeLinger)
 	if gw == nil {
 		return nil
 	}

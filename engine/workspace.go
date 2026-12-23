@@ -250,6 +250,7 @@ type WorkspaceManager struct {
 	shimsSynced bool
 	statePath   string
 	repos       repoSettingsStore
+	awake       keepAwake
 
 	eventMu     sync.Mutex
 	eventSeq    uint64

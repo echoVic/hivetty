@@ -425,6 +425,7 @@ func (a *app) agentSettingsTab(_ *ui.Theme) {
 	installed, uninstalled := rows(true), rows(false)
 	key := func(item engine.AgentScanResult) string { return item.Name }
 
+	a.keepAwakeSetting()
 	ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
 		ui.Text(a.localeText("自动扫描本机已安装的 CLI Coding Agent；未安装的 CLI 支持在终端中一键安装。")).
 			Style(style.FontSize(12), muted, style.Grow(1))
@@ -444,7 +445,7 @@ func (a *app) agentSettingsTab(_ *ui.Theme) {
 			Disabled(func() bool { return scanning() || checking() || !a.agentScanned || len(installed()) == 0 }).
 			OnClick(onUI(a, a.checkAgentUpdatesAsync))
 	})
-	ui.ScrollView().Key("agent-settings-scroll").Style(style.MaxHeight(390), style.Width(style.Fill)).Children(func() {
+	ui.ScrollView().Key("agent-settings-scroll").Style(style.MaxHeight(340), style.Width(style.Fill)).Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 			ui.Show(emptyScan, func() {
 				ui.Row().Style(style.Width(style.Fill), style.Padding(24), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {

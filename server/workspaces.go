@@ -828,6 +828,28 @@ func AddWorkspaceRoutes(mux *http.ServeMux, wm *engine.WorkspaceManager) {
 		writeJSON(w, map[string]any{"pr": pr})
 	})
 
+	mux.HandleFunc("GET /api/v1/settings", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{"keep_awake": wm.KeepAwake()})
+	})
+	mux.HandleFunc("PUT /api/v1/settings", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			KeepAwake *struct {
+				Enabled bool `json:"enabled"`
+			} `json:"keep_awake"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("body 必须为 JSON: %w", err))
+			return
+		}
+		if body.KeepAwake != nil {
+			if err := wm.SetKeepAwake(body.KeepAwake.Enabled); err != nil {
+				writeErr(w, http.StatusInternalServerError, err)
+				return
+			}
+		}
+		writeJSON(w, map[string]any{"keep_awake": wm.KeepAwake()})
+	})
+
 	mux.HandleFunc("POST /api/v1/state/save", func(w http.ResponseWriter, r *http.Request) {
 		if err := wm.SaveState(); err != nil {
 			writeErr(w, http.StatusInternalServerError, err)

@@ -374,3 +374,17 @@ func StartForDaemon(ctx context.Context, wm *engine.WorkspaceManager, listenAddr
 	}
 	return Start(ctx, OpenStore(path), NewEngineBackend(wm), version)
 }
+
+// phoneLinger 是 Agent 停下后，还要让电脑醒着多久等手机上的回复。
+const phoneLinger = 30 * time.Minute
+
+// KeepAwakeLinger 在开着远程访问、配对过手机时返回 phoneLinger：收到「等你确认」的通知再回复时，电脑得还醒着。
+func (g *Gateway) KeepAwakeLinger() time.Duration {
+	if g == nil {
+		return 0
+	}
+	if cfg := g.store.Snapshot(); cfg.Enabled && len(cfg.Devices) > 0 {
+		return phoneLinger
+	}
+	return 0
+}

@@ -309,6 +309,7 @@ type app struct {
 	agentScan             []engine.AgentScanResult
 	agentScanning         bool
 	agentScanned          bool
+	keepAwake             client.KeepAwake // 零值表示还没读到，或者 daemon 不支持
 	agentCheckingUpdates  bool
 	agentUpdates          map[string]engine.AgentUpdate
 	agentsShowUninstalled bool

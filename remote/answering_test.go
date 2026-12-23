@@ -109,5 +109,8 @@ func TestPhoneAnswersSetupQuestion(t *testing.T) {
 	if e := mapBackendError(b.SendText(yes.ID, "hello", nil)); e == nil || !strings.Contains(e.Message, "setup 还没跑完") {
 		t.Fatalf("setup 没跑完时应说清楚: %+v", e)
 	}
-	eventually(t, "跑完", func() bool { _, err := os.Stat(filepath.Join(yes.Dir, "deps")); return err == nil && yes.PTY().AgentRunning() })
+	eventually(t, "跑完", func() bool {
+		_, err := os.Stat(filepath.Join(yes.Dir, "deps"))
+		return err == nil && yes.PTY().AgentRunning()
+	})
 }

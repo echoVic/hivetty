@@ -397,6 +397,7 @@ func (a *app) fontSettingsModal(t *ui.Theme) {
 			if !a.agentScanned {
 				a.scanAgentsAsync()
 			}
+			a.loadKeepAwake()
 		case 2:
 			a.loadRemoteStatus()
 		default:

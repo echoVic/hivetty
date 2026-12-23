@@ -5,8 +5,8 @@ import (
 	"strings"
 
 	"github.com/echoVic/hivetty/client"
-	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 )
 
 // ── 等你处理 ──

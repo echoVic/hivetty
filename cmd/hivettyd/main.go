@@ -140,7 +140,9 @@ func main() {
 
 	log.Printf("hivettyd: 监听 %s", addr)
 	var extra []func(*http.ServeMux)
-	if gw := remote.StartForDaemon(ctx, wm, addr, "hivettyd"); gw != nil {
+	gw := remote.StartForDaemon(ctx, wm, addr, "hivettyd")
+	wm.StartKeepAwake(ctx, gw.KeepAwakeLinger)
+	if gw != nil {
 		extra = append(extra, gw.RegisterLocalRoutes)
 	}
 	srv := &http.Server{

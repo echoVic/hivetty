@@ -159,6 +159,7 @@
     "任务已完成": "task finished",
     "任务描述过长": "The task description is too long",
     "保存图片失败: %w": "Saving the image failed: %w",
+    "保存设置失败: %w": "Could not save the setting: %w",
     "修改 %s 的 ~/.claude/settings.json 失败：%w": "Couldn't change ~/.claude/settings.json on %s: %w",
     "修改 %s 的 ~/.codex/config.toml 失败：%w": "Couldn't change ~/.codex/config.toml on %s: %w",
     "其它状态码应报错": "Other status codes should return an error",
