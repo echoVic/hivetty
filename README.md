@@ -28,7 +28,7 @@ A native macOS terminal for running Claude Code, Codex and other CLI coding agen
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/notify-dark.webp">
-  <img alt="侧栏里等你确认的任务标成黄色，通知里写着它在问什么" src="docs/images/notify.webp">
+  <img alt="侧栏最上面的「等你处理」写着哪个任务在等确认、要执行什么命令，旁边是通知列表" src="docs/images/notify.webp">
 </picture>
 
 ### 改了什么，就在旁边看
@@ -37,7 +37,7 @@ A native macOS terminal for running Claude Code, Codex and other CLI coding agen
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/diff-dark.webp">
-  <img alt="终端和 Diff 并排，下方可以提交、通过、打回或合并" src="docs/images/diff.webp">
+  <img alt="终端和 Diff 并排，代码行上写了批注，下方可以发回给 Agent、提交、通过、打回或合并" src="docs/images/diff.webp">
 </picture>
 
 ### 人不在电脑前，用手机管
