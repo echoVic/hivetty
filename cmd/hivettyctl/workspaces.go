@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -486,6 +487,9 @@ func ctlWorkspacesInput(base string, args []string) {
 	paste := fs.Bool("paste", false, "以 bracketed paste 注入")
 	submit := fs.Bool("submit", false, "写入后自动回车")
 	interrupt := fs.Bool("interrupt", false, "先发送 Ctrl-C")
+	whenReady := fs.Bool("when-ready", false, "目标在等人确认时，等它处理完再发")
+	timeoutSec := fs.Float64("timeout", 600, "-when-ready 最多等多少秒")
+	force := fs.Bool("force", false, "目标在等人确认时也照发，用来回答那个确认")
 	_ = fs.Parse(args)
 	wid, rest, ok := resolveWorkspaceArg(fs.Args(), false)
 	if !ok {
@@ -497,7 +501,14 @@ func ctlWorkspacesInput(base string, args []string) {
 		Paste:     *paste,
 		Submit:    *submit,
 		Interrupt: *interrupt,
+		Force:     *force,
+		WhenReady: *whenReady,
+		TimeoutMs: int(*timeoutSec * 1000),
 	}); err != nil {
+		var busy *client.TerminalBusyError
+		if errors.As(err, &busy) && !*whenReady {
+			err = fmt.Errorf("%w\n加 -when-ready 等它处理完再发；确实要回答这个确认，就加 -force", err)
+		}
 		fatal(err)
 	}
 	fmt.Printf("✔ 已向 %s/%s 发送输入\n", wid, *tid)

@@ -56,6 +56,9 @@ var plainKeyBytes = map[string]string{
 type EngineBackend struct {
 	wm    *engine.WorkspaceManager
 	gitMu sync.Mutex
+
+	keyMu sync.Mutex
+	keyAt map[string]time.Time // 手机上一次给各工作区按键的时间
 }
 
 func NewEngineBackend(wm *engine.WorkspaceManager) *EngineBackend {
@@ -198,6 +201,7 @@ func (b *EngineBackend) Detail(wid string) (WorkspaceDetail, error) {
 	d := WorkspaceDetail{WorkspaceSummary: sum, LastMessage: lastMsg, ScreenText: text}
 	if perm != nil {
 		_, can := permissionKeys[agentKey(info)]
+		can = can || perm.Tool == engine.SetupTool
 		d.Permission = &PermissionView{Seq: perm.Seq, Tool: perm.Tool, Input: perm.Input, CanDecide: can}
 	}
 	return d, nil
@@ -330,7 +334,34 @@ func (b *EngineBackend) SendText(wid, text string, images []string) error {
 	if _, err := b.liveMain(wid); err != nil {
 		return err
 	}
-	return b.wm.Input(wid, "", engine.InputRequest{Data: text, Paste: true, Submit: true, Images: images})
+	if err := b.notAnswering(wid); err != nil {
+		return err
+	}
+	return b.wm.Input(wid, "", engine.InputRequest{Data: text, Paste: true, Submit: true, Images: images, Force: true})
+}
+
+// notAnswering 在主终端等人确认、而用户还没在手机上按过键时返回错误：这时发一段话再回车，等于替用户点头。
+// 按过键的说明用户正对着那个确认框操作（比如选了「自己输入」），接下来的文字就是写给它的。
+func (b *EngineBackend) notAnswering(wid string) error {
+	reason, since, blocked := b.wm.InputBlock(wid)
+	if !blocked {
+		return nil
+	}
+	b.keyMu.Lock()
+	defer b.keyMu.Unlock()
+	if b.keyAt[wid].After(since) && reason.Source != "setup" {
+		return nil
+	}
+	return &engine.TerminalBusyError{Reason: reason}
+}
+
+func (b *EngineBackend) noteKey(wid string) {
+	b.keyMu.Lock()
+	defer b.keyMu.Unlock()
+	if b.keyAt == nil {
+		b.keyAt = map[string]time.Time{}
+	}
+	b.keyAt[wid] = time.Now()
 }
 
 func (b *EngineBackend) SendKey(wid, key string, permissionSeq uint64) error {
@@ -339,6 +370,13 @@ func (b *EngineBackend) SendKey(wid, key string, permissionSeq uint64) error {
 		return err
 	}
 	if key == "allow" || key == "deny" {
+		if _, perm := ws.AgentReply(); perm != nil && perm.Tool == engine.SetupTool {
+			err := b.wm.AnswerSetup(wid, permissionSeq, key == "allow")
+			if errors.Is(err, engine.ErrPermissionStale) {
+				return ErrStale
+			}
+			return err
+		}
 		set, ok := permissionKeys[agentKey(ws.Info())]
 		if !ok {
 			return fmt.Errorf("%w: 这个 agent 不支持在手机上直接应答", ErrBadParams)
@@ -362,7 +400,11 @@ func (b *EngineBackend) SendKey(wid, key string, permissionSeq uint64) error {
 		}
 		data = key
 	}
-	return b.wm.Input(wid, "", engine.InputRequest{Data: data})
+	if err := b.wm.Input(wid, "", engine.InputRequest{Data: data, Force: true}); err != nil {
+		return err
+	}
+	b.noteKey(wid)
+	return nil
 }
 
 func (b *EngineBackend) Diff(wid string) (DiffView, error) {
@@ -409,6 +451,9 @@ func (b *EngineBackend) Review(wid, verdict, note string) error {
 		// 先确认能把意见送达，再改评审状态：终端已退出时不留下一个 agent 永远收不到的「已打回」。
 		if _, err := b.liveMain(wid); err != nil {
 			return err
+		}
+		if reason, _, blocked := b.wm.InputBlock(wid); blocked {
+			return &engine.TerminalBusyError{Reason: reason}
 		}
 	}
 	if _, err := b.wm.SetReview(wid, verdict, note); err != nil {

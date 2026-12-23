@@ -176,6 +176,11 @@ type SendBackRequest struct {
 	Submit   bool              `json:"submit"`
 }
 
+// TerminalBusyError 表示终端正在等人确认（或 Agent 还没启动），内容没有发出去。
+type TerminalBusyError struct{ Message string }
+
+func (e *TerminalBusyError) Error() string { return e.Message }
+
 // DirtyWorktreeError 表示归档 worktree 时存在未提交改动。
 type DirtyWorktreeError struct {
 	Message string
@@ -200,6 +205,9 @@ func parseAPIError(status int, body []byte) error {
 	if json.Unmarshal(body, &ae) == nil && (ae.Message != "" || ae.Error != "") {
 		if ae.Error == "dirty_worktree" {
 			return &DirtyWorktreeError{Message: ae.Message, Files: ae.Files}
+		}
+		if ae.Error == "terminal_busy" {
+			return &TerminalBusyError{Message: ae.Message}
 		}
 		if ae.Message != "" {
 			return fmt.Errorf("%s", ae.Message)
@@ -332,6 +340,9 @@ type InputRequest struct {
 	Submit    bool   `json:"submit,omitempty"`
 	Interrupt bool   `json:"interrupt,omitempty"`
 	BumpEpoch bool   `json:"bump_epoch,omitempty"`
+	Force     bool   `json:"force,omitempty"`      // 终端在等人确认时也照发，用来回答那个确认
+	WhenReady bool   `json:"when_ready,omitempty"` // 终端在等人确认时等它处理完再发
+	TimeoutMs int    `json:"timeout_ms,omitempty"` // WhenReady 最多等多久
 }
 
 // WaitRequest 描述阻塞等待终端状态或输出模式的请求体。
@@ -411,6 +422,11 @@ func (c *Client) TerminalOutput(wid, tid string, lines int, raw bool) (TerminalO
 func (c *Client) SendInput(wid, tid string, req InputRequest) error {
 	if strings.TrimSpace(tid) == "" {
 		tid = "agent"
+	}
+	if req.WhenReady {
+		long := *c
+		long.HTTP = &http.Client{Transport: c.HTTP.Transport} // 要等多久由请求里的 TimeoutMs 定
+		c = &long
 	}
 	return c.doJSON(http.MethodPost, "/api/v1/workspaces/"+wid+"/terminals/"+tid+"/input", req, nil)
 }

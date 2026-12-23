@@ -117,16 +117,19 @@ var registeredTools = []toolSpec{
 	},
 	{
 		Name:        "send_input",
-		Description: "向指定终端发送文本输入、bracketed paste、回车提交或 Ctrl-C 中断信号。",
+		Description: "向指定终端发送文本输入、bracketed paste、回车提交或 Ctrl-C 中断信号。目标正在等人确认（如权限请求）时不会发送并返回原因：用 when_ready 等它处理完再发。",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"workspace_id": map[string]any{"type": "string", "description": "工作区 ID"},
-				"terminal_id":  map[string]any{"type": "string", "description": "终端 ID，默认 agent"},
-				"data":         map[string]any{"type": "string", "description": "要写入的文本"},
-				"paste":        map[string]any{"type": "boolean", "description": "以 bracketed paste 写入多行文本或 Prompt"},
-				"submit":       map[string]any{"type": "boolean", "description": "写入后自动追加回车提交"},
-				"interrupt":    map[string]any{"type": "boolean", "description": "先发送 Ctrl-C (0x03) 中断当前命令"},
+				"workspace_id":    map[string]any{"type": "string", "description": "工作区 ID"},
+				"terminal_id":     map[string]any{"type": "string", "description": "终端 ID，默认 agent"},
+				"data":            map[string]any{"type": "string", "description": "要写入的文本"},
+				"paste":           map[string]any{"type": "boolean", "description": "以 bracketed paste 写入多行文本或 Prompt"},
+				"submit":          map[string]any{"type": "boolean", "description": "写入后自动追加回车提交"},
+				"interrupt":       map[string]any{"type": "boolean", "description": "先发送 Ctrl-C (0x03) 中断当前命令"},
+				"when_ready":      map[string]any{"type": "boolean", "description": "目标在等人确认时，等它处理完再发"},
+				"timeout_seconds": map[string]any{"type": "number", "description": "when_ready 最多等多少秒，默认 600"},
+				"force":           map[string]any{"type": "boolean", "description": "目标在等人确认时也照发，等于替用户回答那个确认。只有用户明确要求你代为回答时才用"},
 			},
 			"required": []string{"workspace_id"},
 		},
@@ -405,12 +408,15 @@ func dispatchTool(ctx context.Context, cli *client.Client, name string, rawArgs 
 
 	case "send_input":
 		var args struct {
-			WorkspaceID string `json:"workspace_id"`
-			TerminalID  string `json:"terminal_id"`
-			Data        string `json:"data"`
-			Paste       bool   `json:"paste"`
-			Submit      bool   `json:"submit"`
-			Interrupt   bool   `json:"interrupt"`
+			WorkspaceID string  `json:"workspace_id"`
+			TerminalID  string  `json:"terminal_id"`
+			Data        string  `json:"data"`
+			Paste       bool    `json:"paste"`
+			Submit      bool    `json:"submit"`
+			Interrupt   bool    `json:"interrupt"`
+			Force       bool    `json:"force"`
+			WhenReady   bool    `json:"when_ready"`
+			Timeout     float64 `json:"timeout_seconds"`
 		}
 		if err := decodeArgs(rawArgs, &args); err != nil {
 			return nil, err
@@ -423,6 +429,9 @@ func dispatchTool(ctx context.Context, cli *client.Client, name string, rawArgs 
 			Paste:     args.Paste,
 			Submit:    args.Submit,
 			Interrupt: args.Interrupt,
+			Force:     args.Force,
+			WhenReady: args.WhenReady,
+			TimeoutMs: int(args.Timeout * 1000),
 		}); err != nil {
 			return nil, err
 		}

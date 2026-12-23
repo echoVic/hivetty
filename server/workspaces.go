@@ -503,12 +503,31 @@ func AddWorkspaceRoutes(mux *http.ServeMux, wm *engine.WorkspaceManager) {
 		writeJSON(w, out)
 	}
 	handleInput := func(w http.ResponseWriter, r *http.Request, wid, tid string) {
-		var req engine.InputRequest
+		var req struct {
+			engine.InputRequest
+			WhenReady bool `json:"when_ready"` // 等终端能收消息了再发
+			TimeoutMs int  `json:"timeout_ms"`
+		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("body 必须为 JSON: %w", err))
 			return
 		}
-		if err := wm.Input(wid, tid, req); err != nil {
+		var err error
+		if req.WhenReady && !req.Force {
+			timeout := time.Duration(req.TimeoutMs) * time.Millisecond
+			if timeout <= 0 {
+				timeout = 10 * time.Minute
+			}
+			err = wm.InputWhenReady(r.Context(), wid, tid, req.InputRequest, min(timeout, 2*time.Hour))
+		} else {
+			err = wm.Input(wid, tid, req.InputRequest)
+		}
+		if err != nil {
+			var busy *engine.TerminalBusyError
+			if errors.As(err, &busy) {
+				writeJSONStatus(w, http.StatusConflict, map[string]string{"error": "terminal_busy", "message": err.Error()})
+				return
+			}
 			if strings.Contains(err.Error(), "已退出") {
 				writeErr(w, http.StatusConflict, err)
 				return

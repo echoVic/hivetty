@@ -43,6 +43,10 @@ type InputRequest struct {
 	// Images 是图片文件的绝对路径，在 Data 之前逐张单独粘贴（见 writePastes），给 agent 附图用。
 	// 非空时 Data 也按 bracketed paste 写入。
 	Images []string `json:"images,omitempty"`
+
+	// Force 表示调用方知道终端在等人回答，就是要把这些内容发给那个确认框。
+	// 不带时遇到确认框不发送，返回 *TerminalBusyError。
+	Force bool `json:"force,omitempty"`
 }
 
 // WaitOptions 描述阻塞等待终端状态或输出模式的条件。
@@ -202,6 +206,11 @@ func (m *WorkspaceManager) Input(wid, tid string, req InputRequest) error {
 	}
 	if exited, _ := term.PTY.Exited(); exited {
 		return fmt.Errorf("终端 %s/%s 已退出", s.ID, term.ID)
+	}
+	if !req.Force && !req.Interrupt && (req.Submit || req.Data != "" || len(req.Images) > 0) {
+		if reason, blocked := s.inputBlock(term); blocked {
+			return &TerminalBusyError{Reason: reason}
+		}
 	}
 	if len(req.Images) > 0 && s.Kind == WorkspaceKindSSH { // 图片是本机路径，先传到远端
 		ctx, cancel := context.WithTimeout(context.Background(), sshInputUploadTimeout)

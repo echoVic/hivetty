@@ -2,6 +2,18 @@
 
 All notable changes to Hivetty will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- **`.hivetty.json` 里的 setup 命令，头一次要你同意才运行**：这些命令是仓库带来的，以前新建 Worktree 就直接运行。现在会在终端里列出来问一次，同意后这个仓库的这组命令不再问，有改动会重新问。手机上也能直接允许或拒绝。升级后，已经在用的仓库也要确认一次。
+- **目标在等人确认时，`hivetty send` 和 MCP 的 `send_input` 不再发送**：那时的回车可能会替你点头。加 `-when-ready` 等它处理完再发；确实要回答那个确认，加 `-force`。手机上发消息、打回改动也一样，会提示你先处理确认。
+
+### Fixed
+
+- **等 setup 跑完才启动 Agent**：以前 Agent 和 setup 同时开始，Agent 可能在依赖装好之前就动手。现在 setup 在主终端里运行，看得到输出，全部成功后才启动 Agent、填入任务；没成功就停下，处理好以后重启工作区，任务会填进输入框。
+- **拒绝了 Claude 的权限请求后，工作区不再一直显示「等确认」**。
+
 ## [0.5.9] - 2026-12-23
 
 ### Added

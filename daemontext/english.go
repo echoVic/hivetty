@@ -58,6 +58,10 @@ var English = map[string]string{
 	"OpenCode 终端编程 Agent（支持 Session 续接）":                       "OpenCode terminal coding agent (supports session resume)",
 
 	// ── 工作区与终端 ──
+	"目标终端现在不能收消息：":             "The target terminal can't take messages right now: ",
+	"等待超时，消息没有发送":              "Timed out; the message was not sent",
+	"setup 还没跑完，等 Agent 启动后再发": "Setup is still running. Send again once the agent has started",
+	"Agent 在等你确认，先处理它，再发消息":    "The agent is waiting for your confirmation. Answer it first, then send your message",
 	"未知 agent %q": "Unknown agent %q",
 	"agent 规格 %q 无效，格式应为 name=bin[:arg…]": "Invalid agent spec %q; expected name=bin[:arg…]",
 	"未知工作区类型 %q（可选 local / worktree）":     "Unknown workspace type %q (local / worktree)",

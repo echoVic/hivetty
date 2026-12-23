@@ -782,7 +782,10 @@ func TestCreateHoldsPromptWhileStartupDialogIsShown(t *testing.T) {
 	}
 
 	// 用户回答对话框（在 Mac 上或手机上按键）。
-	if err := wm.Input(ws.ID, "", InputRequest{Data: "\r"}); err != nil {
+	if err := wm.Input(ws.ID, "", InputRequest{Data: "\r"}); err == nil {
+		t.Fatal("对话框还在时，没说明要回答它就不该发送")
+	}
+	if err := wm.Input(ws.ID, "", InputRequest{Data: "\r", Force: true}); err != nil {
 		t.Fatalf("Input: %v", err)
 	}
 	waitFor(t, 15*time.Second, "对话框关闭后任务描述被投递并提交", func() bool {

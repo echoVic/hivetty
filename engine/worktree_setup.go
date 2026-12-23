@@ -22,6 +22,42 @@ type worktreeSetup struct {
 	Cmds     []string `json:"cmds"`
 }
 
+const (
+	// SetupTool 是「要不要运行 setup」这个问题在 PermissionRequest 里的 Tool。
+	SetupTool = "setup"
+	// SetupRunningRule 是 setup 正在运行时 StateReason 的 Rule。
+	SetupRunningRule = "running"
+)
+
+// listing 是给用户看的命令清单。
+func (su worktreeSetup) listing() string {
+	var b strings.Builder
+	for i, c := range su.Cmds {
+		fmt.Fprintf(&b, "  %d. %s\n", i+1, strings.ReplaceAll(visibleCommand(c), "\n", "\n     "))
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// AnswerSetup 替用户在终端里回答「要不要运行 setup」。seq 对不上说明那个问题已经过去了。
+func (m *WorkspaceManager) AnswerSetup(wid string, seq uint64, yes bool) error {
+	w, err := m.Get(wid)
+	if err != nil {
+		return err
+	}
+	_, req := w.AgentReply()
+	if req == nil || req.Tool != SetupTool || req.Seq != seq {
+		return ErrPermissionStale
+	}
+	key := "n\r"
+	if yes {
+		key = "y\r"
+	}
+	if _, err := w.PTY().Write([]byte(key)); err != nil {
+		return fmt.Errorf("写入终端失败: %w", err)
+	}
+	return nil
+}
+
 // pendingPrompt 是还没交给 Agent 的任务描述。
 type pendingPrompt struct {
 	Text   string   `json:"text,omitempty"`
@@ -110,12 +146,8 @@ func wrapWithSetup(su worktreeSetup, w *Workspace, ask bool, shellBin string, pl
 	if ask {
 		askArg = "1"
 	}
-	var list strings.Builder
-	for i, c := range su.Cmds {
-		fmt.Fprintf(&list, "  %d. %s\n", i+1, strings.ReplaceAll(visibleCommand(c), "\n", "\n     "))
-	}
 	out := []string{"/bin/sh", "-c", worktreeSetupScript(plainShell), "_",
-		shellBin, su.RepoRoot, w.Dir, w.Branch, w.BaseBranch, askArg, strings.TrimRight(list.String(), "\n"), fmt.Sprint(len(su.Cmds))}
+		shellBin, su.RepoRoot, w.Dir, w.Branch, w.BaseBranch, askArg, su.listing(), fmt.Sprint(len(su.Cmds))}
 	for _, c := range su.Cmds {
 		out = append(out, visibleCommand(c), c)
 	}
@@ -189,6 +221,10 @@ func (m *WorkspaceManager) superviseLaunch(w *Workspace, ps *pty.Session) {
 				})
 				switch sp.Phase {
 				case pty.SetupAsking:
+					w.mu.Lock()
+					w.permissionSeq++
+					w.setupSeq = w.permissionSeq
+					w.mu.Unlock()
 					_, _ = m.Notify(w.ID, "setup 等你确认", "这个仓库的 .hivetty.json 要先运行几条命令，在终端里回答 y 或 n")
 				case pty.SetupFailed:
 					m.notifySetupFailed(w, ps, su, sp)

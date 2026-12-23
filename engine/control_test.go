@@ -170,7 +170,7 @@ func TestOSC7501StateDetectionPriorityAndSubTasks(t *testing.T) {
 	// 注意 state=clear 会清理 root + subTasks，所以先清 root 再写 subTasks
 	_ = subCmd
 	subCmd2 := "printf '\\033]7501;state=clear\\007\\033]7501;state=working:id=sub/read:progress=50\\007\\033]7501;state=error:id=sub/test:app=go\\007'\n"
-	if err := sm.Input(s.ID, MainTerminalID, InputRequest{Data: subCmd2, Submit: true}); err != nil {
+	if err := sm.Input(s.ID, MainTerminalID, InputRequest{Data: subCmd2, Submit: true, Force: true}); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, 4*time.Second, "OSC 7501 子任务聚合为 error", func() bool {

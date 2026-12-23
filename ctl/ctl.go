@@ -5,6 +5,7 @@ package ctl
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -301,6 +302,9 @@ func runSend(base string, args []string, stdout, stderr io.Writer) int {
 	paste := fs.Bool("paste", false, "以 bracketed paste 注入")
 	submit := fs.Bool("submit", false, "写入后自动回车")
 	interrupt := fs.Bool("interrupt", false, "先发送 Ctrl-C")
+	whenReady := fs.Bool("when-ready", false, "目标在等人确认时，等它处理完再发")
+	timeoutSec := fs.Float64("timeout", 600, "-when-ready 最多等多少秒")
+	force := fs.Bool("force", false, "目标在等人确认时也照发，用来回答那个确认")
 	jsonOut := fs.Bool("json", false, "输出 JSON")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -321,8 +325,15 @@ func runSend(base string, args []string, stdout, stderr io.Writer) int {
 		Paste:     *paste,
 		Submit:    *submit,
 		Interrupt: *interrupt,
+		Force:     *force,
+		WhenReady: *whenReady,
+		TimeoutMs: int(*timeoutSec * 1000),
 	}); err != nil {
 		fmt.Fprintln(stderr, "hivetty send:", err)
+		var busy *client.TerminalBusyError
+		if errors.As(err, &busy) && !*whenReady {
+			fmt.Fprintln(stderr, "加 -when-ready 等它处理完再发；确实要回答这个确认，就加 -force")
+		}
 		return 1
 	}
 	if *jsonOut {

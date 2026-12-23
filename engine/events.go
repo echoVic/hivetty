@@ -120,6 +120,7 @@ func (m *WorkspaceManager) watchStateTransitions(stop <-chan struct{}) {
 					progChanged := progRev != prevRev && progRev > 0
 					if changed {
 						tm.lastState = cur
+						tm.stateSince = time.Now()
 					}
 					if progChanged {
 						tm.lastProgRev = progRev

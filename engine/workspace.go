@@ -76,6 +76,7 @@ type WorkspaceTerminal struct {
 	hookInfo      string
 	hookAgent     string
 	lastState     string
+	stateSince    time.Time // lastState 是从什么时候开始的
 	lastProgRev   uint64
 }
 
@@ -229,8 +230,9 @@ type Workspace struct {
 	hookInfo  string
 	hookAgent string
 
-	setup   *worktreeSetup // 新建时要在 Agent 之前跑的命令，没有则为 nil
-	pending *pendingPrompt // 还没交给 Agent 的任务描述
+	setup    *worktreeSetup // 新建时要在 Agent 之前跑的命令，没有则为 nil
+	setupSeq uint64         // 「要不要运行 setup」这个问题的序号，和 permission 的共用一个计数
+	pending  *pendingPrompt // 还没交给 Agent 的任务描述
 }
 
 // WorkspaceManager 管理工作区的生命周期。
@@ -844,8 +846,12 @@ func (s *Workspace) ExitCode() int {
 
 // AgentReply 返回主终端 agent 最后一条回复的全文，以及当前待确认的权限请求（没有则为 nil）。
 func (s *Workspace) AgentReply() (lastMessage string, perm *PermissionRequest) {
+	asking := s.setupProgress(s.main())
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if asking.Phase == pty.SetupAsking && s.setup != nil {
+		return "", &PermissionRequest{Seq: s.setupSeq, Tool: SetupTool, Input: s.setup.listing(), At: asking.At}
+	}
 	if s.permission != nil && s.hookState == AgentStateBlocked {
 		p := *s.permission
 		perm = &p
@@ -1026,7 +1032,7 @@ func (m *WorkspaceManager) ApplyHookEvent(ev HookEvent) (bool, error) {
 	if target != nil {
 		cur, reason := s.DetectTerminalState(target)
 		s.mu.Lock()
-		target.lastState = cur
+		target.lastState, target.stateSince = cur, now
 		s.mu.Unlock()
 		if cur != prevState || ev.State != "" {
 			m.PublishEvent(Event{
@@ -1139,6 +1145,10 @@ func blockedOnScreen(t *WorkspaceTerminal, now time.Time) (StateReason, bool) {
 	tail := strings.Join(lines, "\n")
 	for _, r := range blockedRules {
 		if strings.Contains(tail, r.match) {
+			// 输出里还有这句，但屏幕上已经没了：确认框回答过、擦掉了。
+			if screen, ok := currentScreen(t); ok && !strings.Contains(screen, r.match) {
+				continue
+			}
 			return StateReason{Source: "heuristic", Rule: r.match, Detail: "疑似" + r.reason, At: now}, true
 		}
 	}
@@ -1165,7 +1175,7 @@ func (s *Workspace) DetectTerminalState(t *WorkspaceTerminal) (string, StateReas
 		if reason, ok := blockedOnScreen(t, now); ok {
 			return AgentStateBlocked, reason
 		}
-		return AgentStateWorking, StateReason{Source: "setup", Rule: "running", Detail: s.setupText(sp), At: now}
+		return AgentStateWorking, StateReason{Source: "setup", Rule: SetupRunningRule, Detail: s.setupText(sp), At: now}
 	}
 	lastOut := t.PTY.LastOutputAt()
 	lastIn := t.PTY.LastInputAt()
@@ -1200,7 +1210,7 @@ func (s *Workspace) DetectTerminalState(t *WorkspaceTerminal) (string, StateReas
 	s.mu.Lock()
 	hs, he, hat, hinfo := t.hookState, t.hookEpoch, t.hookAt, t.hookInfo
 	epoch := s.Epoch
-	activeCmd, detectedAgent := t.activeCmd, t.detectedAgent
+	activeCmd, detectedAgent, hookAgent := t.activeCmd, t.detectedAgent, t.hookAgent
 	isMain := len(s.terminals) > 0 && s.terminals[0] == t
 	wsAgent := s.Agent
 	if hs == AgentStateDone && !lastIn.IsZero() && lastIn.After(hat) && !lastOut.IsZero() && lastOut.After(lastIn) {
@@ -1213,7 +1223,12 @@ func (s *Workspace) DetectTerminalState(t *WorkspaceTerminal) (string, StateReas
 	if hs != "" && he == epoch {
 		valid := false
 		switch hs {
-		case AgentStateBlocked, AgentStateDone:
+		case AgentStateBlocked:
+			valid = !(hookAgent == "claude" || hookAgent == "codex") || !hookDialogAnswered(t, hat, lastIn, now)
+			if !valid {
+				s.clearAnsweredHook(t, hat)
+			}
+		case AgentStateDone:
 			valid = true
 		case AgentStateWorking:
 			valid = now.Sub(hat) < 5*time.Minute && (detectedAgent != "" || activeCmd != "" || (isMain && wsAgent != "shell") || now.Sub(hat) < 10*time.Second)
@@ -2056,6 +2071,9 @@ func (m *WorkspaceManager) SendBack(wid string, comments []SendBackComment, note
 	}
 	if s.Kind == WorkspaceKindSSH && !s.remoteAgentReady(main) {
 		return nil, ErrNoRemoteAgent
+	}
+	if reason, blocked := s.inputBlock(main); blocked {
+		return nil, &TerminalBusyError{Reason: reason}
 	}
 	payload := bracketedPaste(FormatSendBack(comments, note))
 	if submit {

@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/echoVic/hivetty/client"
 	"github.com/echoVic/hivetty/engine"
@@ -89,5 +90,61 @@ func TestCtlCommandsAndContextAwareness(t *testing.T) {
 	var runRes client.RunResult
 	if err := json.Unmarshal([]byte(out), &runRes); err != nil || runRes.Split != "vertical" || runRes.ExitCode != 5 || !strings.Contains(runRes.Output, "CTL_RUN_FAIL") {
 		t.Fatalf("run -wait -json 返回异常: err=%v out=%s", err, out)
+	}
+}
+
+// 目标在等人确认时，send 不发送并说清怎么办；-force 照发，-when-ready 等处理完再发。
+func TestSendRespectsPendingConfirmation(t *testing.T) {
+	orch, err := engine.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wm := engine.NewWorkspaceManager(orch, []engine.Agent{{Name: "shell", Bin: "/bin/cat"}})
+	t.Cleanup(wm.CloseAll)
+	ts := httptest.NewServer(server.NewStandaloneMux(orch, wm))
+	t.Cleanup(ts.Close)
+	ws, err := wm.Create(engine.CreateWorkspaceRequest{Name: "w", Agent: "shell", Kind: engine.WorkspaceKindLocal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := func(state string) {
+		t.Helper()
+		if _, err := wm.ApplyHookEvent(engine.HookEvent{WorkspaceID: ws.ID, State: state, Detail: "等待权限确认: Bash"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("HIVETTY_WORKSPACE_ID", ws.ID)
+	t.Setenv("HIVETTY_TERMINAL_ID", "agent")
+	send := func(args ...string) (int, string) {
+		var out, errBuf bytes.Buffer
+		code := Run(strings.TrimPrefix(ts.URL, "http://"), append([]string{"send"}, args...), &out, &errBuf)
+		return code, errBuf.String()
+	}
+	screen := func() string { return string(ws.PTY().Scrollback()) }
+
+	report(engine.AgentStateBlocked)
+	code, msg := send("-submit", "SNEAKED")
+	if code != 1 || !strings.Contains(msg, "等待权限确认: Bash") || !strings.Contains(msg, "-when-ready") || !strings.Contains(msg, "-force") {
+		t.Fatalf("code=%d msg=%q", code, msg)
+	}
+	if code, msg := send("-when-ready", "-timeout", "0.4", "-submit", "SNEAKED"); code != 1 || !strings.Contains(msg, "超时") {
+		t.Fatalf("code=%d msg=%q", code, msg)
+	}
+	if code, msg := send("-force", "-submit", "ANSWER"); code != 0 {
+		t.Fatalf("code=%d msg=%q", code, msg)
+	}
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		_, _ = wm.ApplyHookEvent(engine.HookEvent{WorkspaceID: ws.ID, State: engine.AgentStateWorking})
+	}()
+	if code, msg := send("-when-ready", "-timeout", "10", "-submit", "QUEUED"); code != 0 {
+		t.Fatalf("code=%d msg=%q", code, msg)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(screen(), "QUEUED") && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if s := screen(); !strings.Contains(s, "ANSWER") || !strings.Contains(s, "QUEUED") || strings.Contains(s, "SNEAKED") {
+		t.Fatalf("终端内容: %q", s)
 	}
 }

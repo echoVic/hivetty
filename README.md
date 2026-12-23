@@ -145,9 +145,12 @@ hivetty split -dir horizontal -title "test"         # 在当前工作区拆分�
 hivetty run -wait -- go test ./...                  # 在新窗格执行命令并等待退出码与输出
 hivetty capture --lines 80                          # 读取终端尾部输出快照
 hivetty send "请继续执行\n"                         # 向指定终端注入输入
+hivetty send -when-ready -submit "跑一下测试"       # 目标在等人确认时，等它处理完再发
 hivetty wait -state done,blocked -timeout 120s      # 阻塞等待 Agent 状态变更
 hivetty mcp                                         # 启动 Stdio MCP Server
 ```
+
+目标终端正在等人确认（比如 Agent 的权限请求）时，`send` 不会发送，并告诉你它在等什么：这时的回车可能会替你点头。确实要回答那个确认，加 `-force`。
 
 完整 `hivettyctl` 管理命令：
 

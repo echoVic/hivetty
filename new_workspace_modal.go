@@ -322,7 +322,7 @@ func (a *app) submitNewWorkspace() {
 		})
 		if launchedFallback != "" {
 			time.Sleep(350 * time.Millisecond)
-			_ = cli.SendInput(ws.ID, "agent", client.InputRequest{Data: launchedFallback, Submit: true})
+			_ = cli.SendInput(ws.ID, "agent", client.InputRequest{Data: launchedFallback, Submit: true, WhenReady: true})
 		}
 	}()
 }

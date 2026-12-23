@@ -7,6 +7,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"github.com/echoVic/hivetty/engine"
 )
 
 // 后端通过这些哨兵错误告诉协议层该返回哪个错误码；其他错误一律是 internal。
@@ -221,6 +223,7 @@ func decodeParams(params json.RawMessage, v any) *Error {
 }
 
 func mapBackendError(err error) *Error {
+	var busy *engine.TerminalBusyError
 	switch {
 	case err == nil:
 		return nil
@@ -230,6 +233,11 @@ func mapBackendError(err error) *Error {
 		return &Error{Code: CodeTerminalExited, Message: "终端已退出，请在 Mac 上重启工作区"}
 	case errors.Is(err, ErrStale):
 		return &Error{Code: CodeStale, Message: "权限请求已变化，请刷新后再试"}
+	case errors.As(err, &busy): // 页面收到 stale 会重新取一次详情，把要确认的内容显示出来
+		if busy.Reason.Rule == engine.SetupRunningRule {
+			return &Error{Code: CodeStale, Message: "setup 还没跑完，等 Agent 启动后再发"}
+		}
+		return &Error{Code: CodeStale, Message: "Agent 在等你确认，先处理它，再发消息"}
 	case errors.Is(err, ErrGitTargetMoved):
 		return &Error{Code: CodeStale, Message: err.Error()}
 	case errors.Is(err, ErrBadParams), errors.Is(err, errBadSubscription), errors.Is(err, errNoSubscription),
