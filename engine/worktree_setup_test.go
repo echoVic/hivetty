@@ -13,6 +13,7 @@ import (
 // setupRepo 建一个带 .hivetty.json 的仓库和一个假 Agent：启动时报一声，然后原样回显输入。
 func setupRepo(t *testing.T, cfg string) (*WorkspaceManager, string) {
 	t.Helper()
+	t.Setenv("SHELL", "/bin/sh") // 不读本机的 zshrc：里面有 nvm 时光启动就要好几秒
 	repo := newGitRepoForSessions(t)
 	writeFile(t, filepath.Join(repo, ".hivetty.json"), cfg)
 	bin := filepath.Join(t.TempDir(), "fake-agent")
