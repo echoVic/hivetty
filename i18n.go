@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -73,7 +74,24 @@ func englishText(s string) string {
 
 // trf 是带参数的 tr：先翻译格式串，再代入参数。
 func trf(format string, args ...any) string {
-	return fmt.Sprintf(tr(format), args...)
+	return formatText(tr(format), args...)
+}
+
+var pluralForms = regexp.MustCompile(`(\d+) \{([^{}|]+)\|([^{}|]+)\}`)
+
+// formatText 把参数代入已经翻译好的格式串。英文译文里 "%d {file|files}" 按前面的数字选单数或复数。
+func formatText(format string, args ...any) string {
+	s := fmt.Sprintf(format, args...)
+	if !strings.Contains(format, "d {") {
+		return s
+	}
+	return pluralForms.ReplaceAllStringFunc(s, func(m string) string {
+		p := pluralForms.FindStringSubmatch(m)
+		if p[1] == "1" {
+			return p[1] + " " + p[2]
+		}
+		return p[1] + " " + p[3]
+	})
 }
 
 var (

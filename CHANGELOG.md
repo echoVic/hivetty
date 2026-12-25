@@ -2,6 +2,14 @@
 
 All notable changes to Hivetty will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- **分屏较窄时，标题栏右边的「Diff」按钮不再被挤出窗口**：放不下时先缩短标签页的名字，再左右滚动，正在看的标签页一直看得见。窗格更窄时，依次收起分屏、PR、网页预览和启动开发服务器这几个按钮；它们在「＋」的右键菜单、侧栏或命令面板里都还有。
+- **侧栏卡片的标题和端口号，和其他几行左对齐了**。
+- **英文界面数量为 1 时用单数**，比如 “1 file”“1 comment to send back”。
+
 ## [0.6.0] - 2026-12-23
 
 ### Added

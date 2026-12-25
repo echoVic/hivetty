@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/glass"
@@ -1667,6 +1668,11 @@ func (a *app) terminalPaneColor(pick func(themePalette) string) func() style.Col
 	return func() style.Color { a.observe(); return style.Hex(pick(a.palette())) }
 }
 
+const (
+	paneAddWidth    = 22 // 「＋」按钮
+	paneTabMinWidth = 84 // 标签页缩到最窄时的宽度：图标、两三个字和关闭按钮
+)
+
 func (a *app) renderPaneTabBar(t *ui.Theme, wid string, layout func() *workspaceUI, leaf *paneNode, multiPane, atTop, atLeft, atRight bool, hasTopAccent func() bool) func() bool {
 	c := ui.Current()
 	barH := float32(30)
@@ -1698,6 +1704,16 @@ func (a *app) renderPaneTabBar(t *ui.Theme, wid string, layout func() *workspace
 		row.DragWindow()
 	}
 	a.paneTabDrop(row, wid, leaf, "", dragOver)
+	// 窗格窄了先缩标签页，再收起别处也有入口的按钮，保证最右边的 Diff 一直点得到。
+	reviewControls := atTop && atRight
+	width := row.Size()
+	atLeast := func(w float32) func() bool {
+		return func() bool { got := width.Get().Width; return got == 0 || got >= w }
+	}
+	splitButtonsFit := atLeast(200)
+	if reviewControls {
+		splitButtonsFit = atLeast(480)
+	}
 	var tabElements map[string]ui.Element
 	row.Children(func() {
 		if atTop && atLeft {
@@ -1707,32 +1723,6 @@ func (a *app) renderPaneTabBar(t *ui.Theme, wid string, layout func() *workspace
 			})
 		}
 
-		// TabsBase assigns indexes once. Recreate just its list on reorder so
-		// keyboard navigation follows the new order and the pane body stays put.
-		ui.DynamicOn(func() string { layout(); return strings.Join(leaf.tabs, "\x00") }, func(_ string) {
-			ids := slices.Clone(leaf.tabs)
-			tabElements = make(map[string]ui.Element, len(ids))
-			index := ui.NewSignal(max(0, slices.Index(ids, leaf.activeTID)))
-			ui.Watch(func() int { layout(); return max(0, slices.Index(ids, leaf.activeTID)) }, func(i, _ int) { index.Set(i) })
-			tabs := ui.TabsBase(index)
-			tabs.List.Key("pane-tabs-"+wid+"-"+leaf.id).Style(style.Gap(4), style.Align(style.Center)).
-				OnChange(onUI(a, func() {
-					if i := index.Peek(); i >= 0 && i < len(ids) && slices.Contains(leaf.tabs, ids[i]) {
-						leaf.activeTID = ids[i]
-						if su := a.workspaceUIs[wid]; su != nil {
-							su.focusedPaneID = leaf.id
-						}
-						a.saveLayoutIfChanged()
-					}
-				})).Children(func() {
-				for _, tid := range ids {
-					tab := tabs.Tab()
-					tabElements[tid] = tab
-					a.renderPaneTab(t, wid, leaf, tid, tab, func() bool { layout(); return leaf.activeTID == tid })
-				}
-			})
-		})
-
 		focusPane := func() {
 			if su := a.workspaceUIs[wid]; su != nil && su.focusedPaneID != leaf.id {
 				su.focusedPaneID = leaf.id
@@ -1740,14 +1730,68 @@ func (a *app) renderPaneTabBar(t *ui.Theme, wid string, layout func() *workspace
 			}
 		}
 		addShell := onUI(a, func() { focusPane(); a.addShellTabInPane(wid, leaf.id) })
-		a.terminalPaneIcon(t, "pane-add-"+leaf.id, iconPlus, 13, 22, "新建终端标签页", "在此窗格新建终端 ⌘T（右键可新建 Web / Diff / 文件 Tab）", addShell).
-			ContextMenu(func(m *ui.Menu) {
-				m.Item(tr("新建终端标签页 (⌘T)")).OnClick(addShell)
-				m.Item(tr("打开 Diff 评审 (⇧⌘G)")).OnClick(onUI(a, func() { a.openDiffTabInPane(wid, leaf.id) }))
-				m.Item(tr("新建 Web 预览 Tab")).OnClick(onUI(a, func() { a.openNewWebTabInPane(wid, leaf.id, a.defaultWebPreviewURL()) }))
-				m.Item(tr("打开文件 / Markdown…")).OnClick(onUI(a, func() { focusPane(); a.openFileDialogForPreview() }))
+		tabArea := ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Gap(4), style.Align(style.Center))
+		areaSize := tabArea.Size()
+		tabRoom := func() float32 { return areaSize.Get().Width - paneAddWidth - 4 }
+		tabArea.Children(func() {
+			ui.Row().Style(style.MinWidth(0), style.Overflow(style.ScrollX)).Scrollbars(false).Children(func() {
+				// TabsBase assigns indexes once. Recreate just its list on reorder so
+				// keyboard navigation follows the new order and the pane body stays put.
+				ui.DynamicOn(func() string { layout(); return strings.Join(leaf.tabs, "\x00") }, func(_ string) {
+					ids := slices.Clone(leaf.tabs)
+					tabElements = make(map[string]ui.Element, len(ids))
+					index := ui.NewSignal(max(0, slices.Index(ids, leaf.activeTID)))
+					ui.Watch(func() int { layout(); return max(0, slices.Index(ids, leaf.activeTID)) }, func(i, _ int) { index.Set(i) })
+					tabs := ui.TabsBase(index)
+					tabs.List.Key("pane-tabs-"+wid+"-"+leaf.id).Style(style.Gap(4), style.Align(style.Center), style.MaxWidth(func() float32 {
+						if room := tabRoom(); room > 0 {
+							return max(room, float32(len(ids)*(paneTabMinWidth+4)))
+						}
+						return 1 << 16
+					})).
+						OnChange(onUI(a, func() {
+							if i := index.Peek(); i >= 0 && i < len(ids) && slices.Contains(leaf.tabs, ids[i]) {
+								leaf.activeTID = ids[i]
+								if su := a.workspaceUIs[wid]; su != nil {
+									su.focusedPaneID = leaf.id
+								}
+								a.saveLayoutIfChanged()
+							}
+						})).Children(func() {
+						for _, tid := range ids {
+							tab := tabs.Tab()
+							tabElements[tid] = tab
+							a.renderPaneTab(t, wid, leaf, tid, tab, func() bool { layout(); return leaf.activeTID == tid })
+							tab.Style(style.MaxWidth(func() float32 {
+								if room := tabRoom(); room > 0 {
+									return room
+								}
+								return 1 << 16
+							}))
+						}
+					})
+					// 标签页多到放不下时，正在看的那个总在眼前；宽度变了要重新对一次。
+					listSize := tabs.List.Size()
+					ui.Effect(func() {
+						tabRoom()
+						listSize.Get()
+						if i := index.Get(); i < len(ids) {
+							tabElements[ids[i]].ScrollIntoView(ui.ScrollIntoViewOptions{})
+						}
+					})
+				})
 			})
-		ui.Spacer()
+			a.terminalPaneIcon(t, "pane-add-"+leaf.id, iconPlus, 13, paneAddWidth, "新建终端标签页", "在此窗格新建终端 ⌘T（右键可新建 Web / Diff / 文件 Tab）", addShell).
+				ContextMenu(func(m *ui.Menu) {
+					m.Item(tr("新建终端标签页 (⌘T)")).OnClick(addShell)
+					m.Item(tr("打开 Diff 评审 (⇧⌘G)")).OnClick(onUI(a, func() { a.openDiffTabInPane(wid, leaf.id) }))
+					m.Item(tr("新建 Web 预览 Tab")).OnClick(onUI(a, func() { a.openNewWebTabInPane(wid, leaf.id, a.defaultWebPreviewURL()) }))
+					m.Item(tr("打开文件 / Markdown…")).OnClick(onUI(a, func() { focusPane(); a.openFileDialogForPreview() }))
+					m.Separator()
+					m.Item(tr("左右分屏 ⌘D")).OnClick(onUI(a, func() { a.splitPane(wid, leaf.id, splitHorizontal) }))
+					m.Item(tr("上下分屏 ⇧⌘D")).OnClick(onUI(a, func() { a.splitPane(wid, leaf.id, splitVertical) }))
+				})
+		})
 
 		ui.Show(func() bool {
 			su := layout()
@@ -1769,16 +1813,18 @@ func (a *app) renderPaneTabBar(t *ui.Theme, wid string, layout func() *workspace
 		})
 
 		disconnected := func() bool { a.observe(); return !a.connOK }
-		a.terminalPaneIcon(t, "pane-split-h-"+leaf.id, iconSplitRight, 14, 24, "左右分屏", "左右分屏 ⌘D",
-			onUI(a, func() { a.splitPane(wid, leaf.id, splitHorizontal) })).Disabled(disconnected)
-		a.terminalPaneIcon(t, "pane-split-v-"+leaf.id, iconSplitDown, 14, 24, "上下分屏", "上下分屏 ⇧⌘D",
-			onUI(a, func() { a.splitPane(wid, leaf.id, splitVertical) })).Disabled(disconnected)
+		ui.Show(splitButtonsFit, func() {
+			a.terminalPaneIcon(t, "pane-split-h-"+leaf.id, iconSplitRight, 14, 24, "左右分屏", "左右分屏 ⌘D",
+				onUI(a, func() { a.splitPane(wid, leaf.id, splitHorizontal) })).Disabled(disconnected)
+			a.terminalPaneIcon(t, "pane-split-v-"+leaf.id, iconSplitDown, 14, 24, "上下分屏", "上下分屏 ⇧⌘D",
+				onUI(a, func() { a.splitPane(wid, leaf.id, splitVertical) })).Disabled(disconnected)
+		})
 		if multiPane {
 			a.terminalPaneIcon(t, "pane-close-"+leaf.id, iconClose, 12, 22, "关闭窗格", "关闭当前窗格 ⌘W",
 				onUI(a, func() { a.closeSpecificPane(wid, leaf.id) }))
 		}
-		if atTop && atRight {
-			a.renderPaneReviewControls(t, wid, layout, disconnected)
+		if reviewControls {
+			a.renderPaneReviewControls(t, wid, layout, disconnected, atLeast)
 		}
 	})
 	return func() bool { return tabElements[leaf.activeTID].Focused() }
@@ -1789,9 +1835,10 @@ func (a *app) terminalPaneIcon(t *ui.Theme, key string, icon uiIcon, size, width
 		Label(a.localeText(label)).Tooltip(a.localeText(tip))
 }
 
-func (a *app) renderPaneReviewControls(t *ui.Theme, wid string, layout func() *workspaceUI, disconnected func() bool) {
-	a.paneReviewPill(t, wid, nil)
-	a.devServerButton(t, wid, disconnected)
+func (a *app) renderPaneReviewControls(t *ui.Theme, wid string, layout func() *workspaceUI, disconnected func() bool, atLeast func(float32) func() bool) {
+	// PR 在侧栏卡片和 Diff 底栏里都有，Web 预览在「＋」的右键菜单里有，开发服务器在命令面板里有。
+	ui.Show(atLeast(420), func() { a.paneReviewPill(t, wid, nil) })
+	ui.Show(atLeast(240), func() { a.devServerButton(t, wid, disconnected) })
 	activePanel := func() *panelTab {
 		if su := layout(); su != nil {
 			if leaf := su.findLeaf(su.focusedPaneID); leaf != nil {
@@ -1810,17 +1857,19 @@ func (a *app) renderPaneReviewControls(t *ui.Theme, wid string, layout func() *w
 		})
 	}
 	buttonStyle := style.Of(style.Height(24), style.Radius(radiusSm), style.FontSize(11), style.FontWeight(style.Weight(uiWeightMedium)))
-	ui.Button(func() string {
-		a.observe()
-		if ws := a.findWorkspace(wid); ws != nil && len(ws.Ports) > 0 {
-			return fmt.Sprintf(":%d", ws.Ports[0])
-		}
-		return "Web"
-	}).Key("pane-web").Style(buttonStyle, toggleStyle(panelTabWeb)).Disabled(disconnected).
-		Label(a.localeText("Web 预览")).Tooltip(a.localeText("分屏打开 WebView 预览 Tab（右键再开一个）")).
-		ContextMenu(func(m *ui.Menu) {
-			m.Item(tr("新建独立 Web 预览 Tab")).OnClick(onUI(a, func() { a.openNewWebTab(a.defaultWebPreviewURL()) }))
-		}).OnClick(onUI(a, func() { a.openWebPreview(a.defaultWebPreviewURL()) }))
+	ui.Show(atLeast(280), func() {
+		ui.Button(func() string {
+			a.observe()
+			if ws := a.findWorkspace(wid); ws != nil && len(ws.Ports) > 0 {
+				return fmt.Sprintf(":%d", ws.Ports[0])
+			}
+			return "Web"
+		}).Key("pane-web").Style(buttonStyle, toggleStyle(panelTabWeb)).Disabled(disconnected).
+			Label(a.localeText("Web 预览")).Tooltip(a.localeText("分屏打开 WebView 预览 Tab（右键再开一个）")).
+			ContextMenu(func(m *ui.Menu) {
+				m.Item(tr("新建独立 Web 预览 Tab")).OnClick(onUI(a, func() { a.openNewWebTab(a.defaultWebPreviewURL()) }))
+			}).OnClick(onUI(a, func() { a.openWebPreview(a.defaultWebPreviewURL()) }))
+	})
 	ui.Button("Diff").Key("pane-diff").Style(buttonStyle, toggleStyle(panelTabDiff)).Disabled(disconnected).
 		Tooltip(a.localeText("分屏打开/切换 Diff 评审 Tab ⇧⌘G")).OnClick(onUI(a, a.toggleDiffTab))
 }
@@ -1921,7 +1970,7 @@ func (a *app) renderPaneTab(t *ui.Theme, wid string, leaf *paneNode, tid string,
 			return ""
 		}
 		return current.tip
-	}).Style(style.Padding(2, 8), style.Radius(radiusSm), style.Gap(5), style.Align(style.Center),
+	}).Style(style.Padding(2, 8), style.Radius(radiusSm), style.Gap(5), style.Align(style.Center), style.NoShrink(false),
 		style.Background(func() style.Color {
 			a.observe()
 			if selected() {
@@ -1947,9 +1996,16 @@ func (a *app) renderPaneTab(t *ui.Theme, wid string, leaf *paneNode, tid string,
 			icon := a.panelTabIcon(a.panelTab(wid, tid))
 			ui.Show(selected, func() { renderUIIcon(icon, 12, t.Accent) }, func() { renderUIIcon(icon, 12, t.TextMuted) })
 		} else {
-			ui.Text("●").Style(style.FontSize(8), style.TextColor(func() style.Color { return p.Get().dot }))
+			ui.Text("●").Style(style.FontSize(8), style.NoShrink(true), style.TextColor(func() style.Color { return p.Get().dot }))
 		}
 		ui.Text(func() string { return p.Get().display }).Style(style.FontSize(12), style.SingleLine(true),
+			style.Dynamic(func() style.Attr {
+				// 短名字不缩，长名字至少留几个字。
+				if utf8.RuneCountInString(p.Get().display) <= 4 {
+					return style.NoShrink(true)
+				}
+				return style.MinWidth(28)
+			}),
 			style.Dynamic(func() style.Attr {
 				if selected() {
 					return style.Of(style.FontWeight(style.Weight(uiWeightMedium)), style.TextColor(t.Text))
@@ -1962,7 +2018,7 @@ func (a *app) renderPaneTab(t *ui.Theme, wid string, leaf *paneNode, tid string,
 				closeLabel = a.localeText("关闭标签页 ")
 			}
 			ui.Button("×").Key("close-tab-"+leaf.id+"-"+tid).
-				Style(style.Width(16), style.Height(16), style.Radius(radiusXs), style.FontSize(11), style.Background(style.Transparent), style.TextColor(t.TextMuted)).
+				Style(style.Width(16), style.Height(16), style.Padding(0), style.NoShrink(true), style.Radius(radiusXs), style.FontSize(11), style.Background(style.Transparent), style.TextColor(t.TextMuted)).
 				Label(func() string { return closeLabel() + p.Get().label }).OnClick(onUI(a, func() { a.closeTab(wid, tid) }))
 		}
 	})

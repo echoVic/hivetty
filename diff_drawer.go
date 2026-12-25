@@ -475,7 +475,7 @@ func (a *app) diffHeader(ws func() *client.Workspace, diff *ui.Memo[*client.Diff
 		ui.Show(func() bool { d := diff.Get(); return d != nil && len(d.Files) > 0 }, func() {
 			ui.Text(func() string {
 				if d := diff.Get(); d != nil {
-					return fmt.Sprintf(statsLabel(), len(d.Files), d.Add, d.Del)
+					return formatText(statsLabel(), len(d.Files), d.Add, d.Del)
 				}
 				return ""
 			}).Style(style.FontSize(11), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
@@ -1211,7 +1211,7 @@ func (a *app) sendBackBar(sid string) {
 	ui.Column().Style(style.Width(style.Fill), style.Padding(8, 10, 8, 10), style.Gap(6), style.Background(style.Palette.SurfaceHover),
 		style.BorderColor(style.Palette.Border), style.BorderWidth(1, 0, 0, 0)).Children(func() {
 		ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
-			ui.Text(func() string { a.observe(); return fmt.Sprintf(label(), len(a.savedComments(sid))) }).
+			ui.Text(func() string { a.observe(); return formatText(label(), len(a.savedComments(sid))) }).
 				Style(style.FontSize(12), style.FontWeight(style.Weight(uiWeightSemibold)), style.TextColor(style.Palette.Accent))
 			ui.Spacer()
 			// 远端 agent 不一定检测得到，留一条自己粘贴的路。

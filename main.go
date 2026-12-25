@@ -2179,8 +2179,9 @@ func (a *app) renderWorkspaceCard(t *ui.Theme, s *client.Workspace, tab workspac
 					title = s.Branch
 				}
 				draft := ui.NewSignal(title)
+				// EditableText 自带 5 点左边距（改名时输入框的边框和内边距），往回收，标题才和下面几行对齐。
 				ui.EditableText(draft).Key("sb-title-"+s.ID).
-					Style(style.FontSize(13), style.FontWeight(style.Weight(uiWeightSemibold)), style.TextColor(titleCol), style.Grow(1)).
+					Style(style.MarginLeft(-5), style.FontSize(13), style.FontWeight(style.Weight(uiWeightSemibold)), style.TextColor(titleCol), style.Grow(1)).
 					OnChange(onUI(a, func() { a.renameWorkspaceInline(s.ID, draft.Peek()) }))
 
 				if s.UnreadCount > 0 {
@@ -2407,7 +2408,8 @@ func (a *app) sidebarPRBadge(wid string, pr *client.PRStatus, sel bool) {
 func (a *app) sidebarPortsRow(s *client.Workspace, portsStr string, portCol style.Color) {
 	wid := s.ID
 	limit := min(3, len(s.Ports))
-	ui.Row().Style(style.Width(style.Fill), style.Gap(4), style.Align(style.Center)).Label(portsStr).Children(func() {
+	// 往左收掉第一个按钮的内边距，端口号才和上面几行对齐。
+	ui.Row().Style(style.Width(style.Fill), style.MarginLeft(-4), style.Gap(4), style.Align(style.Center)).Label(portsStr).Children(func() {
 
 		for i := 0; i < limit; i++ {
 			port := s.Ports[i]
