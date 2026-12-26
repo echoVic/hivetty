@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 )
@@ -30,7 +31,7 @@ type termRuntimeMetric struct {
 	ports         []int // 这个终端里的进程监听的端口
 }
 
-// collectRuntimeMetrics 单次采集 ps 快照，同时识别前台进程/Agent 与子孙进程监听的 TCP 端口。
+// collectRuntimeMetrics 取一份 ps 快照，同时识别前台进程/Agent 与子孙进程监听的 TCP 端口。
 func collectRuntimeMetrics(rootPIDs []int) (ports []int, detectedAgent, activeCmd string) {
 	var roots []int
 	for _, p := range rootPIDs {
@@ -43,7 +44,7 @@ func collectRuntimeMetrics(rootPIDs []int) (ports []int, detectedAgent, activeCm
 	}
 
 	pids := roots
-	if snap, ok := snapshotProcesses(); ok {
+	if snap, ok := sharedProcesses.get(roots); ok {
 		detectedAgent, activeCmd = detectActiveProcess(roots, snap)
 		if desc := collectDescendantPIDs(roots, snap.children); len(desc) > 0 {
 			pids = desc
@@ -53,7 +54,7 @@ func collectRuntimeMetrics(rootPIDs []int) (ports []int, detectedAgent, activeCm
 	return collectPortsForPIDs(pids), detectedAgent, activeCmd
 }
 
-// collectWorkspaceRuntimeMetrics 单次采集全工作区 ps 快照，同时得出每个终端窗格独立的
+// collectWorkspaceRuntimeMetrics 取一份 ps 快照，同时得出每个终端窗格独立的
 // detectedAgent / activeCmd 与整个工作区所有子孙进程监听的 TCP 端口。
 func collectWorkspaceRuntimeMetrics(termPIDs map[string]int) (ports []int, perTerm map[string]termRuntimeMetric) {
 	perTerm = make(map[string]termRuntimeMetric, len(termPIDs))
@@ -72,7 +73,7 @@ func collectWorkspaceRuntimeMetrics(termPIDs map[string]int) (ports []int, perTe
 
 	pids := roots
 	owners := make(map[string][]int, len(termPIDs))
-	if snap, ok := snapshotProcesses(); ok {
+	if snap, ok := sharedProcesses.get(roots); ok {
 		for tid, pid := range termPIDs {
 			if pid <= 0 {
 				continue
@@ -128,6 +129,46 @@ func listeningSockets(pids []int) string {
 func collectListeningPorts(rootPIDs []int) []int {
 	ports, _, _ := collectRuntimeMetrics(rootPIDs)
 	return ports
+}
+
+// processSnapshotTTL 是一份 ps 快照能共用多久。要短于各工作区自己的刷新间隔（2.5 秒起），
+// 这样每一轮刷新看到的都是新的。
+const processSnapshotTTL = time.Second
+
+// sharedProcesses 是所有工作区共用的 ps 快照。
+var sharedProcesses = &processSnapshotCache{take: snapshotProcesses}
+
+// processSnapshotCache 让差不多同时来的刷新共用一份 ps 快照：ps 每次都要扫描全机进程，
+// 而各工作区拿到的内容一样。快照取好后只读，可以同时交给多个 goroutine。
+type processSnapshotCache struct {
+	take func() (processSnapshot, bool)
+
+	mu   sync.Mutex // 取快照期间一直持有，后来的等它取完直接用
+	snap processSnapshot
+	ok   bool
+	at   time.Time // 开始取的时刻
+}
+
+// get 返回一份含有 pids 的快照。快照过期，或里面没有某个 pid（终端是取完以后才开的）时重新取。
+// 取失败也在有效期内共用，免得排队的调用方挨个等到超时。
+func (c *processSnapshotCache) get(pids []int) (processSnapshot, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.at.IsZero() && time.Since(c.at) < processSnapshotTTL && (!c.ok || c.snap.hasAll(pids)) {
+		return c.snap, c.ok
+	}
+	c.at = time.Now()
+	c.snap, c.ok = c.take()
+	return c.snap, c.ok
+}
+
+func (s processSnapshot) hasAll(pids []int) bool {
+	for _, pid := range pids {
+		if _, ok := s.procs[pid]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func snapshotProcesses() (processSnapshot, bool) {

@@ -2,6 +2,12 @@
 
 All notable changes to Hivetty will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- **开着多个工作区时，后台更省 CPU**：为了认出终端里跑着哪个 Agent、哪条命令，以前每个工作区每隔几秒各扫描一遍全机进程，现在一起刷新的工作区共用一次扫描的结果。
+
 ## [0.6.1] - 2026-12-25
 
 ### Fixed
