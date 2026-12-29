@@ -18,6 +18,7 @@ func TestParseFindings(t *testing.T) {
 		"多出的字段":   `{"verdict":"no","findings":[{"severity":"MUST","file":"./a.go","line":3,"body":" 会崩溃 ","id":7}]}`,
 		"绝对路径":    `{"findings":[{"severity":"must","file":"/repo/a.go","line":3,"body":"会崩溃"}]}`,
 		"先写了例子":   `格式是 {"findings":[]}，我的意见：` + one,
+		"嵌在外层对象里": `{"review":{"findings":[{"severity":"must","file":"a.go","line":3,"body":"会崩溃"}]}}`,
 	} {
 		got, err := parseFindings(reply, "/repo")
 		if err != nil || !reflect.DeepEqual(got, []ReviewFinding{must1}) {
@@ -28,13 +29,16 @@ func TestParseFindings(t *testing.T) {
 		t.Errorf("空列表就是没有意见: %+v, %v", got, err)
 	}
 	for name, reply := range map[string]string{
-		"没有 JSON":     "没有问题，可以合并。",
-		"空回复":         "",
-		"截断":          strings.TrimSuffix(one, `"}]}`) + "…",
-		"例子之后截断":      `格式是 {"findings":[]}，我的意见：` + strings.TrimSuffix(one, `"}]}`) + "…",
-		"没有 findings": `{"ok":true}`,
-		"不认识的轻重":      `{"findings":[{"severity":"critical","file":"a.go","line":3,"body":"x"}]}`,
-		"没写内容":        `{"findings":[{"severity":"must","file":"a.go","line":3}]}`,
+		"没有 JSON":            "没有问题，可以合并。",
+		"空回复":                "",
+		"截断":                 strings.TrimSuffix(one, `"}]}`) + "…",
+		"例子之后截断":             `格式是 {"findings":[]}，我的意见：` + strings.TrimSuffix(one, `"}]}`) + "…",
+		"没有 findings":        `{"ok":true}`,
+		"不认识的轻重":             `{"findings":[{"severity":"critical","file":"a.go","line":3,"body":"x"}]}`,
+		"没写内容":               `{"findings":[{"severity":"must","file":"a.go","line":3}]}`,
+		"外层截断，后面有空 findings": `{"findings":[{"severity":"must","file":"a.go","line":3,"body":"会崩溃"}],"meta":{"findings":[]}`,
+		"外层截断，嵌套的 findings":  `{"review":{"findings":[]},"items":[{"severity":"must","file":"a.go","line":3,"body":"会崩溃"}`,
+		"正文里有没转义的引号":         `{"findings":[{"severity":"must","file":"a.go","line":3,"body":"收到 {"findings":[]} 时会崩溃"}]}`,
 	} {
 		if got, err := parseFindings(reply, "/repo"); err == nil {
 			t.Errorf("%s: 应该报错，得到 %+v", name, got)
