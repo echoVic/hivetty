@@ -216,6 +216,20 @@ func ParseClaudeHookPayload(eventArg string, stdin []byte) HookEvent {
 	return ev
 }
 
+// isCodexTitleTurn 认出 Codex 给新会话取标题的那一轮。它另起一个线程，答完也会触发 notify，
+// 不忽略的话，最后一条回复和会话 ID 都会被它换掉，还会多弹一条通知。
+func isCodexTitleTurn(input []string, reply string) bool {
+	if len(input) == 0 || !strings.Contains(strings.ToLower(input[0]), "task title") {
+		return false
+	}
+	var obj map[string]any
+	if json.Unmarshal([]byte(reply), &obj) != nil || len(obj) != 1 {
+		return false
+	}
+	_, ok := obj["title"].(string)
+	return ok
+}
+
 // ParseCodexHookPayload 解析 Codex notify 末参 JSON 或 stdin JSON 并映射为 HookEvent。
 func ParseCodexHookPayload(jsonArg string, stdin []byte) HookEvent {
 	raw := strings.TrimSpace(jsonArg)
@@ -223,14 +237,15 @@ func ParseCodexHookPayload(jsonArg string, stdin []byte) HookEvent {
 		raw = strings.TrimSpace(string(stdin))
 	}
 	var payload struct {
-		Type                 string `json:"type"`
-		LastAssistantMessage string `json:"last-assistant-message"`
-		LastAssistantCamel   string `json:"lastAssistantMessage"`
-		Message              string `json:"message"`
-		Title                string `json:"title"`
-		ThreadID             string `json:"thread-id"`
-		ThreadIDSnake        string `json:"thread_id"`
-		SessionID            string `json:"session_id"`
+		Type                 string   `json:"type"`
+		LastAssistantMessage string   `json:"last-assistant-message"`
+		LastAssistantCamel   string   `json:"lastAssistantMessage"`
+		Message              string   `json:"message"`
+		Title                string   `json:"title"`
+		ThreadID             string   `json:"thread-id"`
+		ThreadIDSnake        string   `json:"thread_id"`
+		SessionID            string   `json:"session_id"`
+		InputMessages        []string `json:"input-messages"`
 	}
 	if raw != "" {
 		_ = json.Unmarshal([]byte(raw), &payload)
@@ -239,6 +254,9 @@ func ParseCodexHookPayload(jsonArg string, stdin []byte) HookEvent {
 	lastMsg := payload.LastAssistantMessage
 	if lastMsg == "" {
 		lastMsg = payload.LastAssistantCamel
+	}
+	if isCodexTitleTurn(payload.InputMessages, lastMsg) {
+		return HookEvent{Agent: "codex"}
 	}
 	sid := strings.TrimSpace(payload.ThreadID)
 	if sid == "" {

@@ -890,6 +890,7 @@ func (s *Workspace) Terminal(tid string) (*WorkspaceTerminal, error) {
 	return nil, fmt.Errorf("未知终端 %s", tid)
 }
 
+// terminalLocked 按 ID 找终端，空 ID 是主终端，找不到返回 nil。调用时要持有 s.mu。
 func (s *Workspace) terminalLocked(tid string) *WorkspaceTerminal {
 	if tid == "" || tid == MainTerminalID {
 		return s.terminals[0]
@@ -899,7 +900,7 @@ func (s *Workspace) terminalLocked(tid string) *WorkspaceTerminal {
 			return t
 		}
 	}
-	return s.terminals[0]
+	return nil
 }
 
 // acceptsHook 报告带着编号 epoch 的上报是不是终端里现在这个进程发的，用来挡掉重启前的旧进程晚到的上报。
@@ -951,14 +952,12 @@ func (m *WorkspaceManager) ApplyHookEvent(ev HookEvent) (bool, error) {
 	)
 	s.mu.Lock()
 	target = s.terminalLocked(strings.TrimSpace(ev.TerminalID))
-	if target != nil && !target.acceptsHook(ev.Epoch) {
+	if target == nil || !target.acceptsHook(ev.Epoch) { // 终端已经关了，或者进程已经换了
 		s.mu.Unlock()
 		return false, nil
 	}
-	if target != nil {
-		prevState = target.lastState
-	}
-	if ev.State != "" && target != nil {
+	prevState = target.lastState
+	if ev.State != "" {
 		detail := strings.TrimSpace(ev.Detail)
 		target.hookState = ev.State
 		target.hookAt = now
@@ -968,7 +967,7 @@ func (m *WorkspaceManager) ApplyHookEvent(ev HookEvent) (bool, error) {
 		} else if ev.State == AgentStateIdle && target.hookInfo == "" {
 			target.hookAgent = ""
 		}
-		if len(s.terminals) > 0 && target == s.terminals[0] {
+		if target == s.terminals[0] {
 			s.hookState = ev.State
 			s.hookAt = now
 			s.hookInfo = detail
@@ -976,7 +975,7 @@ func (m *WorkspaceManager) ApplyHookEvent(ev HookEvent) (bool, error) {
 		}
 	}
 	// 回复全文与权限请求只跟主终端的 agent 走。
-	if target != nil && len(s.terminals) > 0 && target == s.terminals[0] {
+	if target == s.terminals[0] {
 		if ev.FullMessage != "" {
 			s.lastAgentMessage = ev.FullMessage
 		}
@@ -988,7 +987,7 @@ func (m *WorkspaceManager) ApplyHookEvent(ev HookEvent) (bool, error) {
 			s.permission = nil
 		}
 	}
-	if sid := strings.TrimSpace(ev.SessionID); sid != "" && target != nil {
+	if sid := strings.TrimSpace(ev.SessionID); sid != "" {
 		if target.AgentSessionID != sid {
 			target.AgentSessionID = sid
 			target.PermissionMode = "" // 换了会话，旧会话的模式不再适用
@@ -1010,7 +1009,7 @@ func (m *WorkspaceManager) ApplyHookEvent(ev HookEvent) (bool, error) {
 		}
 	}
 	// 只有部分 hook 事件带权限模式，没带的不动已记下的值。
-	if pm := strings.TrimSpace(ev.PermissionMode); pm != "" && target != nil && target.AgentSessionID != "" && target.PermissionMode != pm {
+	if pm := strings.TrimSpace(ev.PermissionMode); pm != "" && target.AgentSessionID != "" && target.PermissionMode != pm {
 		target.PermissionMode = pm
 		sessionChanged = true
 	}
@@ -1037,22 +1036,20 @@ func (m *WorkspaceManager) ApplyHookEvent(ev HookEvent) (bool, error) {
 	if sessionChanged {
 		m.saveStateBestEffort()
 	}
-	if target != nil {
-		cur, reason := s.DetectTerminalState(target)
-		s.mu.Lock()
-		target.lastState, target.stateSince = cur, now
-		s.mu.Unlock()
-		if cur != prevState || ev.State != "" {
-			m.PublishEvent(Event{
-				Type:        EventTerminalState,
-				WorkspaceID: s.ID,
-				TerminalID:  target.ID,
-				State:       cur,
-				PrevState:   prevState,
-				Detail:      reason.Detail,
-				At:          reason.At,
-			})
-		}
+	cur, reason := s.DetectTerminalState(target)
+	s.mu.Lock()
+	target.lastState, target.stateSince = cur, now
+	s.mu.Unlock()
+	if cur != prevState || ev.State != "" {
+		m.PublishEvent(Event{
+			Type:        EventTerminalState,
+			WorkspaceID: s.ID,
+			TerminalID:  target.ID,
+			State:       cur,
+			PrevState:   prevState,
+			Detail:      reason.Detail,
+			At:          reason.At,
+		})
 	}
 	if notified {
 		m.PublishEvent(Event{
