@@ -43,6 +43,8 @@ type HandoffTerminal struct {
 	HookInfo      string    `json:"hook_info,omitempty"`
 	HookAgent     string    `json:"hook_agent,omitempty"`
 	LastState     string    `json:"last_state,omitempty"`
+	TurnAt        time.Time `json:"turn_at,omitzero"`
+	TurnReply     string    `json:"turn_reply,omitempty"`
 	DevID         string    `json:"dev_id,omitempty"`
 }
 
@@ -93,7 +95,7 @@ func (m *WorkspaceManager) PrepareHandoff() (*DaemonHandoff, error) {
 				WID: w.ID, TID: t.ID,
 				Gen: t.Gen, Resumed: t.Resumed, DetectedAgent: t.detectedAgent, ActiveCmd: t.activeCmd,
 				SpawnEpoch: t.spawnEpoch, HookState: t.hookState, HookAt: t.hookAt, HookInfo: t.hookInfo, HookAgent: t.hookAgent,
-				LastState: t.lastState, DevID: t.DevID,
+				LastState: t.lastState, TurnAt: t.turnAt, TurnReply: t.turnReply, DevID: t.DevID,
 			}
 		}
 		w.mu.Unlock()
@@ -205,6 +207,7 @@ func (ht *HandoffTerminal) applyTo(t *WorkspaceTerminal) {
 	t.hookAt = ht.HookAt
 	t.hookInfo = ht.HookInfo
 	t.hookAgent = ht.HookAgent
+	t.turnAt, t.turnReply = ht.TurnAt, ht.TurnReply
 	if ht.LastState != "" {
 		t.lastState = ht.LastState
 	}

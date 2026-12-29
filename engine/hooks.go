@@ -34,6 +34,9 @@ type HookEvent struct {
 	StatusText  *string `json:"status_text,omitempty"`
 	// FullMessage 是 agent 回合结束时最后一条回复的全文（上限 32 KB），供远程控制台展示。
 	FullMessage string `json:"full_message,omitempty"`
+	// TurnEnd 表示 agent 答完了一轮，正在等下一句话，FullMessage 就是这一轮的回复。
+	// 和 State 是 done 不同：子 agent 做完时状态也是 done，但这一轮还没完。
+	TurnEnd bool `json:"turn_end,omitempty"`
 	// PermissionTool / PermissionInput 描述一次等待用户确认的权限请求。
 	PermissionTool  string `json:"permission_tool,omitempty"`
 	PermissionInput string `json:"permission_input,omitempty"`
@@ -201,6 +204,7 @@ func ParseClaudeHookPayload(eventArg string, stdin []byte) HookEvent {
 			ev.Body = "Task completed"
 		}
 		if evName == "Stop" {
+			ev.TurnEnd = true
 			ev.FullMessage = capBytes(payload.LastAssistantMessage, maxHookFullMessage)
 		} else {
 			ev.NoPush = true
@@ -277,6 +281,7 @@ func ParseCodexHookPayload(jsonArg string, stdin []byte) HookEvent {
 		if ev.Body == "" {
 			ev.Body = "Task completed"
 		}
+		ev.TurnEnd = true
 		ev.FullMessage = capBytes(lastMsg, maxHookFullMessage)
 	case strings.Contains(typ, "approval") || strings.Contains(typ, "permission"):
 		ev.State = AgentStateBlocked

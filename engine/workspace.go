@@ -81,6 +81,8 @@ type WorkspaceTerminal struct {
 	lastState     string
 	stateSince    time.Time // lastState 是从什么时候开始的
 	lastProgRev   uint64
+	turnAt        time.Time // agent 最近一次答完一轮是什么时候
+	turnReply     string    // 那一轮的回复
 	devURL        string    // 仅 dev 终端：开发服务器的网址，还没启动好时为空
 	devPortAt     time.Time // 仅 dev 终端：什么时候看到它开始监听端口
 }
@@ -903,6 +905,13 @@ func (s *Workspace) terminalLocked(tid string) *WorkspaceTerminal {
 	return nil
 }
 
+// turnSince 返回终端里的 agent 在 since 之后答完的那一轮的回复；还没答完时 ok 为 false。
+func (s *Workspace) turnSince(t *WorkspaceTerminal, since time.Time) (reply string, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return t.turnReply, t.turnAt.After(since)
+}
+
 // acceptsHook 报告带着编号 epoch 的上报是不是终端里现在这个进程发的，用来挡掉重启前的旧进程晚到的上报。
 // 只和进程启动时的编号比：打回会让工作区的编号变大，但进程没有换。
 func (t *WorkspaceTerminal) acceptsHook(epoch int) bool {
@@ -974,7 +983,10 @@ func (m *WorkspaceManager) ApplyHookEvent(ev HookEvent) (bool, error) {
 			s.hookAgent = target.hookAgent
 		}
 	}
-	// 回复全文与权限请求只跟主终端的 agent 走。
+	if ev.TurnEnd {
+		target.turnAt, target.turnReply = now, ev.FullMessage
+	}
+	// 给手机看的回复全文与权限请求只跟主终端的 agent 走。
 	if target == s.terminals[0] {
 		if ev.FullMessage != "" {
 			s.lastAgentMessage = ev.FullMessage
