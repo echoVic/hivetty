@@ -444,4 +444,14 @@ var English = map[string]string{
 	"本机没有空闲端口":                                                  "No free port on this Mac",
 	"查询 GitHub PR 失败，请检查 %s 上的 gh 登录: %s":                       "Couldn't look up GitHub PRs. Check that gh is signed in on %s: %s",
 	"本机端口 %d 被占用":                                               "Port %d on this Mac is in use",
+
+	// ── 审查循环 ──
+	"%s 停了一阵，没有交出结果":    "%s went quiet without finishing",
+	"审查方两次都没有按格式回答":     "The reviewer missed the required format twice",
+	"审查期间代码变了，意见的行号对不上": "The code changed during the review, so the line numbers no longer match",
+	"审查通过":           "Review passed",
+	"审查通过，还有 %d 条建议": "Review passed, with suggestions: %d",
+	"作者没有改代码，审查方仍然坚持，需要你来定":      "The author changed nothing and the reviewer still insists. Your call",
+	"审完 %d 轮，还有 %d 个必须改的问题":      "Rounds done: %d. Must-fix findings left: %d",
+	"第 %d 轮有 %d 个必须改的问题，看过再发给作者": "Round %d has must-fix findings: %d. Check them before sending them to the author",
 }
