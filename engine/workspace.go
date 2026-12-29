@@ -1961,19 +1961,22 @@ func (m *WorkspaceManager) Diff(wid string) (DiffResult, error) {
 	if err := s.RequireLocal(); err != nil {
 		return DiffResult{}, err
 	}
-	info := s.Info()
-	effectiveDir := s.EffectiveDir()
-	base := s.BaseBranch
-	if s.Kind == WorkspaceKindLocal && effectiveDir != s.Dir {
-		if root, ok := DetectMainGitRoot(effectiveDir); ok {
-			base = DetectDefaultBranch(root)
-		} else {
-			base = ""
-		}
-	}
-	res, err := CollectDiffAgainst(effectiveDir, info.Branch, base)
+	dir, base := s.diffBase()
+	res, err := CollectDiffAgainst(dir, s.Info().Branch, base)
 	res.TaskID = s.ID
 	return res, err
+}
+
+// diffBase 返回改动在哪个目录里算、和哪条分支比；base 为空表示用默认主分支。
+func (s *Workspace) diffBase() (dir, base string) {
+	dir, base = s.EffectiveDir(), s.BaseBranch
+	if s.Kind == WorkspaceKindLocal && dir != s.Dir {
+		base = ""
+		if root, ok := DetectMainGitRoot(dir); ok {
+			base = DetectDefaultBranch(root)
+		}
+	}
+	return dir, base
 }
 
 // Rename 重命名工作区并锁定自定义名称（不再随 CWD 自动变化）。
