@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"path"
 	"path/filepath"
 	"slices"
@@ -100,50 +101,39 @@ func writeFindings(b *strings.Builder, fs []ReviewFinding) {
 }
 
 // parseFindings 从审查方的回复里取出意见。前后多出来的文字、代码块标记都不要紧；
-// 有好几段时用最后一段。只要有一处 "findings" 不在完整的 JSON 对象里（截断、括号没配平、
-// 正文里没转义的引号），就报错，不能当成没有意见。dir 是仓库根目录，用来把绝对路径换成相对的。
+// 有好几段时用最后一段。接受的对象之外只要还有 "findings"（截断，或正文里没转义的引号写坏了的对象），
+// 就报错，不能当成没有意见。dir 是仓库根目录，用来把绝对路径换成相对的。
 func parseFindings(reply, dir string) ([]ReviewFinding, error) {
 	var found *[]ReviewFinding
-	var spans [][2]int // 接受的对象在 reply 里的起止位置
+	var outside strings.Builder // 接受的对象之外的文字
+	pos := 0
 	for i := 0; ; {
 		j := strings.IndexByte(reply[i:], '{')
 		if j < 0 {
 			break
 		}
 		j += i
-		// 不是完整的 JSON：整段括号跳过，里面的对象不算，免得截断的外层里的空 findings 被当成答案。
-		var raw json.RawMessage
-		dec := json.NewDecoder(strings.NewReader(reply[j:]))
-		if err := dec.Decode(&raw); err != nil {
-			i = j + braceEnd(reply[j:])
-			continue
-		}
 		var obj struct {
 			Findings *[]ReviewFinding `json:"findings"`
 		}
-		if err := json.Unmarshal(raw, &obj); err != nil {
-			return nil, fmt.Errorf(bilingual("findings 的格式不对：%v", "findings has the wrong shape: %v"), err)
-		}
-		if obj.Findings == nil { // 外层对象不是答案，但里面可能有
-			i = j + 1
+		dec := json.NewDecoder(strings.NewReader(reply[j:]))
+		if err := dec.Decode(&obj); err != nil || obj.Findings == nil {
+			// 一直读到结尾还没配平，说明这个对象被截断了，后面的都在它里面，不能当答案。
+			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+				break
+			}
+			i = j + 1 // 不是答案，从下一个字符接着找，里面可能有
 			continue
 		}
+		outside.WriteString(reply[pos:j])
 		found = obj.Findings
-		end := j + int(dec.InputOffset())
-		spans = append(spans, [2]int{j, end})
-		i = end
+		pos = j + int(dec.InputOffset())
+		i = pos
 	}
-	// 每一处 "findings" 都得在接受的对象里面；在外面的是截断或写坏了的 JSON。
-	for k := 0; ; {
-		p := strings.Index(reply[k:], `"findings"`)
-		if p < 0 {
-			break
-		}
-		p += k
-		if !slices.ContainsFunc(spans, func(s [2]int) bool { return s[0] <= p && p < s[1] }) {
-			return nil, errors.New(bilingual("JSON 不完整，可能写得太长被截断了", "the JSON is incomplete, probably cut off for being too long"))
-		}
-		k = p + len(`"findings"`)
+	outside.WriteString(reply[pos:])
+	// 外面还有 "findings"，说明是截断或写坏了的 JSON，不能当成没有意见。
+	if strings.Contains(outside.String(), `"findings"`) {
+		return nil, errors.New(bilingual("JSON 不完整，可能写得太长被截断了", "the JSON is incomplete, probably cut off for being too long"))
 	}
 	if found == nil {
 		return nil, errors.New(bilingual("没有找到 findings", "there is no findings object"))
@@ -164,27 +154,6 @@ func parseFindings(reply, dir string) ([]ReviewFinding, error) {
 	// 超出条数时先留必须改的。
 	slices.SortStableFunc(out, func(a, b ReviewFinding) int { return strings.Compare(a.Severity, b.Severity) })
 	return out[:min(len(out), maxReviewFindings)], nil
-}
-
-// braceEnd 返回 s 开头的 { 配平之后的位置；字符串里的括号不算，配不平就是 len(s)。
-func braceEnd(s string) int {
-	depth, inStr := 0, false
-	for i := 0; i < len(s); i++ {
-		switch c := s[i]; {
-		case inStr && c == '\\':
-			i++
-		case c == '"':
-			inStr = !inStr
-		case inStr:
-		case c == '{' || c == '[':
-			depth++
-		case c == '}' || c == ']':
-			if depth--; depth == 0 {
-				return i + 1
-			}
-		}
-	}
-	return len(s)
 }
 
 func findingPath(p, dir string) string {

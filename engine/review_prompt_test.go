@@ -12,13 +12,14 @@ import (
 func TestParseFindings(t *testing.T) {
 	one := `{"findings":[{"severity":"must","file":"a.go","line":3,"body":"会崩溃"}]}`
 	for name, reply := range map[string]string{
-		"只有 JSON": one,
-		"前后有话":    "我看完了，结论如下 {供参考}：\n" + one + "\n以上。",
-		"放在代码块里":  "```json\n" + one + "\n```",
-		"多出的字段":   `{"verdict":"no","findings":[{"severity":"MUST","file":"./a.go","line":3,"body":" 会崩溃 ","id":7}]}`,
-		"绝对路径":    `{"findings":[{"severity":"must","file":"/repo/a.go","line":3,"body":"会崩溃"}]}`,
-		"先写了例子":   `格式是 {"findings":[]}，我的意见：` + one,
-		"嵌在外层对象里": `{"review":{"findings":[{"severity":"must","file":"a.go","line":3,"body":"会崩溃"}]}}`,
+		"只有 JSON":   one,
+		"前后有话":      "我看完了，结论如下 {供参考}：\n" + one + "\n以上。",
+		"放在代码块里":    "```json\n" + one + "\n```",
+		"多出的字段":     `{"verdict":"no","findings":[{"severity":"MUST","file":"./a.go","line":3,"body":" 会崩溃 ","id":7}]}`,
+		"绝对路径":      `{"findings":[{"severity":"must","file":"/repo/a.go","line":3,"body":"会崩溃"}]}`,
+		"先写了例子":     `格式是 {"findings":[]}，我的意见：` + one,
+		"前面引用了半句代码": "`if err != nil {` 这一行没处理。\n" + one,
+		"嵌在外层对象里":   `{"review":{"findings":[{"severity":"must","file":"a.go","line":3,"body":"会崩溃"}]}}`,
 	} {
 		got, err := parseFindings(reply, "/repo")
 		if err != nil || !reflect.DeepEqual(got, []ReviewFinding{must1}) {
