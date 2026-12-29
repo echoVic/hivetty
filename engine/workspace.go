@@ -73,8 +73,8 @@ type WorkspaceTerminal struct {
 
 	detectedAgent string
 	activeCmd     string
+	spawnEpoch    int // 启动这个进程时写进它环境里的派活编号，它上报 hook 时会带回来；0 表示不知道
 	hookState     string
-	hookEpoch     int
 	hookAt        time.Time
 	hookInfo      string
 	hookAgent     string
@@ -233,7 +233,6 @@ type Workspace struct {
 	activeCmd       string
 
 	hookState string
-	hookEpoch int
 	hookAt    time.Time
 	hookInfo  string
 	hookAgent string
@@ -756,7 +755,7 @@ func (m *WorkspaceManager) Create(req CreateWorkspaceRequest) (*Workspace, error
 		terminals: []*WorkspaceTerminal{{
 			ID: MainTerminalID, Role: "agent", Title: req.Agent, InitialDir: dir, PTY: ps,
 			AgentSessionID: initSessionID, ResumeAgent: initResumeAgent, Resumed: initResumed,
-			lastState: AgentStateIdle, CreatedAt: now,
+			spawnEpoch: 1, lastState: AgentStateIdle, CreatedAt: now,
 		}},
 	}
 	m.mu.Lock()
@@ -903,7 +902,13 @@ func (s *Workspace) terminalLocked(tid string) *WorkspaceTerminal {
 	return s.terminals[0]
 }
 
-// ApplyHook 记录 agent 经 hook 上报的状态；epoch > 0 且与当前派活编号不符时整条丢弃。
+// acceptsHook 报告带着编号 epoch 的上报是不是终端里现在这个进程发的，用来挡掉重启前的旧进程晚到的上报。
+// 只和进程启动时的编号比：打回会让工作区的编号变大，但进程没有换。
+func (t *WorkspaceTerminal) acceptsHook(epoch int) bool {
+	return epoch <= 0 || t.spawnEpoch == 0 || epoch == t.spawnEpoch
+}
+
+// ApplyHook 记录主终端的 agent 经 hook 上报的状态；不是现在这个进程发的整条丢弃。
 func (s *Workspace) ApplyHook(epoch int, state, detail string) bool {
 	switch state {
 	case AgentStateWorking, AgentStateBlocked, AgentStateError, AgentStateDone, AgentStateIdle:
@@ -913,17 +918,12 @@ func (s *Workspace) ApplyHook(epoch int, state, detail string) bool {
 	now := time.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if epoch > 0 && epoch != s.Epoch {
+	t := s.terminals[0]
+	if !t.acceptsHook(epoch) {
 		return false
 	}
-	if epoch <= 0 {
-		epoch = s.Epoch
-	}
-	s.hookState, s.hookEpoch, s.hookAt, s.hookInfo = state, epoch, now, detail
-	if len(s.terminals) > 0 && s.terminals[0] != nil {
-		t := s.terminals[0]
-		t.hookState, t.hookEpoch, t.hookAt, t.hookInfo = state, epoch, now, detail
-	}
+	s.hookState, s.hookAt, s.hookInfo = state, now, detail
+	t.hookState, t.hookAt, t.hookInfo = state, now, detail
 	return true
 }
 
@@ -950,18 +950,17 @@ func (m *WorkspaceManager) ApplyHookEvent(ev HookEvent) (bool, error) {
 		notifyBody     string
 	)
 	s.mu.Lock()
-	if ev.Epoch > 0 && ev.Epoch != s.Epoch {
+	target = s.terminalLocked(strings.TrimSpace(ev.TerminalID))
+	if target != nil && !target.acceptsHook(ev.Epoch) {
 		s.mu.Unlock()
 		return false, nil
 	}
-	target = s.terminalLocked(strings.TrimSpace(ev.TerminalID))
 	if target != nil {
 		prevState = target.lastState
 	}
 	if ev.State != "" && target != nil {
 		detail := strings.TrimSpace(ev.Detail)
 		target.hookState = ev.State
-		target.hookEpoch = s.Epoch
 		target.hookAt = now
 		target.hookInfo = detail
 		if ag := strings.TrimSpace(ev.Agent); ag != "" {
@@ -971,7 +970,6 @@ func (m *WorkspaceManager) ApplyHookEvent(ev HookEvent) (bool, error) {
 		}
 		if len(s.terminals) > 0 && target == s.terminals[0] {
 			s.hookState = ev.State
-			s.hookEpoch = s.Epoch
 			s.hookAt = now
 			s.hookInfo = detail
 			s.hookAgent = target.hookAgent
@@ -1241,8 +1239,7 @@ func (s *Workspace) DetectTerminalState(t *WorkspaceTerminal) (string, StateReas
 	}
 
 	s.mu.Lock()
-	hs, he, hat, hinfo := t.hookState, t.hookEpoch, t.hookAt, t.hookInfo
-	epoch := s.Epoch
+	hs, hat, hinfo := t.hookState, t.hookAt, t.hookInfo
 	activeCmd, detectedAgent, hookAgent := t.activeCmd, t.detectedAgent, t.hookAgent
 	isMain := len(s.terminals) > 0 && s.terminals[0] == t
 	wsAgent := s.Agent
@@ -1257,7 +1254,7 @@ func (s *Workspace) DetectTerminalState(t *WorkspaceTerminal) (string, StateReas
 	}
 	s.mu.Unlock()
 
-	if hs != "" && he == epoch {
+	if hs != "" {
 		valid := false
 		switch hs {
 		case AgentStateBlocked:
@@ -1805,7 +1802,7 @@ func (m *WorkspaceManager) spawnTerminal(wid, role, title, dir, split string, cm
 		return nil, fmt.Errorf("启动终端: %w", err)
 	}
 	now := time.Now()
-	t := &WorkspaceTerminal{ID: tid, Role: role, DevID: devID, Title: title, InitialDir: spawnDir, PTY: ps, RemoteSession: session, lastState: AgentStateIdle, CreatedAt: now}
+	t := &WorkspaceTerminal{ID: tid, Role: role, DevID: devID, Title: title, InitialDir: spawnDir, PTY: ps, RemoteSession: session, spawnEpoch: epoch, lastState: AgentStateIdle, CreatedAt: now}
 	s.mu.Lock()
 	s.terminals = append(s.terminals, t)
 	s.mu.Unlock()

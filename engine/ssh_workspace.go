@@ -136,7 +136,7 @@ func (m *WorkspaceManager) createSSH(req CreateWorkspaceRequest) (*Workspace, er
 	w.Name, w.customName, w.Dir, w.CreatedAt, w.Epoch, w.ReviewState = name, custom, home, now, 1, ReviewNone
 	w.terminals = []*WorkspaceTerminal{{
 		ID: MainTerminalID, Role: "agent", Title: w.Agent, InitialDir: home, PTY: ps, RemoteSession: session,
-		lastState: AgentStateIdle, CreatedAt: now,
+		spawnEpoch: 1, lastState: AgentStateIdle, CreatedAt: now,
 	}}
 	m.mu.Lock()
 	m.workspaces[id] = w
@@ -243,7 +243,7 @@ func (m *WorkspaceManager) restoreSSH(pw PersistedWorkspace, adopt *adoption) bo
 		}
 		term := &WorkspaceTerminal{
 			ID: pt.ID, Role: role, Title: pt.Title, InitialDir: pw.Dir, PTY: ps, RemoteSession: pt.RemoteSession,
-			lastState: AgentStateIdle, CreatedAt: pt.CreatedAt,
+			spawnEpoch: w.Epoch, lastState: AgentStateIdle, CreatedAt: pt.CreatedAt,
 		}
 		ht.applyTo(term)
 		w.terminals = append(w.terminals, term)

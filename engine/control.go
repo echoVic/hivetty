@@ -471,6 +471,7 @@ func (m *WorkspaceManager) RestartWithOptions(wid string, opts RestartOptions) (
 		ResumeAgent:    nextResumeAg,
 		PermissionMode: nextPermMode,
 		Resumed:        resumed,
+		spawnEpoch:     newEpoch,
 		lastState:      AgentStateIdle,
 		CreatedAt:      now,
 	}

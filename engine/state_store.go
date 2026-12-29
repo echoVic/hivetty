@@ -390,6 +390,7 @@ func (m *WorkspaceManager) restoreState(st PersistedDaemonState, adopt *adoption
 			ResumeAgent:    mainResumeAg,
 			PermissionMode: mainPermMode,
 			Resumed:        mainResumed,
+			spawnEpoch:     epoch,
 			lastState:      AgentStateIdle,
 			CreatedAt:      mainCreated,
 		}
@@ -475,6 +476,7 @@ func (m *WorkspaceManager) restoreState(st PersistedDaemonState, adopt *adoption
 				ResumeAgent:    pt.ResumeAgent,
 				PermissionMode: pt.PermissionMode,
 				Resumed:        auxResumed,
+				spawnEpoch:     epoch,
 				lastState:      AgentStateIdle,
 				CreatedAt:      auxCreated,
 			}

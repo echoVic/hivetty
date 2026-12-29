@@ -37,8 +37,8 @@ type HandoffTerminal struct {
 	Resumed       bool      `json:"resumed,omitempty"`
 	DetectedAgent string    `json:"detected_agent,omitempty"`
 	ActiveCmd     string    `json:"active_cmd,omitempty"`
+	SpawnEpoch    int       `json:"spawn_epoch,omitempty"`
 	HookState     string    `json:"hook_state,omitempty"`
-	HookEpoch     int       `json:"hook_epoch,omitempty"`
 	HookAt        time.Time `json:"hook_at,omitempty"`
 	HookInfo      string    `json:"hook_info,omitempty"`
 	HookAgent     string    `json:"hook_agent,omitempty"`
@@ -56,7 +56,6 @@ type HandoffWorkspace struct {
 	DetectedAgent    string                 `json:"detected_agent,omitempty"`
 	ActiveCmd        string                 `json:"active_cmd,omitempty"`
 	HookState        string                 `json:"hook_state,omitempty"`
-	HookEpoch        int                    `json:"hook_epoch,omitempty"`
 	HookAt           time.Time              `json:"hook_at,omitempty"`
 	HookInfo         string                 `json:"hook_info,omitempty"`
 	HookAgent        string                 `json:"hook_agent,omitempty"`
@@ -81,7 +80,6 @@ func (m *WorkspaceManager) PrepareHandoff() (*DaemonHandoff, error) {
 			DetectedAgent:    w.detectedAgent,
 			ActiveCmd:        w.activeCmd,
 			HookState:        w.hookState,
-			HookEpoch:        w.hookEpoch,
 			HookAt:           w.hookAt,
 			HookInfo:         w.hookInfo,
 			HookAgent:        w.hookAgent,
@@ -94,7 +92,7 @@ func (m *WorkspaceManager) PrepareHandoff() (*DaemonHandoff, error) {
 			metas[i] = HandoffTerminal{
 				WID: w.ID, TID: t.ID,
 				Gen: t.Gen, Resumed: t.Resumed, DetectedAgent: t.detectedAgent, ActiveCmd: t.activeCmd,
-				HookState: t.hookState, HookEpoch: t.hookEpoch, HookAt: t.hookAt, HookInfo: t.hookInfo, HookAgent: t.hookAgent,
+				SpawnEpoch: t.spawnEpoch, HookState: t.hookState, HookAt: t.hookAt, HookInfo: t.hookInfo, HookAgent: t.hookAgent,
 				LastState: t.lastState, DevID: t.DevID,
 			}
 		}
@@ -202,8 +200,8 @@ func (ht *HandoffTerminal) applyTo(t *WorkspaceTerminal) {
 	t.Resumed = ht.Resumed
 	t.detectedAgent = ht.DetectedAgent
 	t.activeCmd = ht.ActiveCmd
+	t.spawnEpoch = ht.SpawnEpoch // 旧版本交过来的没有这一项，留 0：接着跑的进程，它的上报都收
 	t.hookState = ht.HookState
-	t.hookEpoch = ht.HookEpoch
 	t.hookAt = ht.HookAt
 	t.hookInfo = ht.HookInfo
 	t.hookAgent = ht.HookAgent
@@ -230,7 +228,6 @@ func (a *adoption) applyWorkspace(w *Workspace) {
 	w.detectedAgent = hw.DetectedAgent
 	w.activeCmd = hw.ActiveCmd
 	w.hookState = hw.HookState
-	w.hookEpoch = hw.HookEpoch
 	w.hookAt = hw.HookAt
 	w.hookInfo = hw.HookInfo
 	w.hookAgent = hw.HookAgent
