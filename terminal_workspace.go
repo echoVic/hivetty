@@ -1165,6 +1165,10 @@ func (a *app) handleTerminalAlert(sid, tid, title, body string, showToast bool) 
 	var shouldPushServer bool
 	a.update(func() {
 		s := a.findWorkspace(sid)
+		// 审查进行中，两边每轮结束都会响铃，只在停下、暂停、等确认时由 daemon 通知。
+		if s != nil && s.ReviewLoop.Running() && (tid == "agent" || tid == s.ReviewLoop.ReviewerTID) {
+			return
+		}
 		if sid != a.selID {
 			a.markLocalUnread(sid, title, body)
 			a.recordNotification(sid, tid, title, body, time.Now())

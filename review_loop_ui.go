@@ -104,7 +104,8 @@ func (a *app) reviewBlocker(sid string) string {
 	case "working":
 		return trDaemon("作者正在干活，停下来再开始")
 	}
-	if d := a.diffMap[sid]; d != nil && d.Err == "" && len(d.Files) == 0 {
+	// Diff 可能是改代码之前取的，还要工作区上现在的改动数也是 0。
+	if d := a.diffMap[sid]; d != nil && d.Err == "" && len(d.Files) == 0 && ws.DiffFiles == 0 {
 		return trDaemon("没有改动可审")
 	}
 	return ""
@@ -178,7 +179,7 @@ func (a *app) submitReviewDialog() {
 				return
 			}
 			if current {
-				a.reviewDialog.open = false
+				a.reviewDialog.open, a.reviewDialog.busy = false, false
 			}
 			if a.reviewPrefs.Reviewer == nil {
 				a.reviewPrefs.Reviewer = map[string]string{}
@@ -196,8 +197,18 @@ func (a *app) submitReviewDialog() {
 func (a *app) reviewModal() {
 	d := &a.reviewDialog
 	open := binding(a, &d.open)
-	closeModal := func() { a.reviewDialog.open = false }
-	a.trackOverlay(&d.open, func() {})
+	closeModal := func() {
+		if !a.reviewDialog.busy {
+			a.reviewDialog.open = false
+		}
+	}
+	// 开始途中关掉弹窗，审查照样会开始，所以 Esc 和点外面也不让关。
+	a.trackOverlay(&d.open, func() {
+		if a.reviewDialog.busy {
+			a.reviewDialog.open = true
+			open.Set(true)
+		}
+	})
 	ui.Dialog(open, func(panel ui.Element) {
 		a.styleFormDialog(panel, func() float32 { return 480 })
 		ui.Row().Style(style.Width(style.Fill), style.Padding(14, 18, 12, 18), style.Gap(8), style.Align(style.Center), style.BorderColor(style.Palette.Border), style.BorderWidth(0, 0, 1, 0)).Children(func() {
@@ -235,7 +246,7 @@ func (a *app) reviewModal() {
 		ui.Row().Style(style.Width(style.Fill), style.Padding(10, 18, 12, 18), style.Gap(8), style.Align(style.Center),
 			style.Background(func() style.Color { a.observe(); return style.Hex(a.dialogPalette().SidebarBg) }), style.BorderColor(style.Palette.Border), style.BorderWidth(1, 0, 0, 0)).Children(func() {
 			ui.Spacer()
-			ui.Button(a.localeText("取消")).Key("review-cancel").OnClick(onUI(a, closeModal))
+			ui.Button(a.localeText("取消")).Key("review-cancel").Disabled(func() bool { a.observe(); return a.reviewDialog.busy }).OnClick(onUI(a, closeModal))
 			ui.PrimaryButton(func() string {
 				a.observe()
 				if a.reviewDialog.busy {
@@ -482,10 +493,10 @@ func (a *app) deleteNote(sid, key string) {
 	n.notes = slices.DeleteFunc(slices.Clone(n.notes), func(note *reviewNote) bool { return note.key == key })
 }
 
-// notesEditable 报告正在看的这一轮能不能改。
+// notesEditable 报告正在看的这一轮能不能改。发送途中不能改，改了也发不出去。
 func (a *app) notesEditable(sid string) bool {
 	l := a.shownReview(sid)
-	return l != nil && l.Phase == client.LoopConfirm && a.shownNotes(sid) == a.latestNotes(sid)
+	return l != nil && l.Phase == client.LoopConfirm && !a.reviewBusy[sid] && a.shownNotes(sid) == a.latestNotes(sid)
 }
 
 // reviewSendBlocker 说明为什么还不能发给作者。
@@ -557,15 +568,17 @@ func (a *app) jumpToNote(sid string, note *reviewNote) {
 	a.diffFile[sid] = f.Path
 	if pd := a.diffFor(sid, f); pd != nil {
 		if line := pd.bufLine(note.Line); line >= 0 {
-			a.diffJump = diffJump{sid: sid, path: f.Path, line: line}
+			a.diffJumps++
+			a.diffJump = diffJump{sid: sid, path: f.Path, line: line, seq: a.diffJumps}
 		}
 	}
 }
 
 // diffJump 是 Diff 编辑器接下来要滚到的地方，编辑器滚过去后清掉。
+// 清掉时不刷新界面，监听的一方还记着上一次的值，所以每次跳转带一个新序号。
 type diffJump struct {
 	sid, path string
-	line      int
+	line, seq int
 }
 
 func (a *app) noteFile(sid string, note *reviewNote) (client.DiffFile, bool) {

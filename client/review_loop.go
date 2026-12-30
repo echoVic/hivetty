@@ -58,6 +58,9 @@ type ReviewLoop struct {
 // Active 报告循环还没结束（进行中或暂停）。
 func (l *ReviewLoop) Active() bool { return l != nil && l.Phase != LoopDone }
 
+// Running 报告循环是不是正在自己往下走（不含暂停和结束）。
+func (l *ReviewLoop) Running() bool { return l.Active() && l.Phase != LoopPaused }
+
 // ReviewLoopRequest 是开始审查的参数。Reviewer 为空时选和作者不同的那个。
 type ReviewLoopRequest struct {
 	Reviewer  string `json:"reviewer,omitempty"`

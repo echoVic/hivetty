@@ -244,6 +244,7 @@ type app struct {
 	reviewNotes       map[string]*reviewNotes // 工作区和轮次 → 意见
 	reviewDiffSeen    map[string]string       // 工作区 → 现在的 Diff 是哪一轮结果出来后取的
 	diffJump          diffJump
+	diffJumps         int // 跳过几次，给 diffJump 编号
 
 	// 脏 Worktree 归档警告弹窗
 	archive          archiveDialog

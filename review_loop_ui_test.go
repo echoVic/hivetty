@@ -25,6 +25,8 @@ type reviewDaemon struct {
 	ws     client.Workspace
 	diffs  int
 	starts []client.ReviewLoopRequest
+	hold   chan struct{} // 非 nil 时，开始和继续要等它放行才回答
+	quit   chan struct{} // 测试结束时放行还等着的请求
 	sent   [][]client.ReviewFinding
 	stops  int
 }
@@ -51,6 +53,15 @@ func (d *reviewDaemon) app(t *testing.T) (*app, *ui.Tester) {
 	reply := func(w http.ResponseWriter, v any) { _ = json.NewEncoder(w).Encode(v) }
 	handle := func(pattern string, fn func(w http.ResponseWriter, r *http.Request)) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			d.mu.Lock()
+			hold := d.hold
+			d.mu.Unlock()
+			if hold != nil && r.Method == http.MethodPost {
+				select {
+				case <-hold:
+				case <-d.quit:
+				}
+			}
 			d.mu.Lock()
 			defer d.mu.Unlock()
 			if d.old && strings.Contains(r.URL.Path, "review-loop") {
@@ -79,6 +90,11 @@ func (d *reviewDaemon) app(t *testing.T) (*app, *ui.Tester) {
 	handle("POST"+loop+"/continue", func(w http.ResponseWriter, r *http.Request) {
 		var body struct{ Findings []client.ReviewFinding }
 		_ = json.NewDecoder(r.Body).Decode(&body)
+		if d.refuse != "" {
+			w.WriteHeader(http.StatusConflict)
+			reply(w, map[string]string{"error": d.refuse})
+			return
+		}
 		d.sent = append(d.sent, body.Findings)
 		l := *d.ws.ReviewLoop
 		if l.Phase == client.LoopConfirm {
@@ -99,7 +115,9 @@ func (d *reviewDaemon) app(t *testing.T) (*app, *ui.Tester) {
 		reply(w, map[string]any{"loop": &l})
 	})
 	srv := httptest.NewServer(mux)
+	d.quit = make(chan struct{})
 	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(d.quit) }) // 后注册的先执行
 	a.cli, a.skipDial = client.New(srv.URL), false
 	attachFakeTerm(t, a, "s-1", "agent", "ready\n")
 	attachFakeTerm(t, a, "s-2", "agent", "ready\n")
@@ -218,6 +236,11 @@ func TestReviewButtonSaysWhyItCannotStart(t *testing.T) {
 	a.openReviewDialog("s-9")
 	if a.reviewDialog.open {
 		t.Error("不能开始时不该打开弹窗")
+	}
+	// Diff 可能是改代码之前取的，工作区上的改动数是新的，听它的。
+	a.findWorkspace("s-9").DiffFiles = 3
+	if got := a.reviewBlocker("s-9"); got != "" {
+		t.Errorf("旧的空 Diff 不该挡住审查: %s", got)
 	}
 }
 
@@ -401,6 +424,173 @@ func TestReviewUnsentEditsDroppedWithRound(t *testing.T) {
 	}
 	if !tt.HasText("这里会越界") {
 		t.Fatalf("第一轮应按 daemon 记的显示，没发出去的改动要丢掉: %q", tt.Texts())
+	}
+}
+
+func TestReviewFindingJumpsOnEveryClick(t *testing.T) {
+	d := &reviewDaemon{}
+	a, tt := d.app(t)
+	d.setLoop(a, tt, confirmLoop())
+	waitUI(t, tt, "意见", func() bool { return a.diffMap["s-2"] != nil && tt.HasText("b.go:100") })
+	click := func(k string) {
+		t.Helper()
+		if err := tt.Click(k); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st := a.diffFor("s-2", a.diffMap["s-2"].Files[1]).state
+	scrolled := func() bool { tt.Advance(20 * time.Millisecond); return st.ScrollY() > 0 }
+	top := func() {
+		st.SetScrollY(0)
+		tt.Frame()
+	}
+	click("b.go:100")
+	waitUI(t, tt, "第一次跳", scrolled)
+	top()
+	click("b.go:100") // 中间没有别的刷新
+	waitUI(t, tt, "第二次跳", scrolled)
+	top()
+	a.update(func() {})
+	tt.Frame()
+	click("b.go:100")
+	waitUI(t, tt, "刷新后再跳", scrolled)
+
+	// 换个文件再换回来，编辑器重建了，跳过的不能再跳一次。
+	top()
+	click("a.go:3")
+	a.update(func() { a.diffFile["s-2"] = "b.go" })
+	for range 10 {
+		tt.Advance(20 * time.Millisecond)
+		tt.Frame()
+	}
+	if st.ScrollY() != 0 {
+		t.Fatalf("重建编辑器不该重跳: %v", st.ScrollY())
+	}
+}
+
+func TestReviewSendRefusedKeepsEditsAndSendsOnce(t *testing.T) {
+	d := &reviewDaemon{}
+	a, tt := d.app(t)
+	d.setLoop(a, tt, confirmLoop())
+	waitUI(t, tt, "意见", func() bool { return a.diffMap["s-2"] != nil && tt.HasText("发给作者") })
+	click := func(k string) {
+		t.Helper()
+		if err := tt.Click(k); err != nil {
+			t.Fatal(err)
+		}
+	}
+	click("删除 b.go:100")
+	a.update(func() {
+		a.comments["s-2"] = []*diffComment{{ID: "cm-1", File: "a.go", Side: editor.DiffNew, FileLine: 2, Body: "x 换个名字"}}
+	})
+	tt.Frame()
+	d.mu.Lock()
+	d.refuse = "终端没有反应"
+	d.mu.Unlock()
+	click("发给作者")
+	waitUI(t, tt, "被拒", func() bool { return !a.reviewBusy["s-2"] && tt.HasText("终端没有反应") })
+	if len(a.comments["s-2"]) != 1 || tt.HasText("这里会越界") || !a.notesEditable("s-2") {
+		t.Fatalf("没发出去时批注和改动都要留着: %+v %q", a.comments["s-2"], tt.Texts())
+	}
+
+	hold := make(chan struct{})
+	d.mu.Lock()
+	d.refuse, d.hold = "", hold
+	d.mu.Unlock()
+	click("发给作者")
+	if !a.reviewBusy["s-2"] {
+		t.Fatal("应在等回答")
+	}
+	_, edit := tt.Find("编辑 a.go:3") // 批注自己的编辑按钮不算
+	_, del := tt.Find("删除 a.go:3")
+	if edit || del {
+		t.Errorf("发送途中改的东西会丢，不该能改: %q", tt.Texts())
+	}
+	_ = tt.Click("发给作者") // 按钮是灰的
+	a.update(func() { a.sendReviewNotes("s-2") })
+	tt.Frame()
+	close(hold)
+	waitUI(t, tt, "发出", func() bool { return !a.reviewBusy["s-2"] && len(a.comments["s-2"]) == 0 })
+	time.Sleep(50 * time.Millisecond)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.sent) != 1 || len(d.sent[0]) != 3 {
+		t.Fatalf("应只发一次，带上改动和批注: %+v", d.sent)
+	}
+}
+
+func TestReviewDialogStaysWhileStarting(t *testing.T) {
+	d := &reviewDaemon{}
+	a, tt := d.app(t)
+	hold := make(chan struct{})
+	d.mu.Lock()
+	d.hold, d.refuse = hold, "没有改动可审"
+	d.mu.Unlock()
+	click := func(k string) {
+		t.Helper()
+		if err := tt.Click(k); err != nil {
+			t.Fatal(err)
+		}
+	}
+	click("让 Agent 审")
+	waitUI(t, tt, "弹窗", func() bool { return tt.HasText("开始审查") })
+	click("开始审查")
+	for _, try := range []struct {
+		what    string
+		dismiss func()
+	}{
+		{"取消", func() { _ = tt.Click("取消") }},
+		{"关闭", func() { _ = tt.Click("关闭") }},
+		{"Esc", func() { tt.Key(0, ui.KeyEscape) }},
+		{"点外面", func() { tt.ClickAt(ui.Point{X: 10, Y: 890}) }},
+	} {
+		what, dismiss := try.what, try.dismiss
+		dismiss()
+		tt.Frame()
+		tt.Frame()
+		if !a.reviewDialog.open || !tt.HasText("正在准备…") {
+			t.Fatalf("开始途中按%s不该关掉弹窗", what)
+		}
+	}
+	close(hold)
+	waitUI(t, tt, "错误", func() bool { return !a.reviewDialog.busy })
+	click("取消") // 没开始成，可以关了
+	if a.reviewDialog.open || tt.HasText("开始审查") {
+		t.Fatal("应能关掉")
+	}
+
+	// 开始成功时照常关掉。
+	d.mu.Lock()
+	d.hold, d.refuse = nil, ""
+	d.mu.Unlock()
+	click("让 Agent 审")
+	waitUI(t, tt, "弹窗", func() bool { return tt.HasText("开始审查") })
+	click("开始审查")
+	waitUI(t, tt, "开始", func() bool { return !a.reviewDialog.open && !tt.HasText("谁来审") })
+}
+
+func TestReviewLoopKeepsAgentAlertsQuiet(t *testing.T) {
+	alerted := func(phase, tid string) bool {
+		a := newTestWorkbench()
+		a.selID = "s-1"
+		ws := a.findWorkspace("s-2")
+		ws.ReviewLoop = &client.ReviewLoop{Phase: phase, ReviewerTID: "t-9"}
+		a.handleTerminalAlert("s-2", tid, "", "终端提醒", true)
+		a.runPendingUpdates()
+		return len(a.notifyHistory) > 0
+	}
+	for _, phase := range []string{client.LoopReviewing, client.LoopFixing, client.LoopConfirm} {
+		if alerted(phase, "agent") || alerted(phase, "t-9") {
+			t.Errorf("%s: 循环进行中两边的响铃不该提醒", phase)
+		}
+		if !alerted(phase, "t-2") {
+			t.Errorf("%s: 别的终端照常提醒", phase)
+		}
+	}
+	for _, phase := range []string{client.LoopPaused, client.LoopDone} {
+		if !alerted(phase, "agent") || !alerted(phase, "t-9") {
+			t.Errorf("%s: 循环没在走时照常提醒", phase)
+		}
 	}
 }
 
