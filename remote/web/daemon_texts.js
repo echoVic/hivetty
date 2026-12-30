@@ -373,6 +373,7 @@
     "终端已退出，请在 Mac 上重启工作区": "The terminal has exited. Restart the workspace on the Mac.",
     "终端持续输出中": "terminal is producing output",
     "终端未初始化": "terminal not initialized",
+    "终端没有反应，消息没有发出去": "The terminal isn't responding, so the message wasn't sent",
     "经中继访问时才能推送通知": "Notifications only work when you connect through a relay",
     "绑定地址必须是 IP": "The bind address must be an IP address",
     "结果不对": "Unexpected result",

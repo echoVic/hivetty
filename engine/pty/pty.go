@@ -83,6 +83,7 @@ type Session struct {
 	waitExit     func() int // 等子进程退出并返回退出码
 	pollable     bool       // ptmx 已是非阻塞并进了 runtime poller，读循环可以被 Freeze 干净地停下
 	frozen       bool       // Freeze 之后为 true：读循环不再从 ptmx 读
+	stopping     bool       // 正在停止：写入期限已经定下，不再改
 	loopDone     chan struct{}
 	cols         int
 	rows         int
@@ -601,6 +602,22 @@ func (s *Session) Write(p []byte) (int, error) {
 		s.mu.Unlock()
 	}
 	return n, err
+}
+
+// LimitWrites 让这个终端的写入最多再等 d，超时返回 os.ErrDeadlineExceeded（可能已经写进去一部分）；
+// 调用返回的函数解除限制。限制期间对所有写这个终端的人都有效，但只有没人读输入时才碰得到。
+// ptmx 没进 runtime poller 时不支持期限，这个方法不起作用。停止会话之后它也不再改期限。
+func (s *Session) LimitWrites(d time.Duration) (lift func()) {
+	s.setWriteDeadline(time.Now().Add(d))
+	return func() { s.setWriteDeadline(time.Time{}) }
+}
+
+func (s *Session) setWriteDeadline(t time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.stopping {
+		_ = s.ptmx.SetWriteDeadline(t)
+	}
 }
 
 // Resize 设置终端尺寸，同步更新服务端屏幕仿真器、有序流订阅者与 ctrl 订阅者。
@@ -1282,7 +1299,15 @@ func (s *Session) Hangup() error {
 	return s.stop(0, false)
 }
 
+// stopWriteLimit 是停止会话时写入最多再等多久。要长过两次 Ctrl-C 的间隔（150 毫秒），正常的会话两次都能收到。
+const stopWriteLimit = 500 * time.Millisecond
+
 func (s *Session) stop(timeout time.Duration, interrupt bool) error {
+	// 程序不读输入时写会一直卡着，Ctrl-C 也排在它后面。先给写入定下期限，之后不再解除。
+	s.mu.Lock()
+	s.stopping = true
+	_ = s.ptmx.SetWriteDeadline(time.Now().Add(stopWriteLimit))
+	s.mu.Unlock()
 	if exited, _ := s.Exited(); exited {
 		err := s.ptmx.Close()
 		s.closeScreen()

@@ -17,8 +17,9 @@ import (
 // Workspace.review 存进去之后不再改动，读的人拿 mu 取指针就行；改的人先拿 reviewMu，一次只走一步。
 
 const (
-	defaultReviewTick    = time.Second     // 多久看一次现状
-	defaultReviewSilence = 2 * time.Minute // 轮到的一方多久没动静就暂停
+	defaultReviewTick       = time.Second     // 多久看一次现状
+	defaultReviewSilence    = 2 * time.Minute // 轮到的一方多久没动静就暂停
+	defaultReviewWriteLimit = 5 * time.Second // 终端这么久收不进消息，就当 Agent 卡死了
 )
 
 // ReviewLoopRequest 是开始一个审查循环的参数。
@@ -423,8 +424,18 @@ func (m *WorkspaceManager) askReviewer(s *Workspace, l reviewState, t *Workspace
 }
 
 func (m *WorkspaceManager) sendReview(s *Workspace, tid, text, fingerprint string) (reviewEvent, bool) {
+	t, err := s.Terminal(tid)
+	if err != nil {
+		return reviewEvent{}, false
+	}
+	// 写的时候拿着 reviewMu，重启和归档都在等它：Agent 卡死不读输入时不能一直等下去。
+	lift := t.PTY.LimitWrites(m.reviewWriteLimit)
+	defer lift()
 	at := time.Now()
 	if err := m.Input(s.ID, tid, InputRequest{Data: text, Paste: true, Submit: true}); err != nil {
+		if errors.Is(err, os.ErrDeadlineExceeded) { // 可能已经写进去一部分，自动重发会重复
+			return reviewEvent{kind: reviewInterrupt, detail: "终端没有反应，消息没有发出去"}, true
+		}
 		return reviewEvent{}, false // 正好弹出确认框，或刚退出：下次再看
 	}
 	return reviewEvent{kind: reviewSent, at: at, fingerprint: fingerprint}, true

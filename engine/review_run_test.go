@@ -379,6 +379,50 @@ func TestMainAgentMustBeInForeground(t *testing.T) {
 	}
 }
 
+// Agent 卡死不读输入时，循环暂停，重启仍然能做。
+func TestReviewLoopPausesWhenAuthorIsFrozen(t *testing.T) {
+	lt := newLoopTest(t)
+	lt.m.reviewWriteLimit = time.Second
+	l := lt.start(ReviewLoopRequest{Confirm: true})
+	lt.findings(l.ReviewerTID, ReviewFinding{Severity: SeverityMust, File: "a.go", Line: 1, Body: strings.Repeat("长意见 ", 600)})
+	lt.waitPhase(LoopConfirm)
+	// 主终端换成一个在前台、认得出是 claude、但从不读输入的进程。
+	frozen, err := pty.Spawn(lt.repo, os.Environ(), defaultCols, defaultRows, []string{"/bin/bash", "-c", "stty raw -echo; exec -a claude sleep 60"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = frozen.StopGraceful(time.Second) })
+	lt.w.mu.Lock()
+	old := lt.w.terminals[0]
+	lt.w.terminals[0] = &WorkspaceTerminal{ID: MainTerminalID, Role: "agent", PTY: frozen}
+	lt.w.mu.Unlock()
+	t.Cleanup(func() { _ = old.PTY.StopGraceful(time.Second) })
+	waitFor(t, 5*time.Second, "起好卡住的进程", func() bool { return lt.w.mainAgent() == "claude" })
+	if _, err := lt.m.ContinueReviewLoop(lt.w.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	got := lt.waitPhase(LoopPaused)
+	if got.Detail != "终端没有反应，消息没有发出去" {
+		t.Errorf("暂停的原因: %q", got.Detail)
+	}
+	if body, _ := lt.notified(); body != got.Detail {
+		t.Errorf("要通知: %q", body)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := lt.m.Restart(lt.w.ID)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("重启卡住了")
+	}
+}
+
 func TestReviewLoopStartRefusals(t *testing.T) {
 	lt := newLoopTest(t)
 	refused := func(name, want string, req ReviewLoopRequest) {

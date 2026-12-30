@@ -268,9 +268,10 @@ type WorkspaceManager struct {
 	awake       keepAwake
 	devMu       sync.Mutex // 连点两次 ▶ 只启动一个
 
-	reviewTick    time.Duration
-	reviewSilence time.Duration
-	reviewsFrozen atomic.Bool // 正在交接给新的 daemon，审查循环先停住
+	reviewTick       time.Duration
+	reviewSilence    time.Duration
+	reviewWriteLimit time.Duration // 发一条消息最多写多久
+	reviewsFrozen    atomic.Bool   // 正在交接给新的 daemon，审查循环先停住
 
 	eventMu     sync.Mutex
 	eventSeq    uint64
@@ -368,8 +369,9 @@ func NewWorkspaceManager(orch *Orchestrator, agents []Agent) *WorkspaceManager {
 		orch:       orch,
 		agents:     make(map[string]Agent, len(agents)),
 
-		reviewTick:    defaultReviewTick,
-		reviewSilence: defaultReviewSilence,
+		reviewTick:       defaultReviewTick,
+		reviewSilence:    defaultReviewSilence,
+		reviewWriteLimit: defaultReviewWriteLimit,
 	}
 	for _, a := range agents {
 		if _, dup := m.agents[a.Name]; !dup {

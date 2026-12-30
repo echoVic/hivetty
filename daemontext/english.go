@@ -485,4 +485,5 @@ var English = map[string]string{
 	"主终端里的 Agent 已经退出":             "The agent in the main terminal has exited",
 	"改动已经全部撤回，没有可审的了":              "All the changes were undone, so there is nothing left to review",
 	"主终端重启过":                       "The main terminal was restarted",
+	"终端没有反应，消息没有发出去":               "The terminal isn't responding, so the message wasn't sent",
 }
