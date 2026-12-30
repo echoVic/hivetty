@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -64,16 +65,103 @@ func TestReviewLoopPausesAfterColdStart(t *testing.T) {
 
 // 做不到只读就不启动审查方，更不能换成一个 Shell 等着循环往里贴话。
 func TestReviewerIsNotRestoredWritable(t *testing.T) {
+	for name, tc := range map[string]struct {
+		codex  func(*testing.T) Agent
+		detail string
+	}{
+		"自检没过": {func(t *testing.T) Agent { return fakeCodex(t, codexFake{sandbox: "exit 1"}) }, "这个版本的 Codex 不能保证只读，请先升级"},
+		"版本太旧": {func(t *testing.T) Agent { return fakeCodex(t, codexFake{version: "echo 'codex-cli 0.99.0'"}) }, "这个版本的 Codex 不能保证只读，请先升级"},
+		"卸载了":  {func(*testing.T) Agent { return Agent{Name: "codex", Bin: "/nonexistent/codex"} }, "没有安装 Codex"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			lt := newLoopTest(t)
+			lt.m.SetStatePath(filepath.Join(t.TempDir(), "state.json"))
+			l := lt.start(ReviewLoopRequest{})
+			lt.hook(HookEvent{TerminalID: l.ReviewerTID, Agent: "codex", SessionID: "thread-r"})
+			lt.restart(lt.m.agents["claude"], tc.codex(t))
+			if _, err := lt.w.Terminal(l.ReviewerTID); err == nil {
+				t.Errorf("审查方不该恢复: %s", lt.output(l.ReviewerTID))
+			}
+			if got := lt.waitPhase(LoopDone); got.Result != LoopStopped || got.Detail != tc.detail {
+				t.Errorf("要说明真正的原因 %q: %+v", tc.detail, got)
+			}
+			lt.waitNotified(tc.detail)
+			if _, err := os.Stat(reviewDir(l.ID)); !os.IsNotExist(err) {
+				t.Error("结束时要删掉导出的 patch")
+			}
+		})
+	}
+}
+
+// 已经结束的审查，它的审查方恢复不了也不改结果。
+func TestFinishedReviewKeepsItsResult(t *testing.T) {
 	lt := newLoopTest(t)
 	lt.m.SetStatePath(filepath.Join(t.TempDir(), "state.json"))
 	l := lt.start(ReviewLoopRequest{})
-	lt.hook(HookEvent{TerminalID: l.ReviewerTID, Agent: "codex", SessionID: "thread-r"})
+	lt.findings(l.ReviewerTID)
+	want := lt.waitPhase(LoopDone)
 	lt.restart(lt.m.agents["claude"], fakeCodex(t, codexFake{sandbox: "exit 1"}))
 	if _, err := lt.w.Terminal(l.ReviewerTID); err == nil {
 		t.Errorf("审查方不该恢复: %s", lt.output(l.ReviewerTID))
 	}
-	if got := lt.waitPhase(LoopDone); got.Result != LoopStopped {
-		t.Errorf("%+v", got)
+	time.Sleep(10 * lt.m.reviewTick)
+	if got := lt.w.ReviewLoop(); got.Result != LoopPassed || got.Detail != want.Detail || !got.EndedAt.Equal(want.EndedAt) {
+		t.Errorf("结果不该变: %+v", got)
+	}
+	if body, _ := lt.notified(); body != "" {
+		t.Errorf("不该再通知: %q", body)
+	}
+}
+
+// 每个 Codex 要检查将近一秒，几个工作区一起恢复时不能一个等一个。
+func TestReviewersAreCheckedTogether(t *testing.T) {
+	const count = 3
+	codex, arrived := fakeReviewAgent(t, "codex"), t.TempDir()
+	script, err := os.ReadFile(codex.Bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 几个检查都开始了才往下走；一个等一个的话，第一个就等到超时。
+	together := fmt.Sprintf(`--version) : >"%s/$$"; n=0
+    while [ "$(ls "%s" | wc -l)" -lt %d ]; do n=$((n+1)); [ $n -lt 50 ] || exit 1; sleep 0.1; done;`, arrived, arrived, count)
+	writeExecutableScript(t, codex.Bin, strings.Replace(string(script), "--version)", together, 1))
+
+	repo := newGitRepoForSessions(t)
+	var st PersistedDaemonState
+	for i := range count {
+		loop := NewTaskID(fmt.Sprintf("review-%d", i))
+		t.Cleanup(func() { os.RemoveAll(reviewDir(loop)) })
+		st.Workspaces = append(st.Workspaces, PersistedWorkspace{
+			ID: fmt.Sprintf("w%d", i), Name: "demo", Kind: WorkspaceKindLocal, Dir: repo, Agent: "cat", Epoch: 1,
+			Terminals: []PersistedTerminal{
+				{ID: MainTerminalID, Role: "agent"},
+				{ID: "t2", Role: "shell"},
+				{ID: "t3", Role: "agent", ResumeAgent: "codex", AgentSessionID: fmt.Sprintf("thread-%d", i), ReviewLoop: loop},
+				{ID: "t4", Role: "shell"},
+			},
+			Review: &reviewState{ReviewLoop: ReviewLoop{ID: loop, Author: "claude", Reviewer: "codex", ReviewerTID: "t3", Round: 1, MaxRounds: 3, Phase: LoopReviewing}, Dir: repo},
+		})
+	}
+	m := newWorkspaceTestManager(t, repo, codex)
+	if n, err := m.restoreState(st, nil); err != nil || n != count {
+		t.Fatalf("恢复了 %d 个工作区: %v", n, err)
+	}
+	for _, pw := range st.Workspaces {
+		w, err := m.Get(pw.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, tm := range w.terminals {
+			ids = append(ids, tm.ID)
+		}
+		if !slices.Equal(ids, []string{MainTerminalID, "t2", "t3", "t4"}) {
+			t.Fatalf("%s 的终端 %v", pw.ID, ids)
+		}
+		lt := &loopTest{t: t, m: m, w: w, repo: repo}
+		lt.waitOutput("t3", "resume "+pw.Terminals[2].AgentSessionID+">")
+		lt.waitOutput("t3", filepath.Join("reviews", pw.Review.ID, "sealed"))
 	}
 }
 

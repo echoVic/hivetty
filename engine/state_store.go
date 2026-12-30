@@ -62,6 +62,14 @@ type PersistedTerminal struct {
 	CreatedAt      time.Time `json:"created_at"`
 }
 
+// terminalDir 返回恢复终端 pt 时用的目录：它自己的还在就用，否则用工作区的。
+func (pw PersistedWorkspace) terminalDir(pt PersistedTerminal) string {
+	if isDirUsable(pt.Dir) {
+		return pt.Dir
+	}
+	return pw.Dir
+}
+
 // DefaultDaemonStatePath 返回对应 listenAddr 的 daemon 持久化状态文件路径。
 func DefaultDaemonStatePath(listenAddr string) string {
 	dir, err := os.UserConfigDir()
@@ -261,6 +269,7 @@ func (m *WorkspaceManager) Restore() (int, error) {
 func (m *WorkspaceManager) restoreState(st PersistedDaemonState, adopt *adoption) (int, error) {
 	restored := 0
 	var looped []*Workspace
+	reviewers, lost := m.reviewerStarts(st, adopt), map[string]error{} // lost 是恢复不了的审查方，按工作区记
 	for _, pw := range st.Workspaces {
 		if strings.TrimSpace(pw.ID) == "" || !isDirUsable(pw.Dir) {
 			continue
@@ -431,10 +440,7 @@ func (m *WorkspaceManager) restoreState(st PersistedDaemonState, adopt *adoption
 			if pt.ID == "" || pt.ID == MainTerminalID {
 				continue
 			}
-			auxDir := pw.Dir
-			if isDirUsable(pt.Dir) {
-				auxDir = pt.Dir
-			}
+			auxDir := pw.terminalDir(pt)
 			role := pt.Role
 			if role != "agent" && role != "shell" {
 				role = "shell"
@@ -463,7 +469,7 @@ func (m *WorkspaceManager) restoreState(st PersistedDaemonState, adopt *adoption
 			auxPS, auxHT, aerr := adopt.sessionFor(pw.ID, pt.ID, func() (*pty.Session, error) {
 				if pt.ReviewLoop != "" {
 					// 普通的续接命令不带只读参数。做不到只读就不启动，也不能换成 Shell：循环会往里贴话。
-					if auxCmd, err = m.resumeReviewer(pw.Review, pt, auxDir); err != nil {
+					if auxCmd, err = reviewers[terminalKey(pw.ID, pt.ID)](); err != nil {
 						return nil, err
 					}
 				}
@@ -471,6 +477,9 @@ func (m *WorkspaceManager) restoreState(st PersistedDaemonState, adopt *adoption
 			})
 			if aerr != nil {
 				log.Printf("hivettyd: 恢复终端 %s/%s 失败: %v", pw.ID, pt.ID, aerr)
+				if pw.Review != nil && pt.ID == pw.Review.ReviewerTID {
+					lost[pw.ID] = aerr
+				}
 				continue
 			}
 			auxCreated := pt.CreatedAt
@@ -523,6 +532,10 @@ func (m *WorkspaceManager) restoreState(st PersistedDaemonState, adopt *adoption
 
 	// 全部恢复完才开始跟循环：它走一步就存盘，早了会把还没恢复的工作区从状态文件里丢掉。
 	for _, w := range looped {
+		// 没有审查方就走不下去了，要说清楚为什么恢复不了。
+		if err := lost[w.ID]; err != nil && m.endReview(w, err.Error()) {
+			_, _ = m.Notify(w.ID, "审查", err.Error())
+		}
 		m.superviseReview(w, w.review.ID)
 	}
 	if restored > 0 {

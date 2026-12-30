@@ -149,7 +149,7 @@ func (m *WorkspaceManager) RestoreHandoff(h *DaemonHandoff) (restored, adopted i
 	a := &adoption{terminals: map[string]*HandoffTerminal{}, workspaces: map[string]*HandoffWorkspace{}}
 	for i := range h.Terminals {
 		t := &h.Terminals[i]
-		a.terminals[t.WID+"\x00"+t.TID] = t
+		a.terminals[terminalKey(t.WID, t.TID)] = t
 	}
 	for i := range h.Workspaces {
 		a.workspaces[h.Workspaces[i].WID] = &h.Workspaces[i]
@@ -174,11 +174,13 @@ type adoption struct {
 	adopted    int
 }
 
+func terminalKey(wid, tid string) string { return wid + "\x00" + tid }
+
 // sessionFor 返回 wid/tid 这个终端的会话：交接里有就接回来，没有或接不回来就用 spawn 新起一个。
 // 接回来时同时返回它的运行时状态。
 func (a *adoption) sessionFor(wid, tid string, spawn func() (*pty.Session, error)) (*pty.Session, *HandoffTerminal, error) {
 	if a != nil {
-		key := wid + "\x00" + tid
+		key := terminalKey(wid, tid)
 		if ht := a.terminals[key]; ht != nil {
 			ps, err := pty.Adopt(ht.Session)
 			if err == nil {

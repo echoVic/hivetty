@@ -2007,7 +2007,7 @@ func (m *WorkspaceManager) ArchiveWith(wid string, opts ArchiveOptions) (Archive
 			return res, &DirtyWorktreeError{Dir: s.Dir, Files: files}
 		}
 	}
-	m.endReview(s)
+	m.endReview(s, "工作区已归档")
 	for _, t := range s.Terminals() {
 		_ = t.PTY.StopGraceful(time.Second)
 	}

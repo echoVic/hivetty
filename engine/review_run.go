@@ -6,6 +6,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -263,13 +264,16 @@ func (m *WorkspaceManager) interruptReview(s *Workspace, detail string) {
 	}
 }
 
-// endReview 在归档工作区时结束循环，删掉导出的 patch。
-func (m *WorkspaceManager) endReview(s *Workspace) {
+// endReview 结束循环，删掉导出的 patch。没有正在进行的循环时什么都不做，返回 false。
+func (m *WorkspaceManager) endReview(s *Workspace, detail string) bool {
 	s.reviewMu.Lock()
 	defer s.reviewMu.Unlock()
-	if l := s.reviewSnapshot(); l != nil && l.Phase != LoopDone {
-		m.advanceReview(s, *l, reviewEvent{kind: reviewStop, detail: "工作区已归档"})
+	l := s.reviewSnapshot()
+	if l == nil || l.Phase == LoopDone {
+		return false
 	}
+	m.advanceReview(s, *l, reviewEvent{kind: reviewStop, detail: detail})
+	return true
 }
 
 // advanceReview 记下发生的事，返回新的状态。调用时要持有 s.reviewMu。
@@ -526,6 +530,26 @@ func restoredReview(l *reviewState, adopted bool) *reviewState {
 		next.WaitSince = time.Now()
 	}
 	return &next
+}
+
+// reviewerStarts 让各个审查方的启动命令同时准备：Codex 每次要检查将近一秒，一个等一个会拖慢整个恢复。
+// 返回的函数等到准备好为止。升级交接里能接回来的用不着，等接不回来、真的问到时再准备。
+func (m *WorkspaceManager) reviewerStarts(st PersistedDaemonState, adopt *adoption) map[string]func() ([]string, error) {
+	starts := map[string]func() ([]string, error){}
+	for _, pw := range st.Workspaces {
+		for _, pt := range pw.Terminals {
+			key := terminalKey(pw.ID, pt.ID)
+			if pt.ReviewLoop == "" || starts[key] != nil {
+				continue
+			}
+			start := sync.OnceValues(func() ([]string, error) { return m.resumeReviewer(pw.Review, pt, pw.terminalDir(pt)) })
+			starts[key] = start
+			if isDirUsable(pw.Dir) && (adopt == nil || adopt.terminals[key] == nil) {
+				go start()
+			}
+		}
+	}
+	return starts
 }
 
 // resumeReviewer 组装重新启动审查方的命令，和第一次一样只读。
