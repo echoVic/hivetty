@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/echoVic/hivetty/engine/pty"
 )
@@ -476,7 +477,15 @@ func waitStartupDialogGone(ps *pty.Session, timeout time.Duration) (waited, ok b
 	}
 }
 
+// bracketedPaste 把 text 包成一次粘贴。控制字符（换行、回车、制表符除外）一律去掉：
+// 粘贴的内容可能是别的 Agent 写的，里面带着结束标记的话，后面的字就变成了按键。
 func bracketedPaste(text string) []byte {
+	text = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t' {
+			return -1
+		}
+		return r
+	}, text)
 	return []byte("\x1b[200~" + text + "\x1b[201~")
 }
 

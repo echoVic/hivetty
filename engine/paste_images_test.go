@@ -103,3 +103,19 @@ func TestInputAndCreatePasteImagesBeforeText(t *testing.T) {
 		return inOrder(screen(), "/tmp/img-three.png", "msg-body") && strings.Count(screen(), "msg-body") >= 2
 	})
 }
+
+// 粘贴的内容可能是另一个 Agent 写的：里面的结束标记会提前结束粘贴，后面的字变成按键。
+func TestBracketedPasteStripsControlCharacters(t *testing.T) {
+	for name, c := range map[string]struct{ in, want string }{
+		"结束标记":        {"前\x1b[201~\r后", "前[201~\r后"},
+		"C1 的 CSI":    {"a\u009b201~b", "a201~b"},
+		"其它控制字符":      {"a\x00b\x03c\x04d\be\vf\fg\x7fh\u0085i", "abcdefghi"},
+		"换行回车和制表符":    {"a\nb\r\nc\td", "a\nb\r\nc\td"},
+		"中文和 emoji":   {"看看这个 👩‍💻 é\u00a0", "看看这个 👩‍💻 é\u00a0"},
+		"不是合法的 UTF-8": {"a\x9bb", "a\ufffdb"},
+	} {
+		if got, want := string(bracketedPaste(c.in)), "\x1b[200~"+c.want+"\x1b[201~"; got != want {
+			t.Errorf("%s: %q，应为 %q", name, got, want)
+		}
+	}
+}
