@@ -55,7 +55,7 @@ A native macOS terminal for running Claude Code, Codex and other CLI coding agen
 - **Agent 干活时电脑不会闲置睡眠**：屏幕照常关，干完再睡。合上盖子还是会睡。
 - **代码在开发机上也行**：用 SSH 连过去，直接在远端开 Agent、派任务。合上电脑或断网，远端的任务接着跑，回来自动接上。
 - **认得 17 种 CLI Agent**：Claude Code、Codex、Gemini CLI、OpenCode 等，自动找出本机装了哪些。
-- **让另一个 Agent 审**：一个写，一个审，必须改的意见自动发回给作者，改完再审，直到通过。
+- **让另一个 Agent 审**：Claude Code 或 Codex 写完，另开一个来审，必须改的意见自动发回给作者，改完再审，直到没有必须改的，或满了轮数。
 - **Agent 也能指挥它**：用命令行或 MCP 开窗格、跑命令、读输出，把活派给另一个 Agent。
 - **重启电脑也能接上**：目录、分屏和对话都记着，一键恢复。
 - **原生应用，不是 Electron**：内存只占数十 MB，内置 600 多套终端配色。
@@ -114,12 +114,12 @@ go run ./cmd/hivettyctl workspaces list             # CLI 查看所有工作区
 - **一键启动开发服务器**：标题栏的 `▶` 运行这个仓库的启动命令，好了以后自动打开网页预览，再点一下停止；右键可以重启、换一条命令或修改命令。
 - **统一分屏 Panel Tab 架构**：终端、Diff 评审、多实例内置 WebView 预览与文件 / Markdown 查看统一纳入递归分屏树的原生标签体系，支持跨窗格拖拽重组、`⌘D` / `⇧⌘D` 任意分屏、`⌘W` 独立关闭与布局持久化。打开 Diff、WebView 或文件预览时自动向右拆出对照分屏（或复用到非主 Agent 的旁侧窗格），关闭右侧全部 Tab 后自动合拢回单屏。
 - **Diff 评审闭环与 Git / PR 集成**：`⇧⌘G` 打开 Diff 面板，提供树形文件筛选、统一 / 并排对比、交互式 Minimap 与改动块跳转；支持单 Hunk 真实还原（`git apply -R`）、行内批注一键回流终端（Send Back）、就地 Commit、调用 `gh pr create` 一键提 PR，以及合并回基线分支与归档清理。
-- **让 Agent 审（审查循环）**：在 Diff 面板底部点「让 Agent 审」，选 Claude Code 或 Codex 当审查方、最多几轮（1 到 5）。审查方在右侧分屏打开，只能读代码；必须改的意见发回给作者，同时显示在 Diff 对应的行上，作者改完再审，直到没有必须改的、满了轮数，或两边意见不一致需要你来定。可以勾选「每轮意见先给我看」，改过再发。关掉窗口照样进行，停下来时通知一次。审查通过不等于评审通过，合并前仍要你点「✔ 通过」。审查方不能跑测试。用 Codex 当审查方要 0.136.0 或更新的版本，它自己配置的 MCP 工具会被关掉；仓库自带 Codex 的 MCP 配置时，要先在这个目录里打开一次 Codex 并选择信任。Codex 内置的「新建对话」工具关不掉，只能在提示词里要求它不用。暂不支持 SSH 工作区。
+- **让 Agent 审（审查循环）**：作者是主终端里的 Claude Code 或 Codex，等它停下来，在 Diff 面板底部点「让 Agent 审」，选 Claude Code 或 Codex 当审查方、最多几轮（1 到 5）。审查方在右侧分屏打开；必须改的意见发回给作者，同时显示在 Diff 对应的行上，作者改完再审，直到没有必须改的、满了轮数，或两边意见不一致需要你来定。最后一轮的意见不再发给作者，只列在 Diff 里；只选 1 轮就是只审不改。可以勾选「每轮意见先给我看」，改过再发。关掉窗口照样进行，停下来时通知一次。审查通过不等于评审通过，合并前仍要你点「✔ 通过」。审查方只能读，跑不了测试。用 Codex 当审查方要 0.136.0 或更新的版本，它自己配置的 MCP 工具会被关掉；仓库自带 Codex 的 MCP 配置时，要先在这个目录里打开一次 Codex 并选择信任。Codex 内置的「新建对话」工具关不掉，只能在提示词里要求它不用。暂不支持 SSH 工作区。
 - **终端 MR / PR 智能链接清洗与便捷直达**：在流式终端输出进入终端网格前实时清洗误吞中文标点或反引号的 OSC 8 超链接，按住 `⌘` 悬停时在底部自动浮出真实目标预览胶囊；同时自动识别 GitLab / GitHub / Gitee / Bitbucket 的 MR 与 PR 链接，在终端顶栏、侧栏卡片与 Diff 底栏常驻可点击与右键打开 / 复制 / 内置 WebView 预览入口。
 - **持久化 Daemon、无损重连与 Session Restore**：终端 PTY 由 `hivettyd` 托管，服务端通过无头 `libghostty-vt`（[engine/vtscreen](engine/vtscreen)）维护完整虚拟屏状态；GUI 重启后无损重连不花屏、不丢会话。同时持久化工作区目录、分屏拓扑与 Agent Session ID，整机或 daemon 重启后可通过 `--resume` 一键续接对话。
 - **主流 CLI Coding Agent 自动扫描与零配置 Hooks**：自动扫描本机已安装的 17+ 主流 CLI Coding Agent（Claude Code / Codex / Gemini CLI / OpenCode 等），支持按需开关接入、在终端中一键安装，以及在「设置 → Agent 接入」检查更新。识别到安装渠道时可在终端升级。`hivettyd` 启动时在用户缓存目录生成无侵入 PATH Shims 与 Hooks，原生支持 **OSC 7501 状态协议**（进度条、`blocked` 分类、子任务状态），配合桌面通知与 `⇧⌘U` 一键跳往待处理工作区。
 - **`.hivetty.json` 生命周期、三态外观与贴图直传**：按仓库 `.hivetty.json` / `.hivetty.local.json` 自动执行 `symlink`、`copy`，以及 Agent 启动前的 `setup` 命令（头一次先问你）；支持深色 / 浅色 / 跟随系统三种外观实时切换；终端配色方案可单独选择（内置 600 多套方案，不需要安装 Ghostty；自定义方案放在 `~/.config/hivetty/themes/`，一个文件一套，格式同 Ghostty 主题文件），侧栏、标签栏和各面板跟随方案，外观主题只影响设置这类弹窗；终端 `⌘V` 粘贴截图自动落盘并插入路径，也支持拖入或粘贴 Finder 文件路径。
-- **控制面 CLI 与 Stdio MCP Server**：内置 `hivetty ls / split / run / capture / send / wait`（支持 `HIVETTY_WORKSPACE_ID` 上下文自感知与 `--json`）、`hivettyctl` 与标准 JSON-RPC 2.0 `hivetty mcp` 服务端，便于脚本与 Agent 之间直接派活、读屏与协作。
+- **控制面 CLI 与 Stdio MCP Server**：内置 `hivetty ls / split / run / capture / send / wait / review`（支持 `HIVETTY_WORKSPACE_ID` 上下文自感知与 `--json`）、`hivettyctl` 与标准 JSON-RPC 2.0 `hivetty mcp` 服务端，便于脚本与 Agent 之间直接派活、读屏与协作。
 - **远程访问（手机控制台）**：在「设置 → 远程访问」开启后用手机扫码配对，即可在手机浏览器里查看各工作区状态与 Agent 的最新回复、新建任务（可以浏览 Mac 家目录下的文件夹选目录）、给 Agent 发消息、查看 Diff 并通过或打回。`hivettyd` 内置独立网关，默认关闭，只监听选定的单个地址，每台设备单独配对、可随时移除。可以直连（推荐配合 Tailscale），也可以经自己部署的中继在任何网络下使用，中继上端到端加密。
 
 ## 常用快捷键
@@ -153,7 +153,7 @@ hivetty capture --lines 80                          # 读取终端尾部输出�
 hivetty send "请继续执行\n"                         # 向指定终端注入输入
 hivetty send -when-ready -submit "跑一下测试"       # 目标在等人确认时，等它处理完再发
 hivetty wait -state done,blocked -timeout 120s      # 阻塞等待 Agent 状态变更
-hivetty review start -by codex -rounds 3 -wait      # 让 Codex 审当前工作区的改动，等到结束（通过时退出码为 0）
+hivetty review start -by codex -rounds 3 -wait      # 让 Codex 审当前工作区的改动，等到停下来（通过时退出码为 0）
 hivetty review status                               # 审到第几轮、有哪些意见（另有 continue / stop）
 hivetty mcp                                         # 启动 Stdio MCP Server
 ```

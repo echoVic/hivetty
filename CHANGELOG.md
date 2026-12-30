@@ -6,7 +6,7 @@ All notable changes to Hivetty will be documented in this file.
 
 ### Added
 
-- **让另一个 Agent 审代码**：在 Diff 面板底部点「让 Agent 审」，Claude Code 和 Codex 可以互相审，也可以自己另开一个会话审。审查方只能读代码；必须改的意见自动发回给作者，也显示在 Diff 对应的行上，改完再审，直到没有必须改的问题。最多几轮、要不要每轮先给你看，都可以选。命令行用 `hivetty review start`。
+- **让另一个 Agent 审代码**：在 Diff 面板底部点「让 Agent 审」，Claude Code 和 Codex 可以互相审，也可以自己另开一个会话审。审查方只能读代码；必须改的意见自动发回给作者，也显示在 Diff 对应的行上，改完再审，直到没有必须改的问题，或满了轮数。最多几轮、要不要每轮先给你看，都可以选。命令行用 `hivetty review start`。
 
 ### Changed
 
