@@ -214,10 +214,33 @@ func TestReviewerAcceptsOldestSafeCodex(t *testing.T) {
 func TestReviewerNeedsSealedDir(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "file")
 	writeFile(t, file, "x")
-	for _, patchDir := range []string{file, "", "relative"} {
+	for _, patchDir := range []string{file, "relative"} {
 		cmd, err := reviewerCommand(fakeCodex(t, codexFake{}), t.TempDir(), patchDir, "", "请审查")
 		if err == nil || !strings.HasPrefix(err.Error(), "准备审查用的目录失败: ") {
 			t.Errorf("%q: %q %v", patchDir, cmd, err)
+		}
+	}
+}
+
+// 审完的循环没有 patch 目录了，Codex 审查方照样要能只读地接回来，用过的临时目录不能留下。
+func TestReviewerWithoutPatchDir(t *testing.T) {
+	for name, f := range map[string]codexFake{"成功": {}, "自检不过": {sandbox: "exit 1"}} {
+		tmp := resolvedTempDir(t)
+		codex := fakeCodex(t, f)
+		dir := t.TempDir()
+		t.Setenv("TMPDIR", tmp)
+		got, err := reviewerCommand(codex, dir, "", "thread-r", "")
+		if name == "成功" {
+			if err != nil || !slices.ContainsFunc(got, func(a string) bool {
+				return strings.Contains(a, `"`+tmp+"/") && strings.HasSuffix(a, `/sealed"="deny"}`)
+			}) {
+				t.Errorf("%s: %q %v", name, got, err)
+			}
+		} else if err == nil {
+			t.Errorf("%s: 应当报错: %q", name, got)
+		}
+		if left, err := os.ReadDir(tmp); err != nil || len(left) != 0 {
+			t.Errorf("%s: 临时目录没有删掉: %v %v", name, left, err)
 		}
 	}
 }

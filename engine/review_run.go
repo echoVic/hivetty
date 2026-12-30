@@ -100,7 +100,8 @@ func (m *WorkspaceManager) StartReviewLoop(wid string, req ReviewLoopRequest) (R
 		_ = m.CloseTerminal(s.ID, old.ReviewerTID) // 用户可能早就关了
 	}
 	l.StartedAt = time.Now()
-	t, err := m.AddTerminalSplit(s.ID, "agent", bilingual("审查 · ", "Review · ")+reviewAgentTitle(l.Reviewer), l.Dir, "horizontal", cmd)
+	// 标记要在终端第一次存盘前就带上，见 restoreState。
+	t, err := m.spawnTerminal(s.ID, "agent", bilingual("审查 · ", "Review · ")+reviewAgentTitle(l.Reviewer), l.Dir, "horizontal", cmd, "", l.ID)
 	if err != nil {
 		_ = os.RemoveAll(reviewDir(l.ID))
 		return ReviewLoop{}, err
@@ -108,7 +109,6 @@ func (m *WorkspaceManager) StartReviewLoop(wid string, req ReviewLoopRequest) (R
 	l.ReviewerTID = t.ID
 	l = l.next(reviewEvent{kind: reviewSent, at: l.StartedAt, fingerprint: fingerprint})
 	s.mu.Lock()
-	t.reviewLoop = l.ID
 	approved := s.ReviewState == ReviewApproved
 	if approved { // 接下来代码还会变，以前的「已通过」不算数了
 		s.ReviewState, s.ReviewNote = ReviewNone, ""
@@ -475,6 +475,34 @@ func (m *WorkspaceManager) turnSilent(s *Workspace, l reviewState, t *WorkspaceT
 func (s *Workspace) mutesNotify(t *WorkspaceTerminal, state string) bool {
 	return s.review != nil && s.review.Running() && (t.ID == MainTerminalID || t.ID == s.review.ReviewerTID) &&
 		(state == AgentStateDone || state == AgentStateIdle)
+}
+
+// restoredReview 是 daemon 重新启动后循环的状态。adopted 表示两边的进程都接了回来（升级交接），
+// 接着走就行；否则进程是新的，正在做的那一步丢了，先暂停。
+func restoredReview(l *reviewState, adopted bool) *reviewState {
+	if l == nil || adopted {
+		return l
+	}
+	next := l.next(reviewEvent{kind: reviewInterrupt, detail: "后台服务重启过"})
+	return &next
+}
+
+// resumeReviewer 组装重新启动审查方的命令，和第一次一样只读。
+func (m *WorkspaceManager) resumeReviewer(l *reviewState, pt PersistedTerminal, dir string) ([]string, error) {
+	if l == nil || l.ID != pt.ReviewLoop {
+		return nil, errors.New("找不到这个审查方属于哪个审查")
+	}
+	ag, ok := m.lookupAgent(l.Reviewer)
+	if !ok {
+		return nil, fmt.Errorf("没有安装 %s", reviewAgentTitle(l.Reviewer))
+	}
+	patchDir := reviewDir(l.ID)
+	if l.Phase == LoopDone { // patch 已经删了，终端留着只是方便接着问
+		patchDir = ""
+	} else if err := os.MkdirAll(patchDir, 0o700); err != nil {
+		return nil, err
+	}
+	return reviewerCommand(ag, dir, patchDir, pt.AgentSessionID, "")
 }
 
 // freezeReviews 停住所有循环，并等正在走的那一步走完。升级交接时用，免得两个 daemon 各发一遍。

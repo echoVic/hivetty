@@ -69,6 +69,7 @@ type HandoffWorkspace struct {
 // 之后要么 exec，要么调 AbortHandoff 恢复；任何一个终端冻结不了都会整体放弃并恢复原状。
 // 已经退出的终端不在交接里，新 daemon 会像普通重启那样处理它们。
 func (m *WorkspaceManager) PrepareHandoff() (*DaemonHandoff, error) {
+	m.freezeReviews()
 	m.saveStateBestEffort()
 	m.pauseKeepAwake(true)
 	h := &DaemonHandoff{Version: HandoffVersion, CreatedAt: time.Now(), State: m.snapshotState()}
@@ -124,6 +125,7 @@ func (m *WorkspaceManager) PrepareHandoff() (*DaemonHandoff, error) {
 
 // AbortHandoff 撤销 PrepareHandoff：所有终端接着读，fd 恢复成 exec 时关闭。
 func (m *WorkspaceManager) AbortHandoff() {
+	m.reviewsFrozen.Store(false)
 	m.pauseKeepAwake(false)
 	for _, w := range m.List() {
 		for _, t := range w.Terminals() {

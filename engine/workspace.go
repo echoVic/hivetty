@@ -1791,10 +1791,10 @@ func (m *WorkspaceManager) AddTerminalSplit(wid, role, title, dir, split string,
 	if role != "shell" && role != "agent" {
 		return nil, fmt.Errorf("未知终端角色 %q（可选 shell / agent）", role)
 	}
-	return m.spawnTerminal(wid, role, title, dir, split, cmd, "")
+	return m.spawnTerminal(wid, role, title, dir, split, cmd, "", "")
 }
 
-func (m *WorkspaceManager) spawnTerminal(wid, role, title, dir, split string, cmd []string, devID string) (*WorkspaceTerminal, error) {
+func (m *WorkspaceManager) spawnTerminal(wid, role, title, dir, split string, cmd []string, devID, reviewLoop string) (*WorkspaceTerminal, error) {
 	s, err := m.Get(wid)
 	if err != nil {
 		return nil, err
@@ -1845,7 +1845,7 @@ func (m *WorkspaceManager) spawnTerminal(wid, role, title, dir, split string, cm
 		return nil, fmt.Errorf("启动终端: %w", err)
 	}
 	now := time.Now()
-	t := &WorkspaceTerminal{ID: tid, Role: role, DevID: devID, Title: title, InitialDir: spawnDir, PTY: ps, RemoteSession: session, spawnEpoch: epoch, lastState: AgentStateIdle, CreatedAt: now}
+	t := &WorkspaceTerminal{ID: tid, Role: role, DevID: devID, Title: title, InitialDir: spawnDir, PTY: ps, RemoteSession: session, reviewLoop: reviewLoop, spawnEpoch: epoch, lastState: AgentStateIdle, CreatedAt: now}
 	s.mu.Lock()
 	s.terminals = append(s.terminals, t)
 	s.mu.Unlock()

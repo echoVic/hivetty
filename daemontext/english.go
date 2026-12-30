@@ -486,4 +486,6 @@ var English = map[string]string{
 	"改动已经全部撤回，没有可审的了":              "All the changes were undone, so there is nothing left to review",
 	"主终端重启过":                       "The main terminal was restarted",
 	"终端没有反应，消息没有发出去":               "The terminal isn't responding, so the message wasn't sent",
+	"后台服务重启过":                      "The background service was restarted",
+	"找不到这个审查方属于哪个审查":               "Couldn't find the review this reviewer belongs to",
 }

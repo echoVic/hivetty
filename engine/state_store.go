@@ -43,6 +43,7 @@ type PersistedWorkspace struct {
 	ResumeAgent    string              `json:"resume_agent,omitempty"`
 	CreatedAt      time.Time           `json:"created_at"`
 	Terminals      []PersistedTerminal `json:"terminals,omitempty"`
+	Review         *reviewState        `json:"review,omitempty"` // 审查循环，可能已经结束
 }
 
 // PersistedTerminal 保存工作区内单个终端窗格/标签页的持久元数据。
@@ -54,6 +55,7 @@ type PersistedTerminal struct {
 	AgentSessionID string    `json:"agent_session_id,omitempty"`
 	ResumeAgent    string    `json:"resume_agent,omitempty"`
 	PermissionMode string    `json:"permission_mode,omitempty"`
+	ReviewLoop     string    `json:"review_loop,omitempty"`    // 是审查方时，属于哪个审查循环
 	RemoteSession  string    `json:"remote_session,omitempty"` // 仅 ssh 工作区：断线后保留的远端会话
 	Cols           int       `json:"cols,omitempty"`           // 仅 ssh 工作区：窗口大小
 	Rows           int       `json:"rows,omitempty"`
@@ -122,6 +124,7 @@ func (m *WorkspaceManager) snapshotState() PersistedDaemonState {
 			ReviewState: s.ReviewState,
 			ReviewNote:  s.ReviewNote,
 			CreatedAt:   s.CreatedAt,
+			Review:      s.review,
 		}
 		terms := append([]*WorkspaceTerminal(nil), s.terminals...)
 		for i, t := range terms {
@@ -173,6 +176,7 @@ func (m *WorkspaceManager) snapshotState() PersistedDaemonState {
 				AgentSessionID: sid,
 				ResumeAgent:    rAg,
 				PermissionMode: permMode,
+				ReviewLoop:     t.reviewLoop,
 				RemoteSession:  t.RemoteSession,
 				Cols:           cols,
 				Rows:           rows,
@@ -421,6 +425,7 @@ func (m *WorkspaceManager) restoreState(st PersistedDaemonState, adopt *adoption
 		}
 
 		// 恢复辅助终端，保持原本 tid 与各自工作目录
+		reviewerAdopted := false
 		for _, pt := range pw.Terminals {
 			if pt.ID == "" || pt.ID == MainTerminalID {
 				continue
@@ -450,8 +455,17 @@ func (m *WorkspaceManager) restoreState(st PersistedDaemonState, adopt *adoption
 					auxCmd = append([]string{sh}, ShellInteractiveArgs(sh)...)
 				}
 			}
+			if pt.ReviewLoop != "" {
+				auxEnv = nil // 和第一次启动一样，不带续接命令的环境变量
+			}
 			auxSpawnEnv := m.workspaceEnv(auxEnv, pw.ID, pt.ID, epoch)
 			auxPS, auxHT, aerr := adopt.sessionFor(pw.ID, pt.ID, func() (*pty.Session, error) {
+				if pt.ReviewLoop != "" {
+					// 普通的续接命令不带只读参数。做不到只读就不启动，也不能换成 Shell：循环会往里贴话。
+					if auxCmd, err = m.resumeReviewer(pw.Review, pt, auxDir); err != nil {
+						return nil, err
+					}
+				}
 				return pty.Spawn(auxDir, auxSpawnEnv, defaultCols, defaultRows, auxCmd)
 			})
 			if aerr != nil {
@@ -476,14 +490,17 @@ func (m *WorkspaceManager) restoreState(st PersistedDaemonState, adopt *adoption
 				ResumeAgent:    pt.ResumeAgent,
 				PermissionMode: pt.PermissionMode,
 				Resumed:        auxResumed,
+				reviewLoop:     pt.ReviewLoop,
 				spawnEpoch:     epoch,
 				lastState:      AgentStateIdle,
 				CreatedAt:      auxCreated,
 			}
 			auxHT.applyTo(auxTerm)
 			w.terminals = append(w.terminals, auxTerm)
+			reviewerAdopted = reviewerAdopted || pt.ReviewLoop != "" && auxHT != nil
 		}
 		adopt.applyWorkspace(w)
+		w.review = restoredReview(pw.Review, mainHT != nil && reviewerAdopted)
 
 		m.mu.Lock()
 		m.workspaces[w.ID] = w
@@ -496,6 +513,9 @@ func (m *WorkspaceManager) restoreState(st PersistedDaemonState, adopt *adoption
 		}
 		if w.setup != nil || (w.pending != nil && w.main().PTY.Setup().Phase != pty.SetupFailed) {
 			go m.superviseLaunch(w, w.main().PTY) // 交接时还没启动完的接着跟
+		}
+		if w.review != nil {
+			m.superviseReview(w, w.review.ID)
 		}
 		restored++
 	}

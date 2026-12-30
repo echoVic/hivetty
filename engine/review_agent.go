@@ -25,10 +25,14 @@ import (
 // reviewAgents 是能写也能审的 Agent：只有它们的 hook 会带回完整的回复。
 var reviewAgents = []string{"claude", "codex"}
 
-// claudeReviewArgs 只留三个读文件的工具，不加载 MCP，要确认的一律拒绝。
+// claudeReviewArgs 让它能读仓库和 patchDir（空表示没有）。只留三个读文件的工具，不加载 MCP，要确认的一律拒绝。
 // 不放开 Bash：git diff --output= 就能写文件，用户自己的设置也可能放行了更多命令。
 func claudeReviewArgs(patchDir string) []string {
-	return []string{"--tools", "Read,Grep,Glob", "--permission-mode", "dontAsk", "--strict-mcp-config", "--add-dir", patchDir}
+	args := []string{"--tools", "Read,Grep,Glob", "--permission-mode", "dontAsk", "--strict-mcp-config"}
+	if patchDir != "" {
+		args = append(args, "--add-dir", patchDir)
+	}
+	return args
 }
 
 // codexToolFeatures 是会带来额外工具、又不受沙箱管的功能，审查时关掉。
@@ -226,6 +230,7 @@ func sealReviewDir(patchDir string) (string, error) {
 const reviewerWrapper = `PATH="${HIVETTY_BIN_DIR:+$HIVETTY_BIN_DIR:}$0:$PATH"; export PATH; exec "$@"`
 
 // reviewerCommand 组装审查方的启动命令。sessionID 非空时接回那个会话，prompt 非空时是第一句话。
+// patchDir 空表示没有改动要看了（审查已经结束）。
 func reviewerCommand(ag Agent, dir, patchDir, sessionID, prompt string) ([]string, error) {
 	bin, ok := ResolveAgentBinary(ag.Bin)
 	if !ok {
@@ -244,6 +249,16 @@ func reviewerCommand(ag Agent, dir, patchDir, sessionID, prompt string) ([]strin
 			argv = append(argv, "--", prompt)
 		}
 	case "codex":
+		// 权限配置总要有一处不许读。没有 patch 目录时借一个临时目录，返回前删掉：用真的
+		// Codex 0.177.4 和 0.179.0 确认过，不许读的目录删掉了或从来不存在，审查方仍然只读。
+		if patchDir == "" {
+			tmp, err := os.MkdirTemp("", "hivetty-review-*")
+			if err != nil {
+				return nil, fmt.Errorf("准备审查用的目录失败: %w", err)
+			}
+			defer os.RemoveAll(tmp)
+			patchDir = tmp
+		}
 		resolved, err := sealReviewDir(patchDir)
 		if err != nil {
 			return nil, fmt.Errorf("准备审查用的目录失败: %w", err)

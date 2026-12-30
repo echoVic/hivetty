@@ -159,7 +159,7 @@ func (m *WorkspaceManager) StartDevServer(wid, id, approve string) (*WorkspaceTe
 	if title == "" {
 		title = shortenCmdLabel(cmd.Shown, 24)
 	}
-	return m.spawnTerminal(wid, TerminalRoleDev, title, dir, "", devShellArgv(cmd.Command), cmd.ID)
+	return m.spawnTerminal(wid, TerminalRoleDev, title, dir, "", devShellArgv(cmd.Command), cmd.ID, "")
 }
 
 // devShellArgv 用用户自己的 shell 运行命令，nvm、pnpm 这类写在 .zshrc 里的东西才找得到。

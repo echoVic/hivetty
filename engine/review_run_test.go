@@ -114,6 +114,12 @@ func (lt *loopTest) notified() (string, int) {
 	return info.LastNotify.Body, info.UnreadCount
 }
 
+// waitNotified 等通知发出来：循环的新状态先能看到，通知随后才发。
+func (lt *loopTest) waitNotified(want string) {
+	lt.t.Helper()
+	waitFor(lt.t, 5*time.Second, "通知 "+want, func() bool { body, _ := lt.notified(); return body == want })
+}
+
 func TestReviewLoopPassesInOneRound(t *testing.T) {
 	lt := newLoopTest(t)
 	if _, err := lt.m.SetReview(lt.w.ID, "approve", ""); err != nil {
@@ -216,9 +222,7 @@ func TestReviewLoopPausesOnBadFormat(t *testing.T) {
 	if got := lt.waitPhase(LoopPaused); got.Detail != "审查方两次都没有按格式回答" {
 		t.Errorf("暂停的原因: %q", got.Detail)
 	}
-	if body, _ := lt.notified(); body != "审查方两次都没有按格式回答" {
-		t.Errorf("暂停时要通知: %q", body)
-	}
+	lt.waitNotified("审查方两次都没有按格式回答") // 暂停时要通知
 	if _, err := lt.m.ContinueReviewLoop(lt.w.ID, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -405,9 +409,7 @@ func TestReviewLoopPausesWhenAuthorIsFrozen(t *testing.T) {
 	if got.Detail != "终端没有反应，消息没有发出去" {
 		t.Errorf("暂停的原因: %q", got.Detail)
 	}
-	if body, _ := lt.notified(); body != got.Detail {
-		t.Errorf("要通知: %q", body)
-	}
+	lt.waitNotified(got.Detail)
 	done := make(chan error, 1)
 	go func() {
 		_, err := lt.m.Restart(lt.w.ID)
@@ -482,6 +484,9 @@ func TestReviewLoopStartRefusals(t *testing.T) {
 	}
 	if _, err := os.Stat(reviewDir(l.ID)); !os.IsNotExist(err) {
 		t.Error("归档时要删掉导出的 patch")
+	}
+	if got := lt.w.ReviewLoop(); got.Detail != "工作区已归档" { // 不是当成「审查方的终端已经关了」再通知一次
+		t.Errorf("%+v", got)
 	}
 
 	m, w := reviewWorkspace(t, lt.repo, "cat")
