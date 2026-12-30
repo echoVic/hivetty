@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -86,11 +87,18 @@ func main() {
 	}
 	log.Printf("hivettyd: 已注册 agents: %s", agentNames(agents))
 
+	// 先占住端口再恢复：恢复可能要好几秒，这时连上来的等着就行；端口已经有 daemon 在用时，
+	// 也不会先把同一批会话再恢复一遍。
+	addr := fmt.Sprintf("127.0.0.1:%d", *port)
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		log.Fatalf("hivettyd: %v", err)
+	}
+
 	if err := vtscreen.Register(); err != nil {
 		log.Printf("hivettyd: libghostty-vt 屏幕快照不可用，回退为 raw scrollback: %v", err)
 	}
 
-	addr := fmt.Sprintf("127.0.0.1:%d", *port)
 	wm := engine.NewWorkspaceManager(orch, agents)
 	wm.SetDaemonAddr(addr)
 	defer wm.CloseAll()
@@ -146,14 +154,13 @@ func main() {
 		extra = append(extra, gw.RegisterLocalRoutes)
 	}
 	srv := &http.Server{
-		Addr:              addr,
 		Handler:           server.NewStandaloneMux(orch, wm, extra...),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
 	errCh := make(chan error, 1)
 	go func() {
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
 		close(errCh)

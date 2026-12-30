@@ -304,20 +304,26 @@ func buildDaemonComponents(repoDir, listenAddr string, handoff *engine.DaemonHan
 	agents := engine.DefaultAgents("")
 	wm := engine.NewWorkspaceManager(orch, agents)
 	wm.SetDaemonAddr(listenAddr)
-	if !isGoTestDaemon() && os.Getenv("HIVETTY_NO_STATE") != "1" {
-		if stPath := engine.DefaultDaemonStatePath(listenAddr); stPath != "" {
-			wm.SetStatePath(stPath)
-			if handoff != nil {
-				n, adopted, rerr := wm.RestoreHandoff(handoff)
-				log.Printf("hivettyd: 升级交接完成：恢复 %d 个工作区，接回 %d/%d 个终端（err=%v）", n, adopted, len(handoff.Terminals), rerr)
-			} else if n, rerr := wm.Restore(); rerr != nil {
-				log.Printf("hivettyd: 恢复持久化工作区失败: %v", rerr)
-			} else if n > 0 {
-				log.Printf("hivettyd: 已恢复 %d 个持久化工作区", n)
-			}
+	if stPath := daemonStatePath(listenAddr); stPath != "" {
+		wm.SetStatePath(stPath)
+		if handoff != nil {
+			n, adopted, rerr := wm.RestoreHandoff(handoff)
+			log.Printf("hivettyd: 升级交接完成：恢复 %d 个工作区，接回 %d/%d 个终端（err=%v）", n, adopted, len(handoff.Terminals), rerr)
+		} else if n, rerr := wm.Restore(); rerr != nil {
+			log.Printf("hivettyd: 恢复持久化工作区失败: %v", rerr)
+		} else if n > 0 {
+			log.Printf("hivettyd: 已恢复 %d 个持久化工作区", n)
 		}
 	}
 	return orch, wm, nil
+}
+
+// daemonStatePath 返回 daemon 的状态文件，空表示不保存也不恢复。go test 进程里不碰真的，测试可以换成自己的。
+var daemonStatePath = func(listenAddr string) string {
+	if isGoTestDaemon() || os.Getenv("HIVETTY_NO_STATE") == "1" {
+		return ""
+	}
+	return engine.DefaultDaemonStatePath(listenAddr)
 }
 
 func isGoTestDaemon() bool {
@@ -353,16 +359,18 @@ func runDaemonMode(addr, repoFlag string) error {
 	if taken != nil {
 		engineHandoff = taken.Engine
 	}
+	// 先占住端口再恢复：恢复可能要好几秒，这时连上来的等着就行；端口已经有 daemon 在用时，
+	// 也不会先把同一批会话再恢复一遍。
+	ln, err := daemonListener(listenAddr, taken)
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
 	orch, wm, err := buildDaemonComponents(repoDir, listenAddr, engineHandoff)
 	if err != nil {
 		return err
 	}
 	defer wm.CloseAll()
-
-	ln, err := daemonListener(listenAddr, taken)
-	if err != nil {
-		return err
-	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -474,13 +482,13 @@ func spawnDetachedDaemon(addr, repoDir string) error {
 }
 
 func startEmbeddedDaemon(addr, repoDir string) (func(), error) {
-	orch, wm, err := buildDaemonComponents(repoDir, addr, nil)
+	ln, err := net.Listen("tcp", addr) // 先占住端口再恢复，和 runDaemonMode 一样
 	if err != nil {
 		return nil, err
 	}
-	ln, err := net.Listen("tcp", addr)
+	orch, wm, err := buildDaemonComponents(repoDir, addr, nil)
 	if err != nil {
-		wm.CloseAll()
+		_ = ln.Close()
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())

@@ -253,8 +253,8 @@ func waitDaemonCurrent(cli *client.Client, want, exe string, timeout time.Durati
 
 // restartLocalDaemon 停掉本机 daemon 再拉起来，用于不支持交接的旧版本。
 //
-// 这里不走 ensureDaemon：它等 2.5 秒没等到 daemon 就会在界面进程里起一个内嵌的 daemon，
-// 而工作区多的时候新 daemon 恢复会话需要更久，那样两边会各恢复一遍同一批会话。
+// 这里不走 ensureDaemon：新 daemon 恢复会话比较久时，它不再等，改在界面进程里起一个内嵌的 daemon，
+// 结果只会是「端口被占用」。
 func restartLocalDaemon(cli *client.Client, addr, repoDir string) error {
 	listenAddr := normalizeListenAddr(addr)
 	if err := stopDaemonService(listenAddr); err != nil {
