@@ -33,19 +33,18 @@ type HandoffTerminal struct {
 	TID     string      `json:"tid"`
 	Session pty.Handoff `json:"session"`
 
-	Gen           int       `json:"gen,omitempty"`
-	Resumed       bool      `json:"resumed,omitempty"`
-	DetectedAgent string    `json:"detected_agent,omitempty"`
-	ActiveCmd     string    `json:"active_cmd,omitempty"`
-	SpawnEpoch    int       `json:"spawn_epoch,omitempty"`
-	HookState     string    `json:"hook_state,omitempty"`
-	HookAt        time.Time `json:"hook_at,omitempty"`
-	HookInfo      string    `json:"hook_info,omitempty"`
-	HookAgent     string    `json:"hook_agent,omitempty"`
-	LastState     string    `json:"last_state,omitempty"`
-	TurnAt        time.Time `json:"turn_at,omitzero"`
-	TurnReply     string    `json:"turn_reply,omitempty"`
-	DevID         string    `json:"dev_id,omitempty"`
+	Gen           int            `json:"gen,omitempty"`
+	Resumed       bool           `json:"resumed,omitempty"`
+	DetectedAgent string         `json:"detected_agent,omitempty"`
+	ActiveCmd     string         `json:"active_cmd,omitempty"`
+	SpawnEpoch    int            `json:"spawn_epoch,omitempty"`
+	HookState     string         `json:"hook_state,omitempty"`
+	HookAt        time.Time      `json:"hook_at,omitempty"`
+	HookInfo      string         `json:"hook_info,omitempty"`
+	HookAgent     string         `json:"hook_agent,omitempty"`
+	LastState     string         `json:"last_state,omitempty"`
+	Turns         []finishedTurn `json:"turns,omitempty"`
+	DevID         string         `json:"dev_id,omitempty"`
 }
 
 // HandoffWorkspace 是一个工作区不在状态文件里的运行时状态。
@@ -96,7 +95,7 @@ func (m *WorkspaceManager) PrepareHandoff() (*DaemonHandoff, error) {
 				WID: w.ID, TID: t.ID,
 				Gen: t.Gen, Resumed: t.Resumed, DetectedAgent: t.detectedAgent, ActiveCmd: t.activeCmd,
 				SpawnEpoch: t.spawnEpoch, HookState: t.hookState, HookAt: t.hookAt, HookInfo: t.hookInfo, HookAgent: t.hookAgent,
-				LastState: t.lastState, TurnAt: t.turnAt, TurnReply: t.turnReply, DevID: t.DevID,
+				LastState: t.lastState, Turns: t.turns, DevID: t.DevID,
 			}
 		}
 		w.mu.Unlock()
@@ -209,7 +208,7 @@ func (ht *HandoffTerminal) applyTo(t *WorkspaceTerminal) {
 	t.hookAt = ht.HookAt
 	t.hookInfo = ht.HookInfo
 	t.hookAgent = ht.HookAgent
-	t.turnAt, t.turnReply = ht.TurnAt, ht.TurnReply
+	t.turns = ht.Turns
 	if ht.LastState != "" {
 		t.lastState = ht.LastState
 	}

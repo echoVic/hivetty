@@ -101,6 +101,8 @@ type reviewState struct {
 	Dir           string    `json:"dir"`  // 仓库根目录
 	Base          string    `json:"base"` // 审查范围从哪个提交开始，整个循环不变
 	SentAt        time.Time `json:"sent_at,omitzero"`
+	SentHead      string    `json:"sent_head,omitempty"`      // 最近发出去的那条消息的第一行，靠它认出哪一轮是回答我们的
+	SentThread    string    `json:"sent_thread,omitempty"`    // 发的时候那个终端里的会话，不知道时为空
 	WaitSince     time.Time `json:"wait_since,omitzero"`      // 这一步的消息从什么时候开始等着发，发出去就清掉
 	Fingerprint   string    `json:"fingerprint,omitempty"`    // 最近一次请人审时改动的指纹
 	Retried       bool      `json:"retried,omitempty"`        // 这一轮已经让审查方重答过一次
@@ -114,7 +116,7 @@ type reviewState struct {
 type reviewEventKind int
 
 const (
-	reviewSent       reviewEventKind = iota // 消息发给了轮到的一方；请人审时带 fingerprint
+	reviewSent       reviewEventKind = iota // 消息发给了轮到的一方，带 head 和 thread；请人审时带 fingerprint
 	reviewAnswered                          // 审查方交了意见；changed 表示审的期间代码变了
 	reviewUnreadable                        // 审查方的回复解析不了
 	reviewAuthorDone                        // 作者答完了；changed 表示改过代码
@@ -132,6 +134,8 @@ type reviewEvent struct {
 	findings    []ReviewFinding
 	reply       string
 	fingerprint string
+	head        string // 消息的第一行，见 messageHead
+	thread      string // 消息发到哪个会话
 	changed     bool
 	detail      string
 }
@@ -184,6 +188,7 @@ func (l reviewState) step(ev reviewEvent) reviewState {
 	switch {
 	case ev.kind == reviewSent:
 		l.SentAt, l.SilentAt = ev.at, time.Time{}
+		l.SentHead, l.SentThread = ev.head, ev.thread
 		if ev.fingerprint != "" {
 			l.Fingerprint = ev.fingerprint
 		}

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // ── 审查循环的执行 ──
@@ -92,7 +93,8 @@ func (m *WorkspaceManager) StartReviewLoop(wid string, req ReviewLoopRequest) (R
 		return ReviewLoop{}, err
 	}
 	// 第一句话作为启动参数带过去，「是否信任此目录」的弹窗不会吃掉它。
-	cmd, err := reviewerCommand(ag, l.Dir, reviewDir(l.ID), "", reviewPrompt(l, file))
+	prompt := reviewPrompt(l, file)
+	cmd, err := reviewerCommand(ag, l.Dir, reviewDir(l.ID), "", prompt)
 	if err != nil {
 		_ = os.RemoveAll(reviewDir(l.ID))
 		return ReviewLoop{}, err
@@ -108,7 +110,7 @@ func (m *WorkspaceManager) StartReviewLoop(wid string, req ReviewLoopRequest) (R
 		return ReviewLoop{}, err
 	}
 	l.ReviewerTID = t.ID
-	l = l.next(reviewEvent{kind: reviewSent, at: l.StartedAt, fingerprint: fingerprint})
+	l = l.next(reviewEvent{kind: reviewSent, at: l.StartedAt, fingerprint: fingerprint, head: messageHead(prompt)})
 	s.mu.Lock()
 	approved := s.ReviewState == ReviewApproved
 	if approved { // 接下来代码还会变，以前的「已通过」不算数了
@@ -377,7 +379,7 @@ func (m *WorkspaceManager) observeReview(s *Workspace, l reviewState) (ev review
 		}
 		return m.askReviewer(s, l, reviewer)
 	}
-	if reply, done := s.turnSince(turn, l.SentAt); done {
+	if reply, done := s.turnSince(turn, l.SentAt, l.SentHead, l.SentThread); done {
 		if phase == LoopFixing {
 			return reviewEvent{kind: reviewAuthorDone, reply: reply, changed: l.codeChanged()}, true
 		}
@@ -429,7 +431,7 @@ func (m *WorkspaceManager) askAuthor(s *Workspace, l reviewState) (reviewEvent, 
 
 func (m *WorkspaceManager) askReviewer(s *Workspace, l reviewState, t *WorkspaceTerminal) (reviewEvent, bool) {
 	if l.Retried {
-		reply, _ := s.turnSince(t, time.Time{})
+		reply, _ := s.turnSince(t, time.Time{}, l.SentHead, l.SentThread)
 		_, problem := parseFindings(reply, l.Dir)
 		if problem == nil {
 			problem = errors.New(bilingual("看不懂", "unreadable"))
@@ -458,6 +460,9 @@ func (m *WorkspaceManager) sendReview(s *Workspace, tid, text, fingerprint strin
 	// 写的时候拿着 reviewMu，重启和归档都在等它：Agent 卡死不读输入时不能一直等下去。
 	lift := t.PTY.LimitWrites(m.reviewWriteLimit)
 	defer lift()
+	s.mu.Lock()
+	thread := t.AgentSessionID
+	s.mu.Unlock()
 	at := time.Now()
 	if err := m.Input(s.ID, tid, InputRequest{Data: text, Paste: true, Submit: true}); err != nil {
 		if errors.Is(err, os.ErrDeadlineExceeded) { // 可能已经写进去一部分，自动重发会重复
@@ -465,7 +470,17 @@ func (m *WorkspaceManager) sendReview(s *Workspace, tid, text, fingerprint strin
 		}
 		return reviewEvent{}, false // 正好弹出确认框，或刚退出：下次再看
 	}
-	return reviewEvent{kind: reviewSent, at: at, fingerprint: fingerprint}, true
+	return reviewEvent{kind: reviewSent, at: at, fingerprint: fingerprint, head: messageHead(text), thread: thread}, true
+}
+
+// messageHead 是一条消息的第一行，最多 200 字节，写法和粘贴进终端的一样。
+func messageHead(text string) string {
+	line, _, _ := strings.Cut(strings.TrimSpace(pasteText(text)), "\n")
+	n := min(len(line), 200)
+	for n < len(line) && !utf8.RuneStart(line[n]) {
+		n--
+	}
+	return strings.TrimSpace(line[:n])
 }
 
 // turnSilent 判断轮到的一方是不是停住了。在 Claude Code 里按 Esc 打断时没有 hook，靠这条发现。
@@ -483,9 +498,12 @@ func (m *WorkspaceManager) turnSilent(s *Workspace, l reviewState, t *WorkspaceT
 		return true
 	}
 	s.mu.Lock()
-	since := t.stateSince
-	s.mu.Unlock()
-	return st != AgentStateWorking && now.Sub(since) >= m.reviewSilence
+	defer s.mu.Unlock()
+	// 发出去以后答完、又不是回答我们的，是 Codex 的子 agent：状态是它报的，说明不了轮到的一方也停了。
+	if n := len(t.turns); n > 0 && t.turns[n-1].At.After(l.SentAt) {
+		return false
+	}
+	return st != AgentStateWorking && now.Sub(t.stateSince) >= m.reviewSilence
 }
 
 // mutesNotify 报告循环进行中这条通知要不要省掉：两边每轮都会「做完了」，全弹出来太吵。
