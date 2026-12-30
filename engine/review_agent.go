@@ -34,6 +34,9 @@ func claudeReviewArgs(patchDir string) []string {
 // codexToolFeatures 是会带来额外工具、又不受沙箱管的功能，审查时关掉。
 var codexToolFeatures = []string{"plugins", "apps", "multi_agent"}
 
+// codexMinReviewVersion 起，有不许读的路径时，允许规则才不能让命令跳过沙箱。
+const codexMinReviewVersion = "0.136.0"
+
 // codexServerName 是能写进 -c mcp_servers.<名字>.enabled 的名字；带点或空格的写不进去。
 var codexServerName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
@@ -43,6 +46,9 @@ var codexServerName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 // 只要权限配置里有一处不许读，Codex 就不会让任何命令跳过沙箱，所以故意不许读一个没人要用的目录。
 // 也不能同时传 --sandbox，它会盖掉权限配置。配置的名字每次随机：受信任仓库的 .codex/config.toml
 // 会合并进同名配置，可能往里加可写目录。
+//
+// 挡住允许规则这一点从 0.136.0 才有：更早的版本先看允许规则，而 codex sandbox 不走那段代码，
+// 自检照样通过。所以版本号管允许规则，自检管权限配置，两样都要。
 //
 // 沙箱管不到 MCP 工具，所以问清楚配了哪些，逐个关掉。
 // 不认识的功能名会让 Codex 起不来，所以先问它有哪些。
@@ -55,6 +61,13 @@ func codexReviewArgs(bin, dir, patchDir string) ([]string, error) {
 		cmd.Env = append(os.Environ(), "PATH="+filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
 		cmd.WaitDelay = time.Second // 超时后不等还占着输出的子进程
 		return cmd.Output()
+	}
+	noReadOnly := errors.New("这个版本的 Codex 不能保证只读，请先升级")
+	out, err := run("--version")
+	version, ok := parseAgentUpdateVersion(ParseAgentVersion(string(out)))
+	oldest, _ := parseAgentUpdateVersion(codexMinReviewVersion)
+	if err != nil || !ok || version.compare(oldest) < 0 {
+		return nil, noReadOnly
 	}
 	noFeatures := errors.New("这个版本的 Codex 查不到有哪些功能，不能保证只读，请先升级")
 	features, err := run("features", "list")
@@ -104,7 +117,7 @@ func codexReviewArgs(bin, dir, patchDir string) ([]string, error) {
 		args = append(args, "--no-daemon")
 	}
 	if !codexStaysReadOnly(run, args, patchDir) {
-		return nil, errors.New("这个版本的 Codex 不能保证只读，请先升级")
+		return nil, noReadOnly
 	}
 	return args, nil
 }

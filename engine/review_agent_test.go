@@ -12,6 +12,7 @@ import (
 
 // codexFake 是假 codex 对启动前每个问题的回答（shell 语句）；空的用默认值。
 type codexFake struct {
+	version  string // --version，默认是够新的版本
 	features string
 	servers  string // 按现在的信任状态列出的 MCP
 	trusted  string // 当作已信任时列出的 MCP，默认和 servers 一样
@@ -30,6 +31,7 @@ func (f codexFake) script() string {
 	servers := or(f.servers, "echo '[]'")
 	return `#!/bin/sh
 case "$*" in
+  --version) ` + or(f.version, "echo 'codex-cli 0.179.0'") + ` ;;
   "features list") ` + or(f.features, "echo 'apps stable true'") + ` ;;
   *"-c projects="*"mcp list --json") printf '%s\n' "$@" > "$0.trusted"; ` + or(f.trusted, servers) + ` ;;
   *"mcp list --json") ` + servers + ` ;;
@@ -166,21 +168,25 @@ func TestReviewerRefusesWhenUnsure(t *testing.T) {
 		fake codexFake
 		want string
 	}{
-		"查不到功能":        {fake: codexFake{features: "exit 1"}, want: noFeatures},
-		"功能列表是空的":      {fake: codexFake{features: "true"}, want: noFeatures},
-		"看不懂功能列表":      {fake: codexFake{features: "echo 'Unknown command: features'"}, want: noFeatures},
-		"查不到启动参数":      {fake: codexFake{help: "exit 9"}, want: noFeatures},
-		"查不到 MCP":      {fake: codexFake{servers: "exit 1"}, want: noMCP},
-		"看不懂 MCP 列表":   {fake: codexFake{servers: "echo 'no servers'"}, want: noMCP},
-		"MCP 列表是 null": {fake: codexFake{servers: "echo null"}, want: noMCP},
-		"查不到信任后的 MCP":  {fake: codexFake{trusted: "exit 1"}, want: noMCP},
-		"关不掉的 MCP":     {fake: codexFake{servers: `echo '[{"name":"my.server","enabled":true}]'`}, want: `关不掉 Codex 的 MCP 工具 "my.server"，不能保证只读`},
-		"仓库自带的 MCP":    {fake: codexFake{trusted: `echo '[{"name":"proj","enabled":true}]'`}, want: untrusted},
-		"自检失败":         {fake: codexFake{sandbox: "echo ok; exit 1"}, want: noReadOnly},
-		"自检输出不对":       {fake: codexFake{sandbox: "echo ok; echo WROTE"}, want: noReadOnly},
-		"自检写成了文件":      {fake: codexFake{sandbox: `eval "w=\${$#}"; : > "$w"; exit 1`}, want: noReadOnly},
-		"没有安装":         {ag: Agent{Name: "codex", Bin: missing}, want: "没有安装 " + reviewAgentTitle("codex")},
-		"不支持的 Agent":   {ag: Agent{Name: "opencode", Bin: "/bin/sh"}, want: "审查方只支持 Claude Code 和 Codex"},
+		"版本太旧":          {fake: codexFake{version: "echo 'codex-cli 0.135.0'"}, want: noReadOnly},
+		"0.136.0 的预发布版": {fake: codexFake{version: "echo 'codex-cli 0.136.0-alpha.2'"}, want: noReadOnly},
+		"查不到版本":         {fake: codexFake{version: "echo 'codex-cli 0.179.0'; exit 1"}, want: noReadOnly},
+		"看不懂版本":         {fake: codexFake{version: "echo 'codex-cli'"}, want: noReadOnly},
+		"查不到功能":         {fake: codexFake{features: "exit 1"}, want: noFeatures},
+		"功能列表是空的":       {fake: codexFake{features: "true"}, want: noFeatures},
+		"看不懂功能列表":       {fake: codexFake{features: "echo 'Unknown command: features'"}, want: noFeatures},
+		"查不到启动参数":       {fake: codexFake{help: "exit 9"}, want: noFeatures},
+		"查不到 MCP":       {fake: codexFake{servers: "exit 1"}, want: noMCP},
+		"看不懂 MCP 列表":    {fake: codexFake{servers: "echo 'no servers'"}, want: noMCP},
+		"MCP 列表是 null":  {fake: codexFake{servers: "echo null"}, want: noMCP},
+		"查不到信任后的 MCP":   {fake: codexFake{trusted: "exit 1"}, want: noMCP},
+		"关不掉的 MCP":      {fake: codexFake{servers: `echo '[{"name":"my.server","enabled":true}]'`}, want: `关不掉 Codex 的 MCP 工具 "my.server"，不能保证只读`},
+		"仓库自带的 MCP":     {fake: codexFake{trusted: `echo '[{"name":"proj","enabled":true}]'`}, want: untrusted},
+		"自检失败":          {fake: codexFake{sandbox: "echo ok; exit 1"}, want: noReadOnly},
+		"自检输出不对":        {fake: codexFake{sandbox: "echo ok; echo WROTE"}, want: noReadOnly},
+		"自检写成了文件":       {fake: codexFake{sandbox: `eval "w=\${$#}"; : > "$w"; exit 1`}, want: noReadOnly},
+		"没有安装":          {ag: Agent{Name: "codex", Bin: missing}, want: "没有安装 " + reviewAgentTitle("codex")},
+		"不支持的 Agent":    {ag: Agent{Name: "opencode", Bin: "/bin/sh"}, want: "审查方只支持 Claude Code 和 Codex"},
 	} {
 		if c.ag.Name == "" {
 			c.ag = fakeCodex(t, c.fake)
@@ -193,6 +199,14 @@ func TestReviewerRefusesWhenUnsure(t *testing.T) {
 		if left, _ := filepath.Glob(filepath.Join(patchDir, "probe-*")); len(left) > 0 {
 			t.Errorf("%s: 自检的文件没删: %q", name, left)
 		}
+	}
+}
+
+// 从 0.136.0 起允许规则才不能跳过沙箱。
+func TestReviewerAcceptsOldestSafeCodex(t *testing.T) {
+	codex := fakeCodex(t, codexFake{version: "echo 'codex-cli 0.136.0'"})
+	if _, err := reviewerCommand(codex, t.TempDir(), t.TempDir(), "", "请审查"); err != nil {
+		t.Error(err)
 	}
 }
 
