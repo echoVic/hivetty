@@ -274,7 +274,21 @@ func TestReviewLoopShowsFindingsFirst(t *testing.T) {
 	if _, err := lt.m.ContinueReviewLoop(lt.w.ID, []ReviewFinding{suggest1}); err == nil {
 		t.Error("没有必须改的意见，没有东西可发")
 	}
-	if _, err := lt.m.ContinueReviewLoop(lt.w.ID, []ReviewFinding{must2}); err != nil {
+	// 用户改过的意见和审查方交的一样要检查，不合格就什么都不发，接着等。
+	for name, bad := range map[string]ReviewFinding{
+		"不认识的 severity": {Severity: "blocker", Body: "x"},
+		"body 为空":       {Severity: SeverityMust, Body: " \n "},
+	} {
+		if _, err := lt.m.ContinueReviewLoop(lt.w.ID, []ReviewFinding{must2, bad}); err == nil || !strings.Contains(err.Error(), "第 2 条") {
+			t.Errorf("%s 应该被拒绝: %v", name, err)
+		}
+	}
+	if got := lt.w.ReviewLoop(); got.Phase != LoopConfirm {
+		t.Fatalf("意见不合格时接着等用户: %+v", got)
+	}
+	edited := must2
+	edited.Severity = " MUST "
+	if _, err := lt.m.ContinueReviewLoop(lt.w.ID, []ReviewFinding{edited}); err != nil {
 		t.Fatal(err)
 	}
 	lt.waitOutput(MainTerminalID, "没写")

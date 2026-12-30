@@ -86,6 +86,7 @@ type WorkspaceJSON struct {
 	Resumed        bool                          `json:"resumed,omitempty"`
 	ReviewState    string                        `json:"review_state"`
 	ReviewNote     string                        `json:"review_note"`
+	ReviewLoop     *engine.ReviewLoop            `json:"review_loop,omitempty"`
 	Terminals      []TerminalJSON                `json:"terminals"`
 	CreatedAt      time.Time                     `json:"created_at"`
 }
@@ -115,7 +116,7 @@ func ToWorkspaceJSON(w *engine.Workspace) WorkspaceJSON {
 		AgentState: info.AgentState, ActiveCmd: info.ActiveCmd, DetectedAgent: info.DetectedAgent, StateReason: info.StateReason,
 		StatusKind: info.StatusKind, StatusProgress: info.StatusProgress, SubTasks: info.SubTasks,
 		AgentSessionID: info.AgentSessionID, ResumeAgent: info.ResumeAgent, Resumed: info.Resumed,
-		ReviewState: info.ReviewState, ReviewNote: info.ReviewNote, CreatedAt: info.CreatedAt,
+		ReviewState: info.ReviewState, ReviewNote: info.ReviewNote, ReviewLoop: info.Review, CreatedAt: info.CreatedAt,
 		Terminals: make([]TerminalJSON, 0, len(info.Terminals)),
 	}
 	for _, t := range info.Terminals {
@@ -175,6 +176,8 @@ func AddWorkspaceRoutes(mux *http.ServeMux, wm *engine.WorkspaceManager) {
 		}
 		writeJSON(w, map[string]bool{"accepted": accepted})
 	})
+
+	addReviewLoopRoutes(mux, wm, workspace)
 
 	const prefix = "/api/v1/workspaces"
 	mux.HandleFunc("POST "+prefix, func(w http.ResponseWriter, r *http.Request) {

@@ -788,6 +788,7 @@ func workspacesEqual(a, b []client.Workspace) bool {
 			x.AgentSessionID != y.AgentSessionID || x.ResumeAgent != y.ResumeAgent || x.Resumed != y.Resumed ||
 			x.StateReason.Source != y.StateReason.Source || x.StateReason.Rule != y.StateReason.Rule || x.StateReason.Detail != y.StateReason.Detail || x.StateReason.Subject != y.StateReason.Subject ||
 			x.UnreadCount != y.UnreadCount || !notifyEqual(x.LastNotify, y.LastNotify) ||
+			!reflect.DeepEqual(x.ReviewLoop, y.ReviewLoop) ||
 			!slices.Equal(x.DirEntries, y.DirEntries) || !slices.Equal(x.Ports, y.Ports) || !terminalsEqual(x.Terminals, y.Terminals) {
 			return false
 		}

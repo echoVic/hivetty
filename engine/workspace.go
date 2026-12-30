@@ -1501,6 +1501,9 @@ func (s *Workspace) Info() WorkspaceInfo {
 		tDetAgent := t.detectedAgent
 		if tDetAgent == "" && progRoot != nil && progRoot.App != "" {
 			tDetAgent = progRoot.App
+			if name, ok := knownAgents[strings.ToLower(tDetAgent)]; ok { // Claude Code 上报时自称 claude-code
+				tDetAgent = name
+			}
 		}
 		if tDetAgent == "" {
 			tDetAgent = t.hookAgent

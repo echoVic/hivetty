@@ -154,7 +154,7 @@ func TestOSC7501StateDetectionPriorityAndSubTasks(t *testing.T) {
 	// 先通过 Hook 置为 working，再通过 OSC 7501 上报 blocked(permission) + progress + title，验证 OSC 7501 优先于 Hook
 	_, _ = sm.ApplyHookEvent(HookEvent{WorkspaceID: s.ID, TerminalID: MainTerminalID, State: AgentStateWorking, Detail: "hook working"})
 	b64Title := base64.StdEncoding.EncodeToString([]byte("Approve Bash"))
-	cmd := fmt.Sprintf("printf '\\033]7501;state=blocked:kind=permission:app=claude:progress=65:title=%s\\007'\n", b64Title)
+	cmd := fmt.Sprintf("printf '\\033]7501;state=blocked:kind=permission:app=claude-code:progress=65:title=%s\\007'\n", b64Title)
 	if err := sm.Input(s.ID, MainTerminalID, InputRequest{Data: cmd, Submit: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -164,6 +164,10 @@ func TestOSC7501StateDetectionPriorityAndSubTasks(t *testing.T) {
 		return inf.AgentState == AgentStateBlocked && inf.StatusKind == "permission" &&
 			inf.StatusProgress != nil && *inf.StatusProgress == 65 && inf.StateReason.Source == "osc7501"
 	})
+	// Claude Code 上报时自称 claude-code，接口里统一叫 claude，和按进程认出来的一样。
+	if got := s.Info().Terminals[0].DetectedAgent; got != "claude" {
+		t.Fatalf("Agent 的名字应统一成 claude: %q", got)
+	}
 
 	// 上报子任务后清理根状态，工作区应由子任务驱动（error > working）
 	subCmd := "printf '\\033]7501;state=working:id=sub/read:progress=50\\007\\033]7501;state=error:id=sub/test:app=go\\007\\033]7501;state=clear\\007'\n"

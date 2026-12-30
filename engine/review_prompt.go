@@ -138,8 +138,20 @@ func parseFindings(reply, dir string) ([]ReviewFinding, error) {
 	if found == nil {
 		return nil, errors.New(bilingual("没有找到 findings", "there is no findings object"))
 	}
-	out := make([]ReviewFinding, 0, len(*found))
-	for i, f := range *found {
+	out, err := checkFindings(*found, dir)
+	if err != nil {
+		return nil, err
+	}
+	// 超出条数时先留必须改的。
+	slices.SortStableFunc(out, func(a, b ReviewFinding) int { return strings.Compare(a.Severity, b.Severity) })
+	return out[:min(len(out), maxReviewFindings)], nil
+}
+
+// checkFindings 检查每条意见并整理好写法，审查方交的和用户改过的都过这一遍。
+// 返回的列表即使是空的也不是 nil。
+func checkFindings(fs []ReviewFinding, dir string) ([]ReviewFinding, error) {
+	out := make([]ReviewFinding, 0, len(fs))
+	for i, f := range fs {
 		f.Severity = strings.ToLower(strings.TrimSpace(f.Severity))
 		f.Body = strings.TrimSpace(f.Body)
 		if f.Severity != SeverityMust && f.Severity != SeveritySuggest {
@@ -151,9 +163,7 @@ func parseFindings(reply, dir string) ([]ReviewFinding, error) {
 		f.File, f.Line = findingPath(f.File, dir), max(f.Line, 0)
 		out = append(out, f)
 	}
-	// 超出条数时先留必须改的。
-	slices.SortStableFunc(out, func(a, b ReviewFinding) int { return strings.Compare(a.Severity, b.Severity) })
-	return out[:min(len(out), maxReviewFindings)], nil
+	return out, nil
 }
 
 func findingPath(p, dir string) string {

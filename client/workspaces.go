@@ -136,6 +136,7 @@ type Workspace struct {
 	Resumed        bool                   `json:"resumed,omitempty"`
 	ReviewState    string                 `json:"review_state"`
 	ReviewNote     string                 `json:"review_note"`
+	ReviewLoop     *ReviewLoop            `json:"review_loop,omitempty"` // 审查循环，可能已经结束
 	Terminals      []WorkspaceTerminal    `json:"terminals"`
 	CreatedAt      time.Time              `json:"created_at"`
 }

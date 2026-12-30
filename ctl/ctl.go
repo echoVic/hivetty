@@ -1,5 +1,5 @@
 // Package ctl 实现可在 `hivetty <cmd>` 与 `hivettyctl <cmd>` 中共用的控制面 CLI 命令：
-// ls / split / run / capture / send / wait，支持环境变量上下文自感知与统一 --json 输出。
+// ls / split / run / capture / send / wait / review，支持环境变量上下文自感知与统一 --json 输出。
 package ctl
 
 import (
@@ -30,7 +30,7 @@ func DefaultAddr() string {
 // IsSubcommand 判断参数是否为由 ctl 接管的顶层控制面子命令。
 func IsSubcommand(arg string) bool {
 	switch arg {
-	case "ls", "split", "run", "capture", "send", "wait":
+	case "ls", "split", "run", "capture", "send", "wait", "review":
 		return true
 	default:
 		return false
@@ -43,7 +43,7 @@ func Run(addr string, args []string, stdout, stderr io.Writer) int {
 		addr = DefaultAddr()
 	}
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "hivetty: 缺少子命令（可选 ls / split / run / capture / send / wait）")
+		fmt.Fprintln(stderr, "hivetty: 缺少子命令（可选 ls / split / run / capture / send / wait / review）")
 		return 2
 	}
 	switch args[0] {
@@ -59,6 +59,8 @@ func Run(addr string, args []string, stdout, stderr io.Writer) int {
 		return runSend(addr, args[1:], stdout, stderr)
 	case "wait":
 		return runWait(addr, args[1:], stdout, stderr)
+	case "review":
+		return runReview(addr, args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "hivetty: 未知子命令 %q\n", args[0])
 		return 2

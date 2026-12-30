@@ -199,6 +199,12 @@ func (m *WorkspaceManager) ContinueReviewLoop(wid string, findings []ReviewFindi
 		case LoopConfirm:
 			if findings == nil {
 				findings = l.Rounds[len(l.Rounds)-1].Findings
+			} else {
+				checked, err := checkFindings(findings, l.Dir)
+				if err != nil {
+					return reviewEvent{}, err
+				}
+				findings = checked
 			}
 			if len(mustFix(findings)) == 0 {
 				return reviewEvent{}, errors.New("没有要发给作者的意见")
