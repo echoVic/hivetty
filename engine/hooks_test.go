@@ -10,6 +10,7 @@ import (
 )
 
 func TestParseClaudeAndCodexHookPayloads(t *testing.T) {
+	t.Setenv("CODEX_HOME", t.TempDir())
 	ev := ParseClaudeHookPayload("UserPromptSubmit", []byte(`{"hook_event_name":"UserPromptSubmit"}`))
 	if ev.State != AgentStateWorking || ev.Detail != "思考中" || ev.Agent != "claude" || !ev.ClearRead || !ev.ClearNotify {
 		t.Fatalf("UserPromptSubmit 解析异常: %+v", ev)

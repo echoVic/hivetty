@@ -83,10 +83,11 @@ type WorkspaceTerminal struct {
 	lastState     string
 	stateSince    time.Time // lastState 是从什么时候开始的
 	lastProgRev   uint64
-	turns         []finishedTurn // 最近答完的几轮，旧的在前
-	reviewLoop    string         // 是审查方时，属于哪个审查循环；重新启动时要带上只读参数
-	devURL        string         // 仅 dev 终端：开发服务器的网址，还没启动好时为空
-	devPortAt     time.Time      // 仅 dev 终端：什么时候看到它开始监听端口
+	turnAt        time.Time // agent 最近一次答完一轮是什么时候
+	turnReply     string    // 那一轮的回复
+	reviewLoop    string    // 是审查方时，属于哪个审查循环；重新启动时要带上只读参数
+	devURL        string    // 仅 dev 终端：开发服务器的网址，还没启动好时为空
+	devPortAt     time.Time // 仅 dev 终端：什么时候看到它开始监听端口
 }
 
 // SendBackComment 是评审时挂在 diff 某行上的批注。
@@ -497,16 +498,13 @@ func waitStartupDialogGone(ps *pty.Session, timeout time.Duration) (waited, ok b
 // bracketedPaste 把 text 包成一次粘贴。控制字符（换行、回车、制表符除外）一律去掉：
 // 粘贴的内容可能是别的 Agent 写的，里面带着结束标记的话，后面的字就变成了按键。
 func bracketedPaste(text string) []byte {
-	return []byte("\x1b[200~" + pasteText(text) + "\x1b[201~")
-}
-
-func pasteText(text string) string {
-	return strings.Map(func(r rune) rune {
+	text = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t' {
 			return -1
 		}
 		return r
 	}, text)
+	return []byte("\x1b[200~" + text + "\x1b[201~")
 }
 
 // agentKeepShellScript 先跑 Agent，退出后提示一句再回到交互式 Shell。提示按界面语言写。
@@ -950,34 +948,11 @@ func (s *Workspace) terminalLocked(tid string) *WorkspaceTerminal {
 	return nil
 }
 
-// maxFinishedTurns 是每个终端记最近几轮。Codex 的子 agent 答完也占一轮，可能排在真正的回答后面。
-const maxFinishedTurns = 4
-
-// finishedTurn 是 agent 答完的一轮。
-type finishedTurn struct {
-	At     time.Time `json:"at"`
-	Reply  string    `json:"reply,omitempty"`
-	Thread string    `json:"thread,omitempty"` // 在哪个会话里答的
-	Input  string    `json:"input,omitempty"`  // 这一轮收到的话，agent 没报时为空
-}
-
-// answers 报告这一轮是不是回答我们发的那条消息：head 是它的第一行，thread 是发的时候终端里的会话。
-// 分不清时算是。用户在同一个会话里自己说了一句的也算：那边已经停下来，不会再另外回答我们了。
-func (u finishedTurn) answers(head, thread string) bool {
-	return u.Input == "" || head == "" || strings.Contains(u.Input, head) || thread != "" && u.Thread == thread
-}
-
-// turnSince 返回终端里的 agent 在 since 之后答完、又是回答我们的最后一轮的回复；还没答完时 ok 为 false。
-// 到读的时候才分辨，不在上报时分辨：回答可能比「发了什么」先记下来。
-func (s *Workspace) turnSince(t *WorkspaceTerminal, since time.Time, head, thread string) (reply string, ok bool) {
+// turnSince 返回终端里的 agent 在 since 之后答完的那一轮的回复；还没答完时 ok 为 false。
+func (s *Workspace) turnSince(t *WorkspaceTerminal, since time.Time) (reply string, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, u := range slices.Backward(t.turns) {
-		if u.At.After(since) && u.answers(head, thread) {
-			return u.Reply, true
-		}
-	}
-	return "", false
+	return t.turnReply, t.turnAt.After(since)
 }
 
 // acceptsHook 报告带着编号 epoch 的上报是不是终端里现在这个进程发的，用来挡掉重启前的旧进程晚到的上报。
@@ -1052,9 +1027,7 @@ func (m *WorkspaceManager) ApplyHookEvent(ev HookEvent) (bool, error) {
 		}
 	}
 	if ev.TurnEnd {
-		// 换一份新的，不改旧的：交接时拿走的那份可能还在用。
-		target.turns = append(slices.Clone(target.turns), finishedTurn{At: now, Reply: ev.FullMessage, Thread: strings.TrimSpace(ev.SessionID), Input: ev.TurnInput})
-		target.turns = target.turns[max(0, len(target.turns)-maxFinishedTurns):]
+		target.turnAt, target.turnReply = now, ev.FullMessage
 	}
 	// 给手机看的回复全文与权限请求只跟主终端的 agent 走。
 	if target == s.terminals[0] {

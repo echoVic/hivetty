@@ -1,16 +1,19 @@
 package engine
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -37,8 +40,6 @@ type HookEvent struct {
 	// TurnEnd 表示 agent 答完了一轮，正在等下一句话，FullMessage 就是这一轮的回复。
 	// 和 State 是 done 不同：子 agent 做完时状态也是 done，但这一轮还没完。
 	TurnEnd bool `json:"turn_end,omitempty"`
-	// TurnInput 是这一轮收到的话（上限 32 KB），只有 Codex 报。它的子 agent 答完也会上报，靠这个分辨。
-	TurnInput string `json:"turn_input,omitempty"`
 	// PermissionTool / PermissionInput 描述一次等待用户确认的权限请求。
 	PermissionTool  string `json:"permission_tool,omitempty"`
 	PermissionInput string `json:"permission_input,omitempty"`
@@ -236,6 +237,51 @@ func isCodexTitleTurn(input []string, reply string) bool {
 	return ok
 }
 
+// codexThreadID 是能拿来找会话文件的会话 ID。它是外面给的，不能当成通配符或路径用。
+var codexThreadID = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
+
+// maxCodexSessionHead 是会话文件的第一行最多读多少，平常有 20 到 30 KB。
+const maxCodexSessionHead = 1 << 20
+
+// isCodexSubAgent 报告 thread 是不是 Codex 的子 agent。子 agent 答完也会触发 notify，这时主会话还在干活。
+// 不能靠这一轮的内容分辨：子 agent 收到的话里可能有主会话的全部消息，也可能什么都没有。
+// 所以看它的会话文件，第一行写着会话是谁开的。找不到或看不懂时不算，照常上报。
+func isCodexSubAgent(thread string) bool {
+	if !codexThreadID.MatchString(thread) {
+		return false
+	}
+	// Codex 启动 notify 时会带上自己的环境变量，设了 CODEX_HOME 就一定看得到。
+	home := os.Getenv("CODEX_HOME")
+	if home == "" {
+		home = filepath.Dir(DefaultCodexConfigPath())
+	}
+	sessions := os.DirFS(filepath.Join(home, "sessions")) // 路径里的特殊字符不会当成通配符
+	files, err := fs.Glob(sessions, "*/*/*/rollout-*-"+thread+".jsonl")
+	if err != nil || len(files) == 0 {
+		return false
+	}
+	f, err := sessions.Open(files[0])
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	// 没读到换行也不要紧：不完整的 JSON 下面解析不了。
+	line, _ := bufio.NewReader(io.LimitReader(f, maxCodexSessionHead)).ReadBytes('\n')
+	var head struct {
+		Type    string `json:"type"`
+		Payload struct {
+			ThreadSource string `json:"thread_source"`
+			Source       any    `json:"source"` // 主会话是字符串，子 agent 是对象
+		} `json:"payload"`
+	}
+	if json.Unmarshal(line, &head) != nil || head.Type != "session_meta" {
+		return false
+	}
+	source, _ := head.Payload.Source.(map[string]any)
+	_, spawned := source["subagent"] // 旧版本没有 thread_source
+	return head.Payload.ThreadSource == "subagent" || spawned
+}
+
 // ParseCodexHookPayload 解析 Codex notify 末参 JSON 或 stdin JSON 并映射为 HookEvent。
 func ParseCodexHookPayload(jsonArg string, stdin []byte) HookEvent {
 	raw := strings.TrimSpace(jsonArg)
@@ -271,6 +317,10 @@ func ParseCodexHookPayload(jsonArg string, stdin []byte) HookEvent {
 	if sid == "" {
 		sid = strings.TrimSpace(payload.SessionID)
 	}
+	// 只忽略答完了这一种：子 agent 要审批时，用户还是得处理。
+	if typ == "agent-turn-complete" && isCodexSubAgent(sid) {
+		return HookEvent{Agent: "codex"}
+	}
 
 	ev := HookEvent{Agent: "codex", SessionID: sid}
 	switch {
@@ -284,7 +334,6 @@ func ParseCodexHookPayload(jsonArg string, stdin []byte) HookEvent {
 			ev.Body = "Task completed"
 		}
 		ev.TurnEnd = true
-		ev.TurnInput = capBytes(strings.Join(payload.InputMessages, "\n"), maxHookFullMessage)
 		ev.FullMessage = capBytes(lastMsg, maxHookFullMessage)
 	case strings.Contains(typ, "approval") || strings.Contains(typ, "permission"):
 		ev.State = AgentStateBlocked

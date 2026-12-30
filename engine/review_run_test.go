@@ -127,19 +127,19 @@ func (lt *loopTest) waitNotified(want string) {
 	waitFor(lt.t, 5*time.Second, "通知 "+want, func() bool { body, _ := lt.notified(); return body == want })
 }
 
-// noisyAgent 是带着一个 MCP 子进程的假 Agent；busy 文件在的时候一直有输出。
-func noisyAgent(t *testing.T, name string) (ag Agent, busy string) {
+// noisyClaude 是带着一个 MCP 子进程的假 Claude；busy 文件在的时候一直有输出。
+func noisyClaude(t *testing.T) (ag Agent, busy string) {
 	t.Helper()
 	dir := t.TempDir()
-	bin, busy := filepath.Join(dir, name), filepath.Join(dir, "busy")
+	bin, busy := filepath.Join(dir, "claude"), filepath.Join(dir, "busy")
 	writeExecutableScript(t, bin, `#!/bin/bash
 stty raw -echo
 printf 'ARGS<%s>\r\n' "$*"
 while :; do [ ! -e "`+busy+`" ] || printf .; sleep 0.2; done &
 (exec -a mcp-server-demo sleep 300) &
-exec -a `+name+` cat
+exec -a claude cat
 `)
-	return Agent{Name: name, Bin: bin}, busy
+	return Agent{Name: "claude", Bin: bin}, busy
 }
 
 // waitState 等主终端的状态变成 state，依据是 source。先在输入框里打一个字，让 hook 报的「做完了」不再作数。
@@ -157,7 +157,7 @@ func (lt *loopTest) waitState(state, source string) {
 
 // Agent 里面总有前台进程（MCP 服务也是），不能因此一直等着不发。
 func TestReviewLoopIgnoresChildProcesses(t *testing.T) {
-	claude, _ := noisyAgent(t, "claude")
+	claude, _ := noisyClaude(t)
 	lt := newLoopTestWith(t, claude, fakeReviewAgent(t, "codex"))
 	lt.waitState(AgentStateWorking, "process")
 	l := lt.start(ReviewLoopRequest{})
@@ -167,7 +167,7 @@ func TestReviewLoopIgnoresChildProcesses(t *testing.T) {
 
 // 作者一直停不下来时要告诉用户，它停下来以后消息自己发出去。
 func TestReviewLoopPausesWhenAuthorStaysBusy(t *testing.T) {
-	claude, busy := noisyAgent(t, "claude")
+	claude, busy := noisyClaude(t)
 	lt := newLoopTestWith(t, claude, fakeReviewAgent(t, "codex"))
 	lt.m.reviewWait = time.Second
 	l := lt.start(ReviewLoopRequest{})
@@ -646,13 +646,48 @@ func TestReviewLoopStartRefusals(t *testing.T) {
 	}
 }
 
-// codexTurn 代 Codex 上报它的一个会话答完了一轮。
-func (lt *loopTest) codexTurn(tid, thread, input, reply string) {
+// codexSessions 准备两个 Codex 会话的文件：main-thread 是用户开的，child-thread 是它的子 agent。
+func codexSessions(t *testing.T) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("CODEX_HOME", home)
+	writeCodexSession(t, home, "main-thread", codexMeta(codexUserSource))
+	writeCodexSession(t, home, "child-thread", codexMeta(codexChildSource))
+}
+
+// codexTurn 代 Codex 上报它的一个会话答完了一轮，input 是这个会话收到过的话。
+func (lt *loopTest) codexTurn(tid, thread, reply string, input ...string) {
 	lt.t.Helper()
-	raw, _ := json.Marshal(map[string]any{"type": "agent-turn-complete", "thread-id": thread, "input-messages": []string{input}, "last-assistant-message": reply})
+	raw, _ := json.Marshal(map[string]any{"type": "agent-turn-complete", "thread-id": thread, "input-messages": input, "last-assistant-message": reply})
 	ev := ParseCodexHookPayload(string(raw), nil)
 	ev.TerminalID = tid
 	lt.hook(ev)
+}
+
+// childTurn 上报子 agent 答完了一轮，并确认终端的会话、状态和未读都没有变。
+func (lt *loopTest) childTurn(tid, reply string, input ...string) {
+	lt.t.Helper()
+	term, err := lt.w.Terminal(tid)
+	if err != nil {
+		lt.t.Fatal(err)
+	}
+	type seen struct {
+		session, state, notify string
+		unread                 int
+	}
+	look := func() (s seen) {
+		s.notify, s.unread = lt.notified()
+		s.state, _ = lt.w.DetectTerminalState(term)
+		lt.w.mu.Lock()
+		s.session = term.AgentSessionID
+		lt.w.mu.Unlock()
+		return s
+	}
+	before := look()
+	lt.codexTurn(tid, "child-thread", reply, input...)
+	if after := look(); after != before {
+		lt.t.Errorf("子 agent 做完，终端不该变: %+v，之前是 %+v", after, before)
+	}
 }
 
 // quiet 确认过一阵循环还停在 phase。
@@ -664,19 +699,38 @@ func (lt *loopTest) quiet(phase, why string) {
 	}
 }
 
-// Codex 的子 agent 做完时也会报「答完了」，不能当成作者改完了。
+// 没有审查时也一样：子 agent 做完，Codex 还在干活，「续接对话」也不能接到子 agent 的会话。
+func TestCodexSubAgentLeavesTerminalAlone(t *testing.T) {
+	codexSessions(t)
+	lt := newLoopTestWith(t, fakeReviewAgent(t, "codex"), fakeReviewAgent(t, "claude"))
+	lt.codexTurn(MainTerminalID, "main-thread", "写好了", "写 a.go")
+	if _, err := lt.m.ClearUnread(lt.w.ID); err != nil {
+		t.Fatal(err)
+	}
+	lt.hook(HookEvent{TerminalID: MainTerminalID, State: AgentStateWorking})
+	lt.childTurn(MainTerminalID, "用到三处", "写 a.go")
+	if sid := lt.w.main().AgentSessionID; sid != "main-thread" {
+		t.Errorf("会话应该还是主会话: %q", sid)
+	}
+	if reply, _ := lt.w.AgentReply(); reply != "写好了" {
+		t.Errorf("最后一条回复变成了 %q", reply)
+	}
+}
+
+// Codex 的子 agent 做完时也会报「答完了」，不能当成作者改完了。它收到的话里有主会话的全部消息，也有我们那条。
 func TestCodexSubAgentDoesNotEndAuthorTurn(t *testing.T) {
 	for name, childLast := range map[string]bool{"子 agent 先做完": false, "子 agent 后做完": true} {
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
+			codexSessions(t)
 			lt := newLoopTestWith(t, fakeReviewAgent(t, "codex"), fakeReviewAgent(t, "claude"))
-			lt.codexTurn(MainTerminalID, "main-thread", "写 a.go", "写好了")
+			lt.codexTurn(MainTerminalID, "main-thread", "写好了", "写 a.go")
 			l := lt.start(ReviewLoopRequest{})
 			lt.findings(l.ReviewerTID, must1)
 			waitFor(t, 10*time.Second, "意见发给作者", func() bool { return !lt.w.reviewSnapshot().SentAt.IsZero() && lt.w.ReviewLoop().Phase == LoopFixing })
-			message := authorPrompt(*lt.w.reviewSnapshot())
-			child := func() { lt.codexTurn(MainTerminalID, "child-thread", "看看 a.go 哪里用到", "用到三处") }
-			answer := func() { lt.codexTurn(MainTerminalID, "forked-thread", "草稿 "+message, "加了判断") }
+			input := []string{"写 a.go", authorPrompt(*lt.w.reviewSnapshot())}
+			child := func() { lt.childTurn(MainTerminalID, "用到三处", input...) }
+			answer := func() { lt.codexTurn(MainTerminalID, "main-thread", "加了判断", input...) }
+			lt.hook(HookEvent{TerminalID: MainTerminalID, State: AgentStateWorking})
 			if childLast { // 两条都到了，循环才来得及看
 				lt.m.reviewsFrozen.Store(true)
 				answer()
@@ -695,48 +749,16 @@ func TestCodexSubAgentDoesNotEndAuthorTurn(t *testing.T) {
 	}
 }
 
-// 审查方的第一句话是启动参数，子 agent 的结论不能当成审查结果。
+// 审查方的子 agent 说没有问题，不能当成审查结果。
 func TestCodexSubAgentDoesNotEndReview(t *testing.T) {
+	codexSessions(t)
 	lt := newLoopTest(t)
 	l := lt.start(ReviewLoopRequest{})
-	lt.codexTurn(l.ReviewerTID, "child-thread", "看看 a.go", `{"findings":[]}`)
+	prompt := reviewPrompt(*lt.w.reviewSnapshot(), filepath.Join(reviewDir(l.ID), "round-1.patch"))
+	lt.hook(HookEvent{TerminalID: l.ReviewerTID, State: AgentStateWorking})
+	lt.childTurn(l.ReviewerTID, `{"findings":[]}`, prompt)
 	lt.quiet(LoopReviewing, "子 agent 的结论不算审查结果")
 	raw, _ := json.Marshal(map[string]any{"findings": []ReviewFinding{must1}})
-	prompt := reviewPrompt(*lt.w.reviewSnapshot(), filepath.Join(reviewDir(l.ID), "round-1.patch"))
-	lt.codexTurn(l.ReviewerTID, "review-thread", prompt, string(raw))
+	lt.codexTurn(l.ReviewerTID, "main-thread", string(raw), prompt)
 	lt.waitOutput(MainTerminalID, "会崩溃")
-}
-
-// 用户在作者的会话里自己说了一句，答的不是我们那条消息，但会话是同一个，照样算答完。
-func TestCodexAnswerInKnownThreadCounts(t *testing.T) {
-	lt := newLoopTestWith(t, fakeReviewAgent(t, "codex"), fakeReviewAgent(t, "claude"))
-	lt.codexTurn(MainTerminalID, "main-thread", "写 a.go", "写好了")
-	l := lt.start(ReviewLoopRequest{})
-	lt.findings(l.ReviewerTID, must1)
-	waitFor(t, 10*time.Second, "意见发给作者", func() bool { return !lt.w.reviewSnapshot().SentAt.IsZero() && lt.w.ReviewLoop().Phase == LoopFixing })
-	lt.codexTurn(MainTerminalID, "main-thread", "第 1 条不用改", "好的，没改")
-	lt.waitPhase(LoopReviewing)
-	lt.waitOutput(l.ReviewerTID, "好的，没改")
-}
-
-// 子 agent 做完把状态报成了「完成」，作者还在出输出，不能当成停住了。
-func TestCodexSubAgentDoesNotLookSilent(t *testing.T) {
-	codex, busy := noisyAgent(t, "codex")
-	lt := newLoopTestWith(t, codex, fakeReviewAgent(t, "claude"))
-	lt.m.reviewSilence = time.Second
-	l := lt.start(ReviewLoopRequest{})
-	lt.findings(l.ReviewerTID, must1)
-	lt.waitOutput(MainTerminalID, "会崩溃")
-	writeFile(t, busy, "")
-	lt.codexTurn(MainTerminalID, "child-thread", "看看 a.go", "用到三处")
-	time.Sleep(2500 * time.Millisecond)
-	if got := lt.w.ReviewLoop(); got.Phase != LoopFixing {
-		t.Fatalf("作者还在干活: %+v", got)
-	}
-	if err := os.Remove(busy); err != nil {
-		t.Fatal(err)
-	}
-	if got := lt.waitPhase(LoopPaused); got.Detail != "Codex 停了一阵，没有交出结果" {
-		t.Errorf("真的停了要暂停: %q", got.Detail)
-	}
 }
