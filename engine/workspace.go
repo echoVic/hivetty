@@ -516,11 +516,27 @@ func agentKeepShellScript() string {
 	return strings.Replace(agentKeepShellTemplate, "{{note}}", note, 1)
 }
 
+// agentKeepShellTemplate 本地工作区的 Agent 都经过它启动，改动要小心。
+//
+// Agent 卡死时，发给它的话没人读，留在终端里；它一没，后面的 shell 就会读到，bash 3.2 和 sh 会逐行当成
+// 命令执行。所以先读掉丢弃，再还原 Agent 启动前的终端设置（Agent 被结束时，终端还停在它设的样子）。
+// 连着 0.1 秒没有新的就算读完；一直有输入进来时最多读几秒，不能让 shell 出不来。
+// 鼠标上报之类要在这之前关掉，免得动一下鼠标又进来一批；提示要在这之后打印，看到它再打的字都有用。
 const agentKeepShellTemplate = `trap ':' INT
 sh_bin="$1"; ag_name="$2"; shift 2
+hv_tty=
+[ ! -t 0 ] || hv_tty=$(stty -g 2>/dev/null)
 "$@"
 ec=$?
-printf '\033[?9;1000;1002;1003;1004;1005;1006;1015;1016l\033[=0;1u\033[>4;0m\033[?25h\r\n\033[2m{{note}}\033[0m\r\n' "$ag_name" "$ec"
+printf '\033[?9;1000;1002;1003;1004;1005;1006;1015;1016l\033[=0;1u\033[>4;0m\033[?25h'
+if [ -n "$hv_tty" ]; then
+  if stty -icanon -echo -isig min 0 time 1 2>/dev/null; then
+    hv_end=$(($(date +%s) + 3))
+    while [ "$(dd bs=4096 count=16 2>/dev/null | wc -c)" -gt 0 ] && [ "$(date +%s)" -lt "$hv_end" ]; do :; done
+  fi
+  stty "$hv_tty" 2>/dev/null
+fi
+printf '\r\n\033[2m{{note}}\033[0m\r\n' "$ag_name" "$ec"
 ` + interactiveShellTail
 
 // interactiveShellTail 是启动脚本的最后一段：换成交互式 shell，程序是 $sh_bin。
