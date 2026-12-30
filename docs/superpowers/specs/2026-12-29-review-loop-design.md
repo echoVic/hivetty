@@ -48,7 +48,7 @@
 ## 3. 审查方只读
 
 - **Claude Code**：`--tools "Read,Grep,Glob" --permission-mode dontAsk --strict-mcp-config`。没有 Bash、Edit、Write，也不加载 MCP。不用「允许 Bash 但只许 git diff」：`git diff --output=` 就能写文件，用户自己的设置里也可能放行了更多命令。
-- **Codex**：`--ask-for-approval never`，加一份只读的权限配置：`-c default_permissions="hivetty_review_<随机>"`，整个磁盘只许读，另有一个空目录连读也不许。名字每次启动都换，否则仓库自己的 `.codex/config.toml` 能往同名配置里加可写目录。不用 `--sandbox read-only`：`~/.codex/rules` 里允许过的命令会跳过它，照样能写文件、能联网；只要有一处不许读，Codex 就不会让任何命令跳过沙箱。这一点从 0.136.0 才成立，更早的版本自检也看不出来，所以按版本号拒绝。启动前真的跑一条命令自检，写得了文件就不开始。沙箱管不到 MCP 工具，所以另外关掉：`--disable plugins --disable apps --disable multi_agent`，再用 `codex mcp list --json` 查出启用的 MCP，逐个加 `-c mcp_servers.<名字>.enabled=false`。Codex 还没信任这个目录时，仓库自带的 MCP 不在列表里，用户一点信任就会加载，所以按「已信任」再查一次，两次里有一次开着的就关；只在第二次出现的关不掉，直接报错，请用户先信任。不认识的功能名会让 Codex 起不来，所以先用 `codex features list` 查有哪些。有 `--no-daemon` 就加上，让它用独立的进程。再加 `-c check_for_update_on_startup=false`，否则有新版本时它会停下来问要不要更新。
+- **Codex**：`--ask-for-approval never`，加一份只读的权限配置：`-c default_permissions="hivetty_review_<随机>"`，整个磁盘只许读，另有一个空目录连读也不许。名字每次启动都换，否则仓库自己的 `.codex/config.toml` 能往同名配置里加可写目录。不用 `--sandbox read-only`：`~/.codex/rules` 里允许过的命令会跳过它，照样能写文件、能联网；只要有一处不许读，Codex 就不会让任何命令跳过沙箱。这一点从 0.136.0 才成立，更早的版本自检也看不出来，所以按版本号拒绝。启动前真的跑一条命令自检，写得了文件就不开始。沙箱管不到 MCP 工具，所以另外关掉：`--disable plugins --disable apps --disable multi_agent`。子 agent 再加 `-c agents.enabled=false` 才关得掉：新版本只靠 `--disable multi_agent` 不够；0.136.0 不认这个设置，带着它查不到功能列表，那就不带。然后用 `codex mcp list --json` 查出启用的 MCP，逐个加 `-c mcp_servers.<名字>.enabled=false`。Codex 还没信任这个目录时，仓库自带的 MCP 不在列表里，用户一点信任就会加载，所以按「已信任」再查一次，两次里有一次开着的就关；只在第二次出现的关不掉，直接报错，请用户先信任。不认识的功能名会让 Codex 起不来，所以先用 `codex features list` 查有哪些。有 `--no-daemon` 就加上，让它用独立的进程。再加 `-c check_for_update_on_startup=false`，否则有新版本时它会停下来问要不要更新。
 - **保证不了只读就不开始**：查不到功能或 MCP 列表、有关不掉的 MCP 时，直接报错并写明原因。
 - **关不掉的**：Codex 内置的 `codex_tui` 工具能新建对话，没有开关。提示词里明确不许用，并靠下面的指纹兜底。
 - 改动由 daemon 导出成一个 patch 文件给它看，放在缓存目录 `hivetty/reviews/<循环>/`，不放进仓库。Claude Code 用 `--add-dir` 读这个目录。循环结束或工作区归档时删掉。
@@ -78,7 +78,7 @@
 
 **给作者**：写明这是哪个 Agent 的第几轮意见，要求逐条核实，对的就改，不对的说明理由，不要为了过审而改。不走现有的「打回」接口：那会把工作区标成「已打回」，而人并没有打回。发之前重新看一次进程，主终端里的 Agent 已经退出就停下，免得把意见粘贴进 Shell 里执行。Agent 卡死时意见可能已经写进终端、它却没读；它退出或被结束后，先把没读的输入丢掉再回到 Shell。
 
-**怎么知道一方答完了**：Claude Code 的 `Stop`、Codex 的 `agent-turn-complete`，且晚于这一轮发出的时间。不看屏幕猜。Codex 的子 agent 做完时也报 `agent-turn-complete`，所以还要看这一轮收到的话里有没有我们那条消息的第一行；没有的话，在发消息时的那个会话里答的也算。Claude Code 不报收到了什么，都算。
+**怎么知道一方答完了**：Claude Code 的 `Stop`、Codex 的 `agent-turn-complete`，且晚于这一轮发出的时间。不看屏幕猜。Codex 的子 agent 做完时也报 `agent-turn-complete`，收到的话又可能和主会话的一样，所以 hook 按会话 ID 找到它的会话文件（`$CODEX_HOME/sessions` 下面，默认 `~/.codex`），第一行写着它是子 agent 就忽略这一次。找不到文件或看不懂时照常算答完。
 
 ## 5. 界面
 
