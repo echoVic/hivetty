@@ -56,6 +56,9 @@ var codexServerName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 //
 // 沙箱管不到 MCP 工具，所以问清楚配了哪些，逐个关掉。
 // 不认识的功能名会让 Codex 起不来，所以先问它有哪些。
+//
+// 子 agent 要两样一起关：新版本用现在的模型时，--disable multi_agent 关不掉它，要靠 agents.enabled=false；
+// 0.136.0 不认这个设置，带着它就起不来，只能靠 --disable multi_agent。所以先带着它问，问不成再不带。
 func codexReviewArgs(bin, dir, patchDir string) ([]string, error) {
 	run := func(args ...string) ([]byte, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -74,7 +77,12 @@ func codexReviewArgs(bin, dir, patchDir string) ([]string, error) {
 		return nil, noReadOnly
 	}
 	noFeatures := errors.New("这个版本的 Codex 查不到有哪些功能，不能保证只读，请先升级")
-	features, err := run("features", "list")
+	off := []string{"-c", "agents.enabled=false"}
+	features, err := run(append(slices.Clone(off), "features", "list")...)
+	if err != nil {
+		off = nil
+		features, err = run("features", "list")
+	}
 	if err != nil {
 		return nil, noFeatures
 	}
@@ -88,7 +96,6 @@ func codexReviewArgs(bin, dir, patchDir string) ([]string, error) {
 	if len(known) == 0 {
 		return nil, noFeatures
 	}
-	var off []string
 	for _, name := range codexToolFeatures {
 		if known[name] {
 			off = append(off, "--disable", name)

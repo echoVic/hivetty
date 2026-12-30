@@ -20,7 +20,7 @@ func fakeReviewAgent(t *testing.T, name string) Agent {
 	writeExecutableScript(t, bin, `#!/bin/bash
 case "$*" in
   --version) echo "codex-cli 0.179.0"; exit ;;
-  "features list") echo "apps stable true"; exit ;;
+  *"features list") echo "apps stable true"; exit ;;
   *"mcp list --json") echo "[]"; exit ;;
   *" sandbox -- "*) echo ok; exit ;;
   --help) exit ;;

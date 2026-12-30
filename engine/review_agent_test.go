@@ -13,6 +13,7 @@ import (
 // codexFake 是假 codex 对启动前每个问题的回答（shell 语句）；空的用默认值。
 type codexFake struct {
 	version  string // --version，默认是够新的版本
+	noAgents bool   // 像 0.136.0 那样，带着 agents.enabled 就起不来
 	features string
 	servers  string // 按现在的信任状态列出的 MCP
 	trusted  string // 当作已信任时列出的 MCP，默认和 servers 一样
@@ -29,10 +30,15 @@ func (f codexFake) script() string {
 		return v
 	}
 	servers := or(f.servers, "echo '[]'")
+	refuse := ""
+	if f.noAgents {
+		refuse = `case "$*" in *agents.enabled*) echo "invalid type: boolean, expected struct AgentRoleToml" >&2; exit 1 ;; esac`
+	}
 	return `#!/bin/sh
+` + refuse + `
 case "$*" in
   --version) ` + or(f.version, "echo 'codex-cli 0.179.0'") + ` ;;
-  "features list") ` + or(f.features, "echo 'apps stable true'") + ` ;;
+  *"features list") ` + or(f.features, "echo 'apps stable true'") + ` ;;
   *"-c projects="*"mcp list --json") printf '%s\n' "$@" > "$0.trusted"; ` + or(f.trusted, servers) + ` ;;
   *"mcp list --json") ` + servers + ` ;;
   *" sandbox -- "*) printf '%s\n' "$@" > "$0.sandbox"; ` + or(f.sandbox, "echo ok") + ` ;;
@@ -103,7 +109,7 @@ func TestReviewerCommandIsReadOnly(t *testing.T) {
 
 	codex := fakeCodex(t, codexFake{
 		features: `printf 'apps  stable  true\nmulti_agent  under development  false\n'`,
-		servers:  `[ "$1 $2 $3 $4" = "--disable apps --disable multi_agent" ] && echo '[{"name":"github","enabled":true},{"name":"old","enabled":false}]'`,
+		servers:  `[ "$1 $2 $3 $4 $5 $6" = "-c agents.enabled=false --disable apps --disable multi_agent" ] && echo '[{"name":"github","enabled":true},{"name":"old","enabled":false}]'`,
 		trusted:  `echo '[{"name":"github","enabled":true},{"name":"old","enabled":false}]'`,
 	})
 	patchDir := resolvedTempDir(t)
@@ -115,7 +121,7 @@ func TestReviewerCommandIsReadOnly(t *testing.T) {
 	args := []string{"--ask-for-approval", "never", "-c", "check_for_update_on_startup=false",
 		"-c", `default_permissions="` + name + `"`,
 		"-c", "permissions." + name + `.filesystem={":root"="read","` + filepath.Join(patchDir, "sealed") + `"="deny"}`,
-		"--disable", "apps", "--disable", "multi_agent", "-c", "mcp_servers.github.enabled=false", "--no-daemon"}
+		"-c", "agents.enabled=false", "--disable", "apps", "--disable", "multi_agent", "-c", "mcp_servers.github.enabled=false", "--no-daemon"}
 	want = append(append([]string{"/bin/sh", "-c", reviewWrapper, filepath.Dir(codex.Bin), codex.Bin}, args...), "resume", "thread-1", "请审查")
 	if !slices.Equal(got, want) {
 		t.Errorf("Codex 续接（没有的功能不能写，关着的 MCP 不用管）:\n%q\n%q", got, want)
@@ -134,8 +140,8 @@ func TestReviewerCommandIsReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	override := `projects={"` + resolved + `"={trust_level="trusted"}}`
-	if trusted := readLines(t, codex.Bin+".trusted"); !slices.Contains(trusted, override) {
-		t.Errorf("应带上 %s: %q", override, trusted)
+	if trusted := readLines(t, codex.Bin+".trusted"); !slices.Contains(trusted, override) || !slices.Contains(trusted, "agents.enabled=false") {
+		t.Errorf("应带上 %s 和 agents.enabled=false: %q", override, trusted)
 	}
 	if slices.ContainsFunc(got, func(a string) bool { return strings.HasPrefix(a, "projects=") }) {
 		t.Error("不能替用户信任目录")
@@ -202,11 +208,15 @@ func TestReviewerRefusesWhenUnsure(t *testing.T) {
 	}
 }
 
-// 从 0.136.0 起允许规则才不能跳过沙箱。
+// 从 0.136.0 起允许规则才不能跳过沙箱。它不认 agents.enabled，靠 --disable multi_agent 关掉子 agent。
 func TestReviewerAcceptsOldestSafeCodex(t *testing.T) {
-	codex := fakeCodex(t, codexFake{version: "echo 'codex-cli 0.136.0'"})
-	if _, err := reviewerCommand(codex, t.TempDir(), t.TempDir(), "", "请审查"); err != nil {
-		t.Error(err)
+	codex := fakeCodex(t, codexFake{version: "echo 'codex-cli 0.136.0'", noAgents: true, features: "echo 'multi_agent stable true'"})
+	got, err := reviewerCommand(codex, t.TempDir(), t.TempDir(), "", "请审查")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if i := slices.Index(got, "multi_agent"); i < 1 || got[i-1] != "--disable" || slices.Contains(got, "agents.enabled=false") {
+		t.Errorf("只该有 --disable multi_agent: %q", got)
 	}
 }
 
