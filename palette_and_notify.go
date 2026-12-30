@@ -146,6 +146,11 @@ func (a *app) paletteItems(query string) []paletteItem {
 			},
 		},
 		{
+			id: "cmd-review-loop", kind: "command",
+			title: tr("让 Agent 审"), subtitle: tr("让另一个 Agent 审这些改动，意见自动发回给作者"), shortcut: "",
+			run: func() { a.openReviewDialog(a.selID) },
+		},
+		{
 			id: "cmd-web-preview", kind: "command",
 			title: tr("新建 Web 预览标签页"), subtitle: tr("自动分屏新建内嵌 WebView 预览本地端口或网页"), shortcut: "",
 			run: func() { a.openNewWebTab(a.defaultWebPreviewURL()) },

@@ -289,6 +289,7 @@ func (a *app) diffPanelBody(_ *ui.Theme, s *client.Workspace) {
 	c := ui.Current()
 	sid := s.ID
 	a.loadDiff(sid)
+	a.checkReviewSupport(sid)
 	ws := func() *client.Workspace { a.observe(); return a.findWorkspace(sid) }
 	ui.Watch(func() bool {
 		cur := ws()
@@ -296,6 +297,28 @@ func (a *app) diffPanelBody(_ *ui.Theme, s *client.Workspace) {
 			(a.diffMap[sid] == nil && a.diffRequests[sid] == nil && a.cli != nil))
 	}, func(reload, _ bool) {
 		if reload {
+			a.loadDiff(sid)
+			a.publish()
+		}
+	})
+
+	// 每出一轮意见就重新采集：行号说的是审查方看到的代码。
+	ui.Watch(func() string {
+		a.observe()
+		if l := a.reviewLoop(sid); l != nil && len(l.Rounds) > 0 {
+			return fmt.Sprintf("%s/%d", l.ID, len(l.Rounds))
+		}
+		return ""
+	}, func(round, _ string) {
+		if round == "" || a.reviewDiffSeen[sid] == round {
+			return
+		}
+		if a.reviewDiffSeen == nil {
+			a.reviewDiffSeen = map[string]string{}
+		}
+		a.reviewDiffSeen[sid] = round
+		if a.diffMap[sid] != nil && a.cli != nil {
+			a.invalidateDiff(sid)
 			a.loadDiff(sid)
 			a.publish()
 		}
@@ -359,6 +382,7 @@ func (a *app) diffPanelBody(_ *ui.Theme, s *client.Workspace) {
 
 	ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Background(style.Palette.Surface)).Children(func() {
 		a.diffHeader(ws, diff, file)
+		a.reviewStrip(sid)
 		ui.Show(loading, func() {
 			ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {
 				ui.ProgressBar(-1).Style(style.Width(160))
@@ -405,7 +429,11 @@ func (a *app) diffPanelBody(_ *ui.Theme, s *client.Workspace) {
 					a.diffFallbackView(key.path, key.fallback)
 				}
 			})
-			ui.Show(func() bool { a.observe(); return len(a.savedComments(sid)) > 0 }, func() { a.sendBackBar(sid) })
+			ui.Show(func() bool {
+				a.observe()
+				l := a.reviewLoop(sid)
+				return len(a.savedComments(sid)) > 0 && (l == nil || l.Phase != client.LoopConfirm) // 等确认时批注和意见一起发
+			}, func() { a.sendBackBar(sid) })
 			a.diffGitActionBar(sid)
 		})
 		ui.Show(func() bool { cur := ws(); return cur != nil && cur.Kind == "worktree" }, func() { a.reviewFooter(sid) })
@@ -597,6 +625,16 @@ func (a *app) mountDiffEditor(sid, path string, pd *parsedFileDiff, syncPosition
 		st.Font, st.Theme, st.Wrap, st.LineHeight = opt.font, opt.theme, opt.wrap, 1.5
 		st.Refresh()
 	})
+	ui.Watch(func() diffJump { a.observe(); return a.diffJump }, func(to, _ diffJump) {
+		if to.sid != sid || to.path != path {
+			return
+		}
+		a.diffJump = diffJump{}
+		c.After(0, func() { // 刚切过来的文件要等排好版才知道行在哪
+			st.SetScrollY(max(0, st.LineTop(editor.DiffNew, to.line)-60))
+			syncPosition()
+		})
+	})
 	ui.Row().Style(style.Grow(1), style.Width(style.Fill)).Children(func() {
 		// beta.9 builds different pane nodes for unified and split layouts.
 		ui.DynamicOn(func() bool { a.observe(); return a.diffLayout == 1 }, func(split bool) {
@@ -649,6 +687,7 @@ func (a *app) diffGitActionBar(sid string) {
 			Key("diff-commit-msg").Style(style.Grow(1))
 		ui.Button(a.localeText("提交")).Key("diff-commit-btn").Style(style.Height(26), style.Radius(radiusSm), style.FontSize(11)).
 			Disabled(func() bool { a.observe(); return strings.TrimSpace(msg.Get()) == "" || a.sshGitBusy[sid] }).Tooltip("git add -A && git commit").OnClick(commit)
+		a.reviewStartButton(sid)
 		ui.Show(func() bool { return pr.Get().URL != "" }, func() {
 			open := func(url string) {
 				if !a.skipDial && url != "" {
@@ -730,6 +769,8 @@ func (a *app) wireDiffAnnotations(sid, file string, pd *parsedFileDiff) {
 		if id, ok := ann.Key.(string); ok {
 			if cm := a.findComment(sid, id); cm != nil {
 				a.diffAnnotation(sid, cm)
+			} else if a.findNote(sid, id) != nil {
+				a.reviewAnnotation(sid, id)
 			}
 		}
 	}
@@ -745,6 +786,11 @@ func (a *app) wireDiffAnnotations(sid, file string, pd *parsedFileDiff) {
 				height = 94
 			}
 			annotations = append(annotations, editor.DiffAnnotation{Side: cm.Side, Line: cm.BufLine, Height: height, Key: cm.ID})
+		}
+		for _, note := range a.inlineNotes(sid, file) {
+			if line := pd.bufLine(note.Line); line >= 0 {
+				annotations = append(annotations, editor.DiffAnnotation{Side: editor.DiffNew, Line: line, Height: noteHeight(note.Body), Key: note.key})
+			}
 		}
 		return annotations
 	}, func(annotations, _ []editor.DiffAnnotation) {

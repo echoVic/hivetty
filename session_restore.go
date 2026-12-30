@@ -81,6 +81,9 @@ func (a *app) captureSessionSnapshots() []persistedSessionWorkspace {
 			ResumeAgent:    s.ResumeAgent,
 		}
 		for _, tm := range s.Terminals {
+			if l := s.ReviewLoop; l != nil && l.ReviewerTID == tm.ID {
+				continue // 审查方只能由审查循环带着只读参数打开，不能当普通会话恢复
+			}
 			sid := tm.AgentSessionID
 			rAg := tm.ResumeAgent
 			if tm.ID == "agent" && sid == "" {

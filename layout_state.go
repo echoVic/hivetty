@@ -177,6 +177,7 @@ type persistedLayout struct {
 	SavedSessions   []persistedSessionWorkspace     `json:"saved_sessions,omitempty"`
 	SSHRecentHosts  []string                        `json:"ssh_recent_hosts,omitempty"`
 	SSHNoKeep       bool                            `json:"ssh_no_keep,omitempty"`
+	Review          reviewPrefs                     `json:"review,omitzero"`
 }
 
 func readLastWorkspaceDir(layoutPath string) string {
@@ -301,6 +302,7 @@ func (a *app) snapshotLayout() persistedLayout {
 		DisabledAgents:  a.sortedDisabledAgents(),
 		SSHRecentHosts:  slices.Clone(a.sshRecentHosts),
 		SSHNoKeep:       a.sshNoKeep,
+		Review:          a.reviewPrefs,
 	}
 	if len(out.WorkspaceOrder) == 0 && len(a.workspaces) > 0 {
 		out.WorkspaceOrder = workspaceIDs(a.workspaces)
@@ -401,6 +403,7 @@ func (a *app) loadLayoutState() {
 	}
 	a.sshRecentHosts = slices.Clone(st.SSHRecentHosts)
 	a.sshNoKeep = st.SSHNoKeep
+	a.reviewPrefs = st.Review
 	if st.DiffTreeView != nil {
 		a.diffTreeView = *st.DiffTreeView
 	}

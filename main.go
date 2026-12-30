@@ -235,6 +235,16 @@ type app struct {
 	daemonNeedsRestart  bool
 	daemonUpgradeFailed bool
 
+	// 审查循环，见 review_loop_ui.go
+	reviewDialog      reviewDialog
+	reviewPrefs       reviewPrefs
+	reviewUnsupported bool                    // daemon 太旧，没有审查接口
+	reviewBusy        map[string]bool         // 工作区 → 正在等 daemon 回答「继续」「停止」
+	reviewRound       map[string]int          // 审查 → 往回翻到了第几轮，没有就是最近一轮
+	reviewNotes       map[string]*reviewNotes // 工作区和轮次 → 意见
+	reviewDiffSeen    map[string]string       // 工作区 → 现在的 Diff 是哪一轮结果出来后取的
+	diffJump          diffJump
+
 	// 脏 Worktree 归档警告弹窗
 	archive          archiveDialog
 	devDialog        devDialog
@@ -510,6 +520,7 @@ func (a *app) removeWorkspaceLocal(sid string) {
 	a.closeWorkspacePanelTabs(sid)
 	delete(a.workspaceUIs, sid)
 	delete(a.comments, sid)
+	a.forgetReview(sid)
 	delete(a.diffCwd, sid)
 	delete(a.prMap, sid)
 	delete(a.detectedMRs, sid)
@@ -1524,6 +1535,7 @@ func (a *app) view() {
 	a.daemonUpgradeDialog()
 	a.archiveModal()
 	a.devServerModal()
+	a.reviewModal()
 	a.dirtyArchiveAlert()
 	a.sshHooksAlert()
 	a.sshPortsModal()
@@ -2245,6 +2257,14 @@ func (a *app) renderWorkspaceCard(t *ui.Theme, s *client.Workspace, tab workspac
 					ui.Text("· "+shortenTabTitle(extra, 28)).Style(style.FontSize(11), style.TextColor(subCol), style.SingleLine(true), style.Grow(1))
 				}
 			})
+
+			if badge := reviewBadge(s.ReviewLoop); badge != "" {
+				col := subCol
+				if reviewWaitsForUser(s.ReviewLoop) {
+					col = style.Hex(pal.Warn)
+				}
+				ui.Text(badge).Style(style.FontSize(11), style.TextColor(col), style.SingleLine(true))
+			}
 
 			// 进度条（OSC 7501 working / blocked 上报 progress 时展示）
 
