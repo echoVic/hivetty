@@ -358,7 +358,7 @@ func (m *WorkspaceManager) observeReview(s *Workspace, l reviewState) (ev review
 		turn = author
 	}
 	if l.SentAt.IsZero() {
-		if st, _ := s.DetectTerminalState(turn); st == AgentStateWorking || st == AgentStateBlocked {
+		if st, reason := s.DetectTerminalState(turn); l.busy(st, reason) {
 			return ev, false
 		}
 		if phase == LoopFixing {
@@ -380,6 +380,15 @@ func (m *WorkspaceManager) observeReview(s *Workspace, l reviewState) (ev review
 		return reviewEvent{kind: reviewSilent}, true
 	}
 	return ev, false
+}
+
+// busy 报告轮到的一方是不是还腾不出手收消息。
+//
+// 按 Esc 打断没有 hook，状态会停在 working 好几分钟。因为没动静暂停时已经认定它停了，
+// 所以比那一刻更早的 working 依据不算数，否则点了「继续」也发不出去。之后新报的 working
+// 是它又接了别的活；看输出猜的依据时间总是现在，还在出输出也算忙。
+func (l reviewState) busy(st string, reason StateReason) bool {
+	return st == AgentStateBlocked || st == AgentStateWorking && !reason.At.Before(l.SilentAt)
 }
 
 func terminalExited(t *WorkspaceTerminal) bool {

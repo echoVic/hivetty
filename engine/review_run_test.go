@@ -423,6 +423,38 @@ func TestReviewLoopPausesWhenAuthorIsFrozen(t *testing.T) {
 	}
 }
 
+// 在 Claude Code 里按 Esc 打断时没有 hook，状态停在 working。暂停后点「继续」要照样重发；
+// 暂停之后新报的 working 说明它在忙别的，要等它做完。
+func TestReviewLoopResendsAfterSilence(t *testing.T) {
+	for name, busyAgain := range map[string]bool{"停在旧的 working 上": false, "暂停后又开始干活": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			lt := newLoopTest(t)
+			lt.m.reviewSilence = time.Second
+			l := lt.start(ReviewLoopRequest{})
+			sent := func() int { return strings.Count(lt.output(MainTerminalID), "会崩溃") }
+			lt.findings(l.ReviewerTID, must1)
+			waitFor(t, 10*time.Second, "意见发给作者", func() bool { return sent() == 1 })
+			lt.hook(HookEvent{TerminalID: MainTerminalID, State: AgentStateWorking})
+			lt.waitPhase(LoopPaused)
+			if busyAgain {
+				lt.hook(HookEvent{TerminalID: MainTerminalID, State: AgentStateWorking})
+			}
+			if _, err := lt.m.ContinueReviewLoop(lt.w.ID, nil); err != nil {
+				t.Fatal(err)
+			}
+			if busyAgain {
+				time.Sleep(time.Second)
+				if n := sent(); n != 1 {
+					t.Fatalf("作者在忙，不该发: %d 次", n)
+				}
+				lt.reply(MainTerminalID, "忙完了")
+			}
+			waitFor(t, 5*time.Second, "意见重发给作者", func() bool { return sent() == 2 })
+		})
+	}
+}
+
 func TestReviewLoopStartRefusals(t *testing.T) {
 	lt := newLoopTest(t)
 	refused := func(name, want string, req ReviewLoopRequest) {

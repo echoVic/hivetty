@@ -107,6 +107,7 @@ type reviewState struct {
 	AuthorChanged bool      `json:"author_changed,omitempty"` // 作者收到上一轮意见后改过代码
 	PausedFrom    string    `json:"paused_from,omitempty"`    // 暂停前在哪一步
 	PausedIdle    bool      `json:"paused_idle,omitempty"`    // 是因为没动静才暂停的
+	SilentAt      time.Time `json:"silent_at,omitzero"`       // 什么时候因为没动静暂停的，重发出去之后清掉
 }
 
 type reviewEventKind int
@@ -159,11 +160,12 @@ func (l reviewState) next(ev reviewEvent) reviewState {
 			return l
 		}
 		l = l.resume() // 没动静只是猜的，结果来了就接着走
+		l.SilentAt = time.Time{}
 	}
 
 	switch {
 	case ev.kind == reviewSent:
-		l.SentAt = ev.at
+		l.SentAt, l.SilentAt = ev.at, time.Time{}
 		if ev.fingerprint != "" {
 			l.Fingerprint = ev.fingerprint
 		}
@@ -173,7 +175,7 @@ func (l reviewState) next(ev reviewEvent) reviewState {
 			who = l.Author
 		}
 		l = l.pause(fmt.Sprintf("%s 停了一阵，没有交出结果", reviewAgentTitle(who)))
-		l.PausedIdle = true
+		l.PausedIdle, l.SilentAt = true, ev.at
 	case ev.kind == reviewUnreadable && l.Phase == LoopReviewing:
 		if l.Retried {
 			return l.pause("审查方两次都没有按格式回答")

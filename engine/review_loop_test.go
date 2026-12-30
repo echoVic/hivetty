@@ -94,3 +94,25 @@ func TestReviewStepLeavesOldStateAlone(t *testing.T) {
 		t.Errorf("发给作者的应是用户改过的: %+v", got)
 	}
 }
+
+// 因为没动静暂停时记下时刻，重发这一步时还要用；这一步有了下文就不再作数。
+func TestReviewLoopRemembersSilence(t *testing.T) {
+	at := time.Now()
+	sent := reviewEvent{kind: reviewSent, at: at}
+	quiet := at.Add(time.Minute)
+	paused := newLoop(3, false).next(sent).next(reviewEvent{kind: reviewSilent, at: quiet})
+	if !paused.SilentAt.Equal(quiet) {
+		t.Errorf("暂停时记下: %v", paused.SilentAt)
+	}
+	resumed := paused.next(reviewEvent{kind: reviewContinue, at: at})
+	if !resumed.SilentAt.Equal(quiet) {
+		t.Errorf("继续后还在: %v", resumed.SilentAt)
+	}
+	if got := resumed.next(sent); !got.SilentAt.IsZero() {
+		t.Errorf("重发以后清掉: %v", got.SilentAt)
+	}
+	late := paused.next(reviewEvent{kind: reviewAnswered, at: at, findings: []ReviewFinding{must1}})
+	if late.Phase != LoopFixing || !late.SilentAt.IsZero() {
+		t.Errorf("结果来了就清掉: %s %v", late.Phase, late.SilentAt)
+	}
+}
