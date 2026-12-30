@@ -270,6 +270,7 @@ type WorkspaceManager struct {
 
 	reviewTick       time.Duration
 	reviewSilence    time.Duration
+	reviewWait       time.Duration
 	reviewWriteLimit time.Duration // 发一条消息最多写多久
 	reviewsFrozen    atomic.Bool   // 正在交接给新的 daemon，审查循环先停住
 
@@ -371,6 +372,7 @@ func NewWorkspaceManager(orch *Orchestrator, agents []Agent) *WorkspaceManager {
 
 		reviewTick:       defaultReviewTick,
 		reviewSilence:    defaultReviewSilence,
+		reviewWait:       defaultReviewWait,
 		reviewWriteLimit: defaultReviewWriteLimit,
 	}
 	for _, a := range agents {

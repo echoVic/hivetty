@@ -101,12 +101,13 @@ type reviewState struct {
 	Dir           string    `json:"dir"`  // 仓库根目录
 	Base          string    `json:"base"` // 审查范围从哪个提交开始，整个循环不变
 	SentAt        time.Time `json:"sent_at,omitzero"`
+	WaitSince     time.Time `json:"wait_since,omitzero"`      // 这一步的消息从什么时候开始等着发，发出去就清掉
 	Fingerprint   string    `json:"fingerprint,omitempty"`    // 最近一次请人审时改动的指纹
 	Retried       bool      `json:"retried,omitempty"`        // 这一轮已经让审查方重答过一次
 	AuthorReply   string    `json:"author_reply,omitempty"`   // 作者最后一条回复
 	AuthorChanged bool      `json:"author_changed,omitempty"` // 作者收到上一轮意见后改过代码
 	PausedFrom    string    `json:"paused_from,omitempty"`    // 暂停前在哪一步
-	PausedIdle    bool      `json:"paused_idle,omitempty"`    // 是因为没动静才暂停的
+	PausedIdle    bool      `json:"paused_idle,omitempty"`    // 暂停只是猜的（没动静、一直在忙），情况变了就自己接着走
 	SilentAt      time.Time `json:"silent_at,omitzero"`       // 什么时候因为没动静暂停的，重发出去之后清掉
 }
 
@@ -118,6 +119,7 @@ const (
 	reviewUnreadable                        // 审查方的回复解析不了
 	reviewAuthorDone                        // 作者答完了；changed 表示改过代码
 	reviewSilent                            // 轮到的一方很久没有动静
+	reviewStuck                             // 轮到的一方一直在忙，消息等了很久还没发出去
 	reviewInterrupt                         // daemon 或主终端重启过；detail 写明是哪个
 	reviewSend                              // 用户看过意见，发给作者；findings 是改过以后的
 	reviewContinue                          // 用户点了继续
@@ -134,8 +136,24 @@ type reviewEvent struct {
 	detail      string
 }
 
+// waiting 报告这一步的消息是不是还没发出去。
+func (l reviewState) waiting() bool {
+	return l.SentAt.IsZero() && (l.Phase == LoopReviewing || l.Phase == LoopFixing)
+}
+
 // next 返回事件发生后的状态。SentAt 为零表示这一步的消息还没发，由执行的一方去发。
 func (l reviewState) next(ev reviewEvent) reviewState {
+	next := l.step(ev)
+	switch {
+	case !next.waiting():
+		next.WaitSince = time.Time{}
+	case !l.waiting():
+		next.WaitSince = ev.at
+	}
+	return next
+}
+
+func (l reviewState) step(ev reviewEvent) reviewState {
 	if l.Phase == LoopDone {
 		return l
 	}
@@ -156,10 +174,10 @@ func (l reviewState) next(ev reviewEvent) reviewState {
 		return l
 	}
 	if l.Phase == LoopPaused {
-		if !l.PausedIdle || ev.kind == reviewSilent {
+		if !l.PausedIdle || ev.kind == reviewSilent || ev.kind == reviewStuck {
 			return l
 		}
-		l = l.resume() // 没动静只是猜的，结果来了就接着走
+		l = l.resume() // 暂停只是猜的，结果来了、消息发出去了就接着走
 		l.SilentAt = time.Time{}
 	}
 
@@ -170,12 +188,11 @@ func (l reviewState) next(ev reviewEvent) reviewState {
 			l.Fingerprint = ev.fingerprint
 		}
 	case ev.kind == reviewSilent && (l.Phase == LoopReviewing || l.Phase == LoopFixing):
-		who := l.Reviewer
-		if l.Phase == LoopFixing {
-			who = l.Author
-		}
-		l = l.pause(fmt.Sprintf("%s 停了一阵，没有交出结果", reviewAgentTitle(who)))
+		l = l.pause(fmt.Sprintf("%s 停了一阵，没有交出结果", l.turnTitle()))
 		l.PausedIdle, l.SilentAt = true, ev.at
+	case ev.kind == reviewStuck && l.waiting():
+		l = l.pause(fmt.Sprintf("%s 一直在忙，等它停下来再发", l.turnTitle()))
+		l.PausedIdle = true
 	case ev.kind == reviewUnreadable && l.Phase == LoopReviewing:
 		if l.Retried {
 			return l.pause("审查方两次都没有按格式回答")
@@ -239,6 +256,14 @@ func (l reviewState) finish(result, detail string, at time.Time) reviewState {
 	l.Phase, l.Result, l.Detail, l.EndedAt = LoopDone, result, detail, at
 	l.PausedFrom, l.PausedIdle = "", false
 	return l
+}
+
+// turnTitle 是轮到的一方给人看的名字。
+func (l reviewState) turnTitle() string {
+	if l.Phase == LoopFixing {
+		return reviewAgentTitle(l.Author)
+	}
+	return reviewAgentTitle(l.Reviewer)
 }
 
 // reviewAgentTitle 是给人看的名字，如 "Claude Code"。

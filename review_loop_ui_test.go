@@ -228,6 +228,14 @@ func TestReviewButtonSaysWhyItCannotStart(t *testing.T) {
 			t.Errorf("应说明「%s」，得到「%s」", want, got)
 		}
 	}
+	// Agent 里总有别的进程，手动启动的 Agent 自己就是正在执行的命令：能不能开始交给 daemon 决定。
+	for source, want := range map[string]string{"hook": "作者正在干活，停下来再开始", "heuristic": "作者正在干活，停下来再开始", "process": "", "osc133": ""} {
+		if got := set(func(ws *client.Workspace) {
+			ws.Terminals[0].AgentState, ws.Terminals[0].StateReason.Source = "working", source
+		}); got != want {
+			t.Errorf("依据是 %s 的 working: 「%s」，应为「%s」", source, got, want)
+		}
+	}
 	set(func(*client.Workspace) {})
 	a.diffMap["s-9"] = &client.Diff{}
 	if got := a.reviewBlocker("s-9"); got != "没有改动可审" {

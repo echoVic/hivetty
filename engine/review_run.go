@@ -17,9 +17,10 @@ import (
 // Workspace.review 存进去之后不再改动，读的人拿 mu 取指针就行；改的人先拿 reviewMu，一次只走一步。
 
 const (
-	defaultReviewTick       = time.Second     // 多久看一次现状
-	defaultReviewSilence    = 2 * time.Minute // 轮到的一方多久没动静就暂停
-	defaultReviewWriteLimit = 5 * time.Second // 终端这么久收不进消息，就当 Agent 卡死了
+	defaultReviewTick       = time.Second      // 多久看一次现状
+	defaultReviewSilence    = 2 * time.Minute  // 轮到的一方多久没动静就暂停
+	defaultReviewWait       = 10 * time.Minute // 轮到的一方一直在忙，消息等多久还没发出去就暂停
+	defaultReviewWriteLimit = 5 * time.Second  // 终端这么久收不进消息，就当 Agent 卡死了
 )
 
 // ReviewLoopRequest 是开始一个审查循环的参数。
@@ -143,10 +144,11 @@ func (m *WorkspaceManager) prepareReview(s *Workspace, req ReviewLoopRequest) (l
 	if !slices.Contains(reviewAgents, author) {
 		return l, reviewer, errNoReviewAuthor
 	}
-	switch st, _ := s.DetectTerminalState(s.main()); st {
-	case AgentStateBlocked:
+	st, reason := s.DetectTerminalState(s.main())
+	if st == AgentStateBlocked {
 		return l, reviewer, errors.New("作者在等你确认，处理完再开始")
-	case AgentStateWorking:
+	}
+	if agentWorking(st, reason) {
 		return l, reviewer, errors.New("作者正在干活，停下来再开始")
 	}
 	name := strings.ToLower(strings.TrimSpace(req.Reviewer))
@@ -336,7 +338,8 @@ func (m *WorkspaceManager) stepReview(s *Workspace, id string) bool {
 		return false
 	}
 	next := m.advanceReview(s, *l, ev)
-	if next.Phase != l.Phase && (!next.Running() || next.Phase == LoopConfirm) {
+	// 已经暂停着、原因却变了的也要说：本来会自己接着走，现在要等用户了。
+	if (next.Phase != l.Phase || next.Detail != l.Detail) && (!next.Running() || next.Phase == LoopConfirm) {
 		_, _ = m.Notify(s.ID, "审查", next.Detail)
 	}
 	return next.Phase != LoopDone
@@ -349,7 +352,7 @@ func (m *WorkspaceManager) observeReview(s *Workspace, l reviewState) (ev review
 		return reviewEvent{kind: reviewStop, detail: "审查方的终端已经关了"}, true
 	}
 	phase := l.Phase
-	if l.PausedIdle { // 没动静只是猜的，还要留意结果
+	if l.PausedIdle { // 暂停只是猜的，还要留意结果，该发的也照样发
 		phase = l.PausedFrom
 	}
 	if phase != LoopReviewing && phase != LoopFixing {
@@ -365,7 +368,9 @@ func (m *WorkspaceManager) observeReview(s *Workspace, l reviewState) (ev review
 	}
 	if l.SentAt.IsZero() {
 		if st, reason := s.DetectTerminalState(turn); l.busy(st, reason) {
-			return ev, false
+			// 等用户确认时不算：那已经列在「等你处理」里了。
+			stuck := st != AgentStateBlocked && l.Phase != LoopPaused && time.Since(l.WaitSince) >= m.reviewWait
+			return reviewEvent{kind: reviewStuck}, stuck
 		}
 		if phase == LoopFixing {
 			return m.askAuthor(s, l)
@@ -392,9 +397,16 @@ func (m *WorkspaceManager) observeReview(s *Workspace, l reviewState) (ev review
 //
 // 按 Esc 打断没有 hook，状态会停在 working 好几分钟。因为没动静暂停时已经认定它停了，
 // 所以比那一刻更早的 working 依据不算数，否则点了「继续」也发不出去。之后新报的 working
-// 是它又接了别的活；看输出猜的依据时间总是现在，还在出输出也算忙。
+// 是它又接了别的活。看最近的输出猜的，依据时间总是现在，所以也算忙；但 hook 报的状态还有效时
+// 只看 hook，这时有没有输出都不影响。
 func (l reviewState) busy(st string, reason StateReason) bool {
-	return st == AgentStateBlocked || st == AgentStateWorking && !reason.At.Before(l.SilentAt)
+	return st == AgentStateBlocked || agentWorking(st, reason) && !reason.At.Before(l.SilentAt)
+}
+
+// agentWorking 报告跑着 Agent 的终端是不是真的在干活。前台有别的进程、有命令正在执行都不算：
+// Agent 里总有别的进程（MCP 服务也是），在 Shell 里手动启动的 Agent 自己就是那条正在执行的命令。
+func agentWorking(st string, reason StateReason) bool {
+	return st == AgentStateWorking && reason.Source != "process" && reason.Source != "osc133"
 }
 
 func terminalExited(t *WorkspaceTerminal) bool {
@@ -486,10 +498,15 @@ func (s *Workspace) mutesNotify(t *WorkspaceTerminal, state string) bool {
 // restoredReview 是 daemon 重新启动后循环的状态。adopted 表示两边的进程都接了回来（升级交接），
 // 接着走就行；否则进程是新的，正在做的那一步丢了，先暂停。
 func restoredReview(l *reviewState, adopted bool) *reviewState {
-	if l == nil || adopted {
-		return l
+	if l == nil {
+		return nil
 	}
-	next := l.next(reviewEvent{kind: reviewInterrupt, detail: "后台服务重启过"})
+	next := *l
+	if !adopted {
+		next = l.next(reviewEvent{kind: reviewInterrupt, detail: "后台服务重启过"})
+	} else if next.waiting() { // 旧版本没有记，交接的那段时间也不该算在内
+		next.WaitSince = time.Now()
+	}
 	return &next
 }
 

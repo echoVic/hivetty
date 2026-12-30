@@ -447,6 +447,7 @@ var English = map[string]string{
 
 	// ── 审查循环 ──
 	"%s 停了一阵，没有交出结果":    "%s went quiet without finishing",
+	"%s 一直在忙，等它停下来再发":   "%s has been busy for a while. The message goes out once it stops",
 	"审查方两次都没有按格式回答":     "The reviewer missed the required format twice",
 	"审查期间代码变了，意见的行号对不上": "The code changed during the review, so the line numbers no longer match",
 	"审查通过":           "Review passed",

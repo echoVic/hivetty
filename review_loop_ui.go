@@ -102,7 +102,10 @@ func (a *app) reviewBlocker(sid string) string {
 	case "blocked":
 		return trDaemon("作者在等你确认，处理完再开始")
 	case "working":
-		return trDaemon("作者正在干活，停下来再开始")
+		// Agent 里总有别的进程，手动启动的 Agent 自己就是正在执行的命令，这两种依据说明不了它在干活。
+		if src := main.StateReason.Source; src != "process" && src != "osc133" {
+			return trDaemon("作者正在干活，停下来再开始")
+		}
 	}
 	// Diff 可能是改代码之前取的，还要工作区上现在的改动数也是 0。
 	if d := a.diffMap[sid]; d != nil && d.Err == "" && len(d.Files) == 0 && ws.DiffFiles == 0 {

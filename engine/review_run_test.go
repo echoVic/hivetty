@@ -41,13 +41,19 @@ type loopTest struct {
 // newLoopTest 准备一个 Claude 写了改动、停下来等着的工作区。
 func newLoopTest(t *testing.T) *loopTest {
 	t.Helper()
+	return newLoopTestWith(t, fakeReviewAgent(t, "claude"), fakeReviewAgent(t, "codex"))
+}
+
+// newLoopTestWith 用给定的作者和审查方，其余和 newLoopTest 一样。
+func newLoopTestWith(t *testing.T, author, reviewer Agent) *loopTest {
+	t.Helper()
 	repo := newGitRepoForSessions(t)
 	repo, _ = filepath.EvalSymlinks(repo)
-	m, w := reviewWorkspace(t, repo, "claude", fakeReviewAgent(t, "claude"), fakeReviewAgent(t, "codex"))
+	m, w := reviewWorkspace(t, repo, author.Name, author, reviewer)
 	m.reviewTick = 30 * time.Millisecond
 	lt := &loopTest{t: t, m: m, w: w, repo: repo}
 	lt.waitOutput(MainTerminalID, "ARGS<")
-	waitFor(t, 5*time.Second, "认出主终端里的 Agent", func() bool { return w.mainAgent() == "claude" })
+	waitFor(t, 5*time.Second, "认出主终端里的 Agent", func() bool { return w.mainAgent() == author.Name })
 	lt.edit("a.go", "package a\n")
 	lt.reply(MainTerminalID, "写好了 a.go")
 	return lt
@@ -118,6 +124,91 @@ func (lt *loopTest) notified() (string, int) {
 func (lt *loopTest) waitNotified(want string) {
 	lt.t.Helper()
 	waitFor(lt.t, 5*time.Second, "通知 "+want, func() bool { body, _ := lt.notified(); return body == want })
+}
+
+// noisyClaude 是带着一个 MCP 子进程的假 Claude；busy 文件在的时候一直有输出。
+func noisyClaude(t *testing.T) (ag Agent, busy string) {
+	t.Helper()
+	dir := t.TempDir()
+	bin, busy := filepath.Join(dir, "claude"), filepath.Join(dir, "busy")
+	writeExecutableScript(t, bin, `#!/bin/bash
+stty raw -echo
+printf 'ARGS<%s>\r\n' "$*"
+while :; do [ ! -e "`+busy+`" ] || printf .; sleep 0.2; done &
+(exec -a mcp-server-demo sleep 300) &
+exec -a claude cat
+`)
+	return Agent{Name: "claude", Bin: bin}, busy
+}
+
+// waitState 等主终端的状态变成 state，依据是 source。先在输入框里打一个字，让 hook 报的「做完了」不再作数。
+func (lt *loopTest) waitState(state, source string) {
+	lt.t.Helper()
+	if _, err := lt.w.PTY().Write([]byte("x")); err != nil {
+		lt.t.Fatal(err)
+	}
+	waitFor(lt.t, 15*time.Second, state+" 依据 "+source, func() bool {
+		lt.w.Info() // 顺便认一遍前台进程
+		st, reason := lt.w.DetectTerminalState(lt.w.main())
+		return st == state && reason.Source == source
+	})
+}
+
+// Agent 里面总有前台进程（MCP 服务也是），不能因此一直等着不发。
+func TestReviewLoopIgnoresChildProcesses(t *testing.T) {
+	claude, _ := noisyClaude(t)
+	lt := newLoopTestWith(t, claude, fakeReviewAgent(t, "codex"))
+	lt.waitState(AgentStateWorking, "process")
+	l := lt.start(ReviewLoopRequest{})
+	lt.findings(l.ReviewerTID, must1)
+	lt.waitOutput(MainTerminalID, "会崩溃")
+}
+
+// 作者一直停不下来时要告诉用户，它停下来以后消息自己发出去。
+func TestReviewLoopPausesWhenAuthorStaysBusy(t *testing.T) {
+	claude, busy := noisyClaude(t)
+	lt := newLoopTestWith(t, claude, fakeReviewAgent(t, "codex"))
+	lt.m.reviewWait = time.Second
+	l := lt.start(ReviewLoopRequest{})
+	writeFile(t, busy, "")
+	lt.waitState(AgentStateWorking, "heuristic")
+	if _, err := lt.m.ClearUnread(lt.w.ID); err != nil {
+		t.Fatal(err)
+	}
+	lt.findings(l.ReviewerTID, must1)
+	const why = "Claude Code 一直在忙，等它停下来再发"
+	if got := lt.waitPhase(LoopPaused); got.Detail != why {
+		t.Errorf("暂停的原因: %q", got.Detail)
+	}
+	lt.waitNotified(why)
+	time.Sleep(time.Second)
+	if strings.Contains(lt.output(MainTerminalID), "会崩溃") {
+		t.Error("作者在忙，不该发")
+	}
+	if err := os.Remove(busy); err != nil {
+		t.Fatal(err)
+	}
+	lt.waitOutput(MainTerminalID, "会崩溃")
+	lt.waitPhase(LoopFixing)
+	if body, n := lt.notified(); body != why || n != 1 {
+		t.Errorf("只通知一次: %q，共 %d 条", body, n)
+	}
+}
+
+// 作者在等用户确认时已经列在「等你处理」里，等多久都不暂停。
+func TestReviewLoopDoesNotPauseWhileAuthorIsBlocked(t *testing.T) {
+	lt := newLoopTest(t)
+	lt.m.reviewWait = 200 * time.Millisecond
+	l := lt.start(ReviewLoopRequest{})
+	lt.hook(HookEvent{TerminalID: MainTerminalID, State: AgentStateBlocked, Detail: "等待权限确认"})
+	lt.findings(l.ReviewerTID, must1)
+	lt.waitPhase(LoopFixing)
+	time.Sleep(time.Second)
+	if got := lt.w.ReviewLoop(); got.Phase != LoopFixing {
+		t.Fatalf("等用户确认时不该暂停: %+v", got)
+	}
+	lt.reply(MainTerminalID, "确认过了")
+	lt.waitOutput(MainTerminalID, "会崩溃")
 }
 
 func TestReviewLoopPassesInOneRound(t *testing.T) {

@@ -7,6 +7,7 @@
     "%q → %q %v，应为 %q": "%q → %q %v, want %q",
     "%q 不是绝对路径": "%q is not an absolute path",
     "%q 应不合法": "%q should be invalid",
+    "%s 一直在忙，等它停下来再发": "%s has been busy for a while. The message goes out once it stops",
     "%s 上传得不对": "%s was uploaded incorrectly",
     "%s 上没有 gh，请先在上面安装并运行 gh auth login": "gh is not installed on %s. Install it there and run gh auth login",
     "%s 上没有 ~/.claude 或 ~/.codex，请先在上面运行一次 Claude Code 或 Codex": "%s has no ~/.claude or ~/.codex. Run Claude Code or Codex there once first",

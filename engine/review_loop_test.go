@@ -28,6 +28,7 @@ func TestReviewLoopSteps(t *testing.T) {
 	fixed := reviewEvent{kind: reviewAuthorDone, at: at, reply: "改了", changed: true}
 	refused := reviewEvent{kind: reviewAuthorDone, at: at, reply: "不该改"}
 	silent := reviewEvent{kind: reviewSilent, at: at}
+	stuck := reviewEvent{kind: reviewStuck, at: at}
 	cont := reviewEvent{kind: reviewContinue, at: at}
 	restarted := reviewEvent{kind: reviewInterrupt, at: at, detail: "主终端重启过"}
 	stop := reviewEvent{kind: reviewStop, at: at, detail: "已停止"}
@@ -60,6 +61,13 @@ func TestReviewLoopSteps(t *testing.T) {
 		{"没动静之后又交了结果", 3, false, []reviewEvent{sent, silent, answer()}, LoopDone, LoopPassed, "审查通过", 1, false},
 		{"作者没动静", 3, false, []reviewEvent{sent, answer(must1), sentAuthor, silent}, LoopPaused, "", "Claude Code 停了一阵，没有交出结果", 1, false},
 		{"作者没动静，继续就重发", 3, false, []reviewEvent{sent, answer(must1), sentAuthor, silent, cont}, LoopFixing, "", "", 1, true},
+		{"发给作者的意见一直发不出去", 3, false, []reviewEvent{sent, answer(must1), stuck}, LoopPaused, "", "Claude Code 一直在忙，等它停下来再发", 1, false},
+		{"请人复审一直发不出去", 3, false, []reviewEvent{sent, answer(must1), sentAuthor, fixed, stuck}, LoopPaused, "", "Codex 一直在忙，等它停下来再发", 2, false},
+		{"一直在忙，停下来就发出去了", 3, false, []reviewEvent{sent, answer(must1), stuck, sentAuthor}, LoopFixing, "", "", 1, false},
+		{"一直在忙，点了继续接着等", 3, false, []reviewEvent{sent, answer(must1), stuck, cont}, LoopFixing, "", "", 1, true},
+		{"一直在忙时重启过，不再自己发", 3, false, []reviewEvent{sent, answer(must1), stuck, restarted, sentAuthor}, LoopPaused, "", "主终端重启过", 1, false},
+		{"已经暂停了就不换原因", 3, false, []reviewEvent{sent, answer(must1), stuck, stuck, silent}, LoopPaused, "", "Claude Code 一直在忙，等它停下来再发", 1, false},
+		{"发出去以后不算在等", 3, false, []reviewEvent{sent, stuck}, LoopReviewing, "", "", 1, false},
 		{"重启后暂停，迟到的结果不算", 3, false, []reviewEvent{sent, restarted, answer()}, LoopPaused, "", "主终端重启过", 1, false},
 		{"先给用户看", 3, true, []reviewEvent{sent, answer(must1)}, LoopConfirm, "", "第 1 轮有 1 个必须改的问题，看过再发给作者", 1, false},
 		{"等用户看时重启不受影响", 3, true, []reviewEvent{sent, answer(must1), restarted}, LoopConfirm, "", "第 1 轮有 1 个必须改的问题，看过再发给作者", 1, false},
@@ -114,5 +122,75 @@ func TestReviewLoopRemembersSilence(t *testing.T) {
 	late := paused.next(reviewEvent{kind: reviewAnswered, at: at, findings: []ReviewFinding{must1}})
 	if late.Phase != LoopFixing || !late.SilentAt.IsZero() {
 		t.Errorf("结果来了就清掉: %s %v", late.Phase, late.SilentAt)
+	}
+}
+
+// 每次轮到发消息时记下从什么时候开始等的，发出去就清掉，点「继续」重新算。
+func TestReviewLoopRemembersWait(t *testing.T) {
+	at := time.Now()
+	n := 0
+	step := func(l reviewState, ev reviewEvent) (reviewState, time.Time) {
+		n++
+		ev.at = at.Add(time.Duration(n) * time.Minute)
+		return l.next(ev), ev.at
+	}
+	l := newLoop(3, false)
+	check := func(what string, want time.Time) {
+		t.Helper()
+		if !l.WaitSince.Equal(want) {
+			t.Errorf("%s: %v，应为 %v", what, l.WaitSince, want)
+		}
+	}
+	var now time.Time
+	l, _ = step(l, reviewEvent{kind: reviewSent})
+	check("发出去了，没有在等", time.Time{})
+	l, now = step(l, reviewEvent{kind: reviewUnreadable})
+	check("让审查方重答", now)
+	l, _ = step(l, reviewEvent{kind: reviewSent})
+	check("重答的话发出去了", time.Time{})
+	l, now = step(l, reviewEvent{kind: reviewAnswered, findings: []ReviewFinding{must1}})
+	check("意见要发给作者", now)
+	silentAt := at.Add(-time.Hour)
+	l.SilentAt = silentAt
+	l, _ = step(l, reviewEvent{kind: reviewStuck})
+	check("等太久暂停了", time.Time{})
+	if !l.PausedIdle || !l.SilentAt.Equal(silentAt) {
+		t.Errorf("还要自己发，SilentAt 不动: %v %v", l.PausedIdle, l.SilentAt)
+	}
+	l, now = step(l, reviewEvent{kind: reviewContinue})
+	check("点了继续，重新算", now)
+	l, _ = step(l, reviewEvent{kind: reviewSent})
+	check("意见发出去了", time.Time{})
+	l, now = step(l, reviewEvent{kind: reviewAuthorDone, reply: "改了", changed: true})
+	check("请人复审", now)
+
+	c := newLoop(3, true).next(reviewEvent{kind: reviewSent, at: at}).next(reviewEvent{kind: reviewAnswered, at: at, findings: []ReviewFinding{must1}})
+	if !c.WaitSince.IsZero() {
+		t.Errorf("等用户看意见时没有消息要发: %v", c.WaitSince)
+	}
+	if c = c.next(reviewEvent{kind: reviewSend, at: at.Add(time.Hour), findings: []ReviewFinding{must1}}); !c.WaitSince.Equal(at.Add(time.Hour)) {
+		t.Errorf("用户看完要发给作者: %v", c.WaitSince)
+	}
+}
+
+// 旧版本的状态没有记开始等的时间，daemon 停着的那段也不算在内，都从接回来时算起。
+func TestRestoredReviewStartsWaitingAgain(t *testing.T) {
+	waiting := newLoop(3, false)
+	waiting.Phase = LoopFixing
+	for name, since := range map[string]time.Time{"没有记": {}, "记的是升级前": time.Now().Add(-time.Hour)} {
+		l := waiting
+		l.WaitSince = since
+		got := restoredReview(&l, true)
+		if got.Phase != LoopFixing || time.Since(got.WaitSince) > time.Minute {
+			t.Errorf("%s: %s %v", name, got.Phase, got.WaitSince)
+		}
+		if !l.WaitSince.Equal(since) {
+			t.Errorf("%s: 旧的那份被改了", name)
+		}
+	}
+	sent := waiting
+	sent.SentAt = time.Now()
+	if got := restoredReview(&sent, true); !got.WaitSince.IsZero() {
+		t.Errorf("已经发出去了: %v", got.WaitSince)
 	}
 }
