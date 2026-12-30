@@ -213,6 +213,8 @@ func (ht *HandoffTerminal) applyTo(t *WorkspaceTerminal) {
 	if ht.LastState != "" {
 		t.lastState = ht.LastState
 	}
+	// 旧 daemon 不交这个时间。留零的话，闲着的终端看上去已经闲了很久，审查循环会马上暂停。
+	t.stateSince = time.Now()
 	if ht.DevID != "" {
 		t.Role, t.DevID = TerminalRoleDev, ht.DevID
 	}

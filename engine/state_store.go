@@ -260,6 +260,7 @@ func (m *WorkspaceManager) Restore() (int, error) {
 // 交接里有的终端直接接回仍在运行的进程，其余的照常重新启动。
 func (m *WorkspaceManager) restoreState(st PersistedDaemonState, adopt *adoption) (int, error) {
 	restored := 0
+	var looped []*Workspace
 	for _, pw := range st.Workspaces {
 		if strings.TrimSpace(pw.ID) == "" || !isDirUsable(pw.Dir) {
 			continue
@@ -515,11 +516,15 @@ func (m *WorkspaceManager) restoreState(st PersistedDaemonState, adopt *adoption
 			go m.superviseLaunch(w, w.main().PTY) // 交接时还没启动完的接着跟
 		}
 		if w.review != nil {
-			m.superviseReview(w, w.review.ID)
+			looped = append(looped, w)
 		}
 		restored++
 	}
 
+	// 全部恢复完才开始跟循环：它走一步就存盘，早了会把还没恢复的工作区从状态文件里丢掉。
+	for _, w := range looped {
+		m.superviseReview(w, w.review.ID)
+	}
 	if restored > 0 {
 		m.ensureWatcher()
 	}

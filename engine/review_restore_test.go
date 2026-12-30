@@ -1,7 +1,10 @@
 package engine
 
 import (
+	"encoding/json"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -135,5 +138,149 @@ func TestReviewerTerminalIsMarkedWhenFirstSaved(t *testing.T) {
 	lt.restart(lt.m.agents["claude"], lt.m.agents["codex"])
 	if _, err := lt.w.Terminal(term.ID); err == nil {
 		t.Errorf("没记下循环的审查方不该恢复: %s", lt.output(term.ID))
+	}
+}
+
+// handOff 用交接内容起一个新的 daemon，换掉 lt 里的。
+func (lt *loopTest) handOff(h *DaemonHandoff, adopted int) {
+	lt.t.Helper()
+	next := newWorkspaceTestManager(lt.t, lt.repo, lt.m.agents["claude"], lt.m.agents["codex"])
+	next.reviewTick = lt.m.reviewTick
+	if _, n, err := next.RestoreHandoff(h); err != nil || n != adopted {
+		lt.t.Fatalf("接回 %d 个终端，应为 %d: %v", n, adopted, err)
+	}
+	lt.adopt(next)
+}
+
+// 恢复到一半时不能开始跟循环：它一走就存盘，还没恢复的工作区就从状态文件里没了。
+func TestRestoredReviewLoopDoesNotDropLaterWorkspaces(t *testing.T) {
+	lt := newLoopTest(t)
+	path := filepath.Join(t.TempDir(), "state.json")
+	lt.m.SetStatePath(path)
+	l := lt.start(ReviewLoopRequest{})
+	want := []string{lt.w.ID}
+	for _, name := range []string{"b", "c", "d"} {
+		w, err := lt.m.Create(CreateWorkspaceRequest{Name: name, Agent: "cat", Kind: WorkspaceKindLocal, Dir: plainDir(t, name)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, w.ID)
+	}
+	claude := lt.m.agents["claude"]
+	lt.m.CloseAll()
+	next := newWorkspaceTestManager(t, lt.repo, claude, fakeCodex(t, codexFake{sandbox: "exit 1"}))
+	next.SetStatePath(path)
+	if n, err := next.Restore(); err != nil || n != len(want) {
+		t.Fatalf("恢复了 %d 个工作区: %v", n, err)
+	}
+	lt.adopt(next)
+	if _, err := lt.w.Terminal(l.ReviewerTID); err == nil {
+		t.Fatal("审查方不该恢复")
+	}
+	var saved []string
+	waitFor(t, 5*time.Second, "停止的循环存盘", func() bool {
+		var st PersistedDaemonState
+		raw, err := os.ReadFile(path)
+		if err != nil || json.Unmarshal(raw, &st) != nil {
+			return false
+		}
+		saved = nil
+		stopped := false
+		for _, w := range st.Workspaces {
+			saved = append(saved, w.ID)
+			stopped = stopped || w.Review != nil && w.Review.Phase == LoopDone
+		}
+		return stopped
+	})
+	slices.Sort(saved)
+	slices.Sort(want)
+	if !slices.Equal(saved, want) {
+		t.Errorf("状态文件里的工作区 %v，应为 %v", saved, want)
+	}
+}
+
+// 交接开始以后旧 daemon 不能再走循环，不然新旧两边各发一遍。
+func TestFrozenReviewLoopDoesNotMove(t *testing.T) {
+	lt := newLoopTest(t)
+	l := lt.start(ReviewLoopRequest{})
+	if _, err := lt.m.PrepareHandoff(); err != nil {
+		t.Fatal(err)
+	}
+	defer lt.m.AbortHandoff()
+	sent := lt.w.main().PTY.LastInputAt()
+	lt.findings(l.ReviewerTID, must1)
+	time.Sleep(10 * lt.m.reviewTick)
+	if got := lt.w.ReviewLoop(); got.Phase != LoopReviewing {
+		t.Errorf("交接时不该往下走: %+v", got)
+	}
+	if at := lt.w.main().PTY.LastInputAt(); !at.Equal(sent) {
+		t.Error("交接时不该给作者发消息")
+	}
+}
+
+// 交接要等正在走的那一步走完再记状态。
+func TestHandoffWaitsForReviewStep(t *testing.T) {
+	lt := newLoopTest(t)
+	lt.start(ReviewLoopRequest{})
+	lt.w.reviewMu.Lock() // 假装正在走一步
+	done := make(chan *DaemonHandoff, 1)
+	go func() {
+		h, err := lt.m.PrepareHandoff()
+		if err != nil {
+			t.Error(err)
+		}
+		done <- h
+	}()
+	time.Sleep(300 * time.Millisecond)
+	lt.m.advanceReview(lt.w, *lt.w.reviewSnapshot(), reviewEvent{kind: reviewStop})
+	lt.w.reviewMu.Unlock()
+	h := <-done
+	defer lt.m.AbortHandoff()
+	if h == nil {
+		t.Fatal("没有交接内容")
+	}
+	if got := h.State.Workspaces[0].Review.Phase; got != LoopDone {
+		t.Errorf("交接内容里是走之前的状态: %s", got)
+	}
+}
+
+// 只接回来一边时，另一边是新进程，正在做的那一步丢了。
+func TestReviewLoopPausesWhenOnlyOneSideIsAdopted(t *testing.T) {
+	for name, drop := range map[string]bool{"丢了作者": true, "丢了审查方": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			lt := newLoopTest(t)
+			lt.start(ReviewLoopRequest{})
+			h, err := lt.m.PrepareHandoff()
+			if err != nil {
+				t.Fatal(err)
+			}
+			h = crossExec(t, h)
+			h.Terminals = slices.DeleteFunc(h.Terminals, func(ht HandoffTerminal) bool { return (ht.TID == MainTerminalID) == drop })
+			lt.handOff(h, 1)
+			if got := lt.w.ReviewLoop(); got.Phase != LoopPaused || got.Detail != "后台服务重启过" {
+				t.Errorf("应该暂停: %+v", got)
+			}
+		})
+	}
+}
+
+// 审了很久、正安静着的循环，不能一升级就被当成停住了。
+func TestQuietReviewIsNotPausedByUpgrade(t *testing.T) {
+	lt := newLoopTest(t)
+	lt.start(ReviewLoopRequest{})
+	h, err := lt.m.PrepareHandoff()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h = crossExec(t, h)
+	h.State.Workspaces[0].Review.SentAt = time.Now().Add(-3 * time.Minute)
+	for i := range h.Terminals { // 几秒没有输出，看上去是闲着，但还没到算停住的时间
+		h.Terminals[i].Session.LastOutputAt = time.Now().Add(-10 * time.Second)
+	}
+	lt.handOff(h, 2)
+	time.Sleep(10 * lt.m.reviewTick)
+	if got := lt.w.ReviewLoop(); got.Phase != LoopReviewing {
+		t.Errorf("升级不该让循环暂停: %+v", got)
 	}
 }
