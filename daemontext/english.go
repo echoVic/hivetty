@@ -480,6 +480,7 @@ var English = map[string]string{
 	"已停止":                          "Stopped",
 	"没有正在进行的审查":                    "No review is running",
 	"工作区已归档":                       "Workspace archived",
+	"工作区已合并":                       "Workspace merged",
 	"审查":                           "Review",
 	"审查方的终端已经关了":                   "The reviewer's terminal was closed",
 	"作者的终端已经退出":                    "The author's terminal has exited",

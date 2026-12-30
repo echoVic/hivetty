@@ -511,9 +511,9 @@ func (m *WorkspaceManager) turnSilent(s *Workspace, l reviewState, t *WorkspaceT
 }
 
 // mutesNotify 报告循环进行中这条通知要不要省掉：两边每轮都会「做完了」，全弹出来太吵。
-// 等确认和出错照常通知。调用时要持有 s.mu。
+// 因为没动静暂停时也省掉：结果晚到了会自己接着走。等确认和出错照常通知。调用时要持有 s.mu。
 func (s *Workspace) mutesNotify(t *WorkspaceTerminal, state string) bool {
-	return s.review != nil && s.review.Running() && (t.ID == MainTerminalID || t.ID == s.review.ReviewerTID) &&
+	return s.review != nil && (s.review.Running() || s.review.PausedIdle) && (t.ID == MainTerminalID || t.ID == s.review.ReviewerTID) &&
 		(state == AgentStateDone || state == AgentStateIdle)
 }
 

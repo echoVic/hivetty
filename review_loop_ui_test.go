@@ -650,4 +650,10 @@ func TestReviewStopNotifies(t *testing.T) {
 	// 见过但还没有通知的工作区，第一条审查通知照样弹。
 	a.workspaces[1].LastNotify = &client.WorkspaceNotification{Title: "审查", Body: "审查方的终端已经关了", At: time.Unix(400, 0)}
 	poll(1)
+
+	// 界面开着时才出现的工作区，带来的审查通知是早先的，不弹。
+	added := a.workspaces[0]
+	added.ID, added.LastNotify = "s-new", &client.WorkspaceNotification{Title: "审查", Body: "审查通过", At: time.Unix(500, 0)}
+	a.workspaces = append(a.workspaces, added)
+	poll(0)
 }

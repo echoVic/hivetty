@@ -2299,6 +2299,7 @@ func (m *WorkspaceManager) Merge(wid string) (string, error) {
 	s.cachedDiffAt = time.Time{}
 	s.mu.Unlock()
 	m.saveStateBestEffort()
+	m.endReview(s, "工作区已合并") // 合并过的改动不用再审，也不能接着往里发意见
 	m.PublishEvent(Event{
 		Type:        EventMergeCompleted,
 		WorkspaceID: s.ID,

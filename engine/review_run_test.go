@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -351,9 +352,54 @@ func TestReviewLoopWaitsForConfirmationButNotForever(t *testing.T) {
 	if got := lt.waitPhase(LoopPaused); got.Detail != "Codex 停了一阵，没有交出结果" {
 		t.Errorf("暂停的原因: %q", got.Detail)
 	}
+	lt.waitNotified("Codex 停了一阵，没有交出结果")
+	_, before := lt.notified()
 	lt.findings(l.ReviewerTID)
 	if got := lt.waitPhase(LoopDone); got.Result != LoopPassed {
 		t.Errorf("结果来了就接着走: %+v", got)
+	}
+	lt.waitNotified("审查通过")
+	if _, n := lt.notified(); n != before+1 {
+		t.Errorf("晚到的结果只通知「审查通过」，不另说做完了: 多了 %d 条", n-before)
+	}
+}
+
+// 合并以后工作区里的改动不再有人看，循环不能接着往里发意见。
+func TestMergeEndsReviewLoop(t *testing.T) {
+	repo := newGitRepoForSessions(t)
+	m := newWorkspaceTestManager(t, repo, fakeReviewAgent(t, "claude"), fakeReviewAgent(t, "codex"))
+	m.reviewTick = 30 * time.Millisecond
+	w, err := m.Create(CreateWorkspaceRequest{Name: "W", Agent: "claude", Kind: WorkspaceKindWorktree})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lt := &loopTest{t: t, m: m, w: w, repo: w.Dir}
+	waitFor(t, 5*time.Second, "认出主终端里的 Agent", func() bool { return w.mainAgent() == "claude" })
+	lt.edit("a.go", "package a\n")
+	lt.reply(MainTerminalID, "写好了 a.go")
+	l := lt.start(ReviewLoopRequest{})
+	if _, err := m.Merge(w.ID); !errors.Is(err, ErrNotApproved) {
+		t.Fatalf("还没通过应拒绝合并: %v", err)
+	}
+	if got := w.ReviewLoop(); got.Phase != LoopReviewing {
+		t.Fatalf("没有合并成，循环照常: %+v", got)
+	}
+	if _, err := m.SetReview(w.ID, "approve", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Merge(w.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.ReviewLoop(); got.Phase != LoopDone || got.Result != LoopStopped || got.Detail != "工作区已合并" {
+		t.Fatalf("合并后循环应该结束: %+v", got)
+	}
+	if got := w.Info().ReviewState; got != ReviewMerged {
+		t.Errorf("评审状态 %s", got)
+	}
+	lt.findings(l.ReviewerTID, must1)
+	time.Sleep(10 * m.reviewTick)
+	if out := lt.output(MainTerminalID); strings.Contains(out, "会崩溃") {
+		t.Errorf("合并后还把意见发给了作者: %s", out)
 	}
 }
 

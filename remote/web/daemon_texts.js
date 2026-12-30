@@ -242,6 +242,7 @@
     "工作区不存在": "Workspace not found",
     "工作区不存在或已归档": "The workspace doesn't exist or has been archived",
     "工作区名称不能为空": "The workspace name can't be empty",
+    "工作区已合并": "Workspace merged",
     "工作区已合并，没有改动可审": "The workspace is merged, so there are no changes to review",
     "工作区已合并，请重新开始一轮工作后再评审": "The workspace has been merged; start a new round of work before reviewing it",
     "工作区已归档": "Workspace archived",
