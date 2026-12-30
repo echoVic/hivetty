@@ -1,6 +1,9 @@
 package engine
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,11 +37,13 @@ func TestHooksFromClosedTerminalAreDropped(t *testing.T) {
 	}
 }
 
+// codexTitleTurn 是 Codex 给新会话取标题的那一轮，和用户发起的一样带着 client。
+const codexTitleTurn = `{"type":"agent-turn-complete","client":"codex-tui","thread-id":"thread-title","input-messages":["Generate a concise, single-line task title for the following request."],"last-assistant-message":"{\"title\":\"Review the patch\"}"}`
+
 // Codex 开新会话时另起一个线程给它取标题，那个线程答完也会触发 notify。
 func TestCodexTitleTurnIsIgnored(t *testing.T) {
 	t.Setenv("CODEX_HOME", t.TempDir())
-	title := `{"type":"agent-turn-complete","thread-id":"thread-title","input-messages":["Generate a concise, single-line task title for the following request."],"last-assistant-message":"{\"title\":\"Review the patch\"}"}`
-	if ev := ParseCodexHookPayload(title, nil); ev.State != "" || ev.SessionID != "" || ev.Notify || ev.FullMessage != "" {
+	if ev := ParseCodexHookPayload(codexTitleTurn, nil); ev.State != "" || ev.SessionID != "" || ev.Notify || ev.FullMessage != "" {
 		t.Errorf("取标题的那一轮应该忽略: %+v", ev)
 	}
 	for name, raw := range map[string]string{
@@ -54,8 +59,9 @@ func TestCodexTitleTurnIsIgnored(t *testing.T) {
 
 // 会话文件第一行里说明会话来源的部分。
 const (
-	codexUserSource  = `"thread_source":"user","source":"cli"`
-	codexChildSource = `"thread_source":"subagent","source":{"subagent":{"thread_spawn":{"parent_thread_id":"main-thread","depth":1}}}`
+	codexUserSource   = `"thread_source":"user","source":"cli"`
+	codexChildSource  = `"thread_source":"subagent","source":{"subagent":{"thread_spawn":{"parent_thread_id":"main-thread","depth":1}}}`
+	codexReviewSource = `"thread_source":"subagent","source":{"subagent":"review"}`
 )
 
 // codexMeta 是会话文件的第一行。真的有 20 到 30 KB，大部分是给模型的说明。
@@ -74,33 +80,44 @@ func writeCodexSession(t *testing.T, home, thread, content string) {
 }
 
 // Codex 的子 agent 答完也会触发 notify，要靠它的会话文件认出来：它收到的话可能和主会话的一样，也可能是空的。
-func TestCodexSubAgentTurnIsIgnored(t *testing.T) {
+func TestCodexTurnEndDependsOnWhoStartedIt(t *testing.T) {
 	const (
 		thread    = "019a5b1c-7d2e-7f00-8a3b-4c5d6e7f8091"
-		inherited = `["写 a.go","审查意见：第 1 条"]`
+		inherited = `"input-messages":["写 a.go","审查意见：第 1 条"]`
 	)
-	child := codexMeta(codexChildSource)
+	child, ignored := codexMeta(codexChildSource), HookEvent{Agent: "codex"}
+	reported := func(session string) HookEvent {
+		return HookEvent{Agent: "codex", SessionID: session, State: AgentStateDone, Detail: "Task completed",
+			Notify: true, Title: "Codex", Body: "用到三处", TurnEnd: true, FullMessage: "用到三处"}
+	}
 	for name, c := range map[string]struct {
-		thread, input, session string // session 空表示没有会话文件
-		ignored                bool
+		thread, fields, session string // session 空表示没有会话文件
+		want                    HookEvent
 	}{
-		"带着主会话的话":           {thread, inherited, child, true},
-		"没带输入":              {thread, `[]`, child, true},
-		"只有自己的任务":           {thread, `["看看 a.go 哪里用到"]`, child, true},
-		"只在 source 里写明":     {thread, inherited, codexMeta(`"source":{"subagent":{"thread_spawn":{}}}`), true},
-		"只写了 thread_source": {thread, inherited, codexMeta(`"thread_source":"subagent"`), true},
+		"带着主会话的话":          {thread, inherited, child, ignored},
+		"没带输入":             {thread, `"input-messages":[]`, child, ignored},
+		"只有自己的任务":          {thread, `"input-messages":["看看 a.go 哪里用到"]`, child, ignored},
+		"没写 thread_source": {thread, inherited, codexMeta(`"source":{"subagent":{"thread_spawn":{}}}`), ignored},
+		"client 是 null":    {thread, inherited + `,"client":null`, child, ignored},
+		"client 是空的":       {thread, inherited + `,"client":""`, child, ignored},
 
-		"主会话":        {thread, inherited, codexMeta(codexUserSource) + child, false},
-		"编辑器里的主会话":   {thread, inherited, codexMeta(`"thread_source":"user","source":"vscode"`), false},
-		"旧版本的主会话":    {thread, inherited, codexMeta(`"source":"exec"`), false},
-		"没有会话文件":     {thread, inherited, "", false},
-		"第一行是空的":     {thread, inherited, "\n" + child, false},
-		"第一行断了":      {thread, inherited, `{"type":"session_meta","payload":{"thread_source":"subagent"` + "\n}}\n", false},
-		"第一行太长":      {thread, inherited, codexMeta(`"pad":"` + strings.Repeat("x", 1<<20) + `",` + codexChildSource), false},
-		"第一行是别的":     {thread, inherited, strings.Replace(child, "session_meta", "event_msg", 1), false},
-		"没有会话 ID":    {"", inherited, child, false},
-		"会话 ID 是通配符": {"*", inherited, child, false},
-		"会话 ID 是路径":  {"../x", inherited, child, false},
+		// 用户自己发起的，主会话不会再报；会话 ID 留空，「续接对话」才还是接到主会话。
+		"/review": {thread, inherited, codexMeta(codexReviewSource), reported("")},
+		"别的内置子会话": {thread, inherited, codexMeta(`"source":{"subagent":{"other":"x"}}`), reported("")},
+
+		"用户接着子 agent 的会话说":  {thread, inherited + `,"client":"codex-tui"`, child, reported(thread)},
+		"主会话":               {thread, inherited + `,"client":"codex-tui"`, codexMeta(codexUserSource), reported(thread)},
+		"没带 client 的旧版本":    {thread, inherited, codexMeta(codexUserSource) + child, reported(thread)},
+		"编辑器里的主会话":          {thread, inherited, codexMeta(`"thread_source":"user","source":"vscode"`), reported(thread)},
+		"source 里没写子 agent": {thread, inherited, codexMeta(`"thread_source":"subagent","source":"exec"`), reported(thread)},
+		"没有会话文件":            {thread, inherited, "", reported(thread)},
+		"第一行是空的":            {thread, inherited, "\n" + child, reported(thread)},
+		"第一行断了":             {thread, inherited, `{"type":"session_meta","payload":{"source":{"subagent":{"thread_spawn":{}}}` + "\n}}\n", reported(thread)},
+		"第一行太长":             {thread, inherited, codexMeta(`"pad":"` + strings.Repeat("x", 1<<20) + `",` + codexChildSource), reported(thread)},
+		"第一行是别的":            {thread, inherited, strings.Replace(child, "session_meta", "event_msg", 1), reported(thread)},
+		"没有会话 ID":           {"", inherited, child, reported("")},
+		"会话 ID 是通配符":        {"*", inherited, child, reported("*")},
+		"会话 ID 是路径":         {"../x", inherited, child, reported("../x")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			home := t.TempDir()
@@ -108,15 +125,55 @@ func TestCodexSubAgentTurnIsIgnored(t *testing.T) {
 			if c.session != "" {
 				writeCodexSession(t, home, c.thread, c.session)
 			}
-			want := HookEvent{Agent: "codex"}
-			if !c.ignored {
-				want = HookEvent{Agent: "codex", SessionID: c.thread, State: AgentStateDone, Detail: "Task completed",
-					Notify: true, Title: "Codex", Body: "用到三处", TurnEnd: true, FullMessage: "用到三处"}
-			}
-			if ev := ParseCodexHookPayload(`{"type":"agent-turn-complete","thread-id":"`+c.thread+`","input-messages":`+c.input+`,"last-assistant-message":"用到三处"}`, nil); ev != want {
-				t.Errorf("得到 %+v\n应为 %+v", ev, want)
+			if ev := ParseCodexHookPayload(`{"type":"agent-turn-complete","thread-id":"`+c.thread+`",`+c.fields+`,"last-assistant-message":"用到三处"}`, nil); ev != c.want {
+				t.Errorf("得到 %+v\n应为 %+v", ev, c.want)
 			}
 		})
+	}
+}
+
+// 要忽略的那几轮不发给 daemon：它每收到一次上报，都会从头算终端在现在这个状态多久了。
+func TestHookCommandSkipsIgnoredCodexTurns(t *testing.T) {
+	var got []HookEvent
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		var ev HookEvent
+		if err := json.NewDecoder(r.Body).Decode(&ev); err != nil {
+			t.Error(err)
+		}
+		got = append(got, ev)
+	}))
+	defer srv.Close()
+	home := t.TempDir()
+	writeCodexSession(t, home, "child-thread", codexMeta(codexChildSource))
+	for k, v := range map[string]string{"CODEX_HOME": home, "HIVETTY_ADDR": srv.URL, "HIVETTY_WORKSPACE_ID": "w1", "HIVETTY_TERMINAL_ID": "t1", "HIVETTY_EPOCH": "3"} {
+		t.Setenv(k, v)
+	}
+	// 跑测试时的标准输入可能是一直不关的管道，hook 会等着读完它。
+	null, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer null.Close()
+	defer func(old *os.File) { os.Stdin = old }(os.Stdin)
+	os.Stdin = null
+	for _, c := range []struct {
+		name, payload string
+		posts         int
+	}{
+		{"子 agent", `{"type":"agent-turn-complete","thread-id":"child-thread","last-assistant-message":"用到三处"}`, 0},
+		{"取标题", codexTitleTurn, 0},
+		{"主会话", `{"type":"agent-turn-complete","client":"codex-tui","thread-id":"main-thread","last-assistant-message":"写好了"}`, 1},
+	} {
+		got = nil
+		if err := RunHookCLI([]string{"hook", "codex", c.payload}); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if len(got) != c.posts {
+			t.Fatalf("%s: 应发 %d 次: %+v", c.name, c.posts, got)
+		}
+	}
+	if ev := got[0]; ev.WorkspaceID != "w1" || ev.TerminalID != "t1" || ev.Epoch != 3 || ev.SessionID != "main-thread" || ev.FullMessage != "写好了" {
+		t.Errorf("主会话的上报不对: %+v", ev)
 	}
 }
 

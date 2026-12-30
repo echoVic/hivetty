@@ -243,12 +243,12 @@ var codexThreadID = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
 // maxCodexSessionHead 是会话文件的第一行最多读多少，平常有 20 到 30 KB。
 const maxCodexSessionHead = 1 << 20
 
-// isCodexSubAgent 报告 thread 是不是 Codex 的子 agent。子 agent 答完也会触发 notify，这时主会话还在干活。
+// codexSubAgent 返回 Codex 会话文件的第一行里 source.subagent 写了什么：主会话没有这一项；Codex 派出去的
+// 子 agent 是带 thread_spawn 的对象，/review 是 "review"。找不到文件或看不懂时也是 nil。
 // 不能靠这一轮的内容分辨：子 agent 收到的话里可能有主会话的全部消息，也可能什么都没有。
-// 所以看它的会话文件，第一行写着会话是谁开的。找不到或看不懂时不算，照常上报。
-func isCodexSubAgent(thread string) bool {
+func codexSubAgent(thread string) any {
 	if !codexThreadID.MatchString(thread) {
-		return false
+		return nil
 	}
 	// Codex 启动 notify 时会带上自己的环境变量，设了 CODEX_HOME 就一定看得到。
 	home := os.Getenv("CODEX_HOME")
@@ -258,11 +258,11 @@ func isCodexSubAgent(thread string) bool {
 	sessions := os.DirFS(filepath.Join(home, "sessions")) // 路径里的特殊字符不会当成通配符
 	files, err := fs.Glob(sessions, "*/*/*/rollout-*-"+thread+".jsonl")
 	if err != nil || len(files) == 0 {
-		return false
+		return nil
 	}
 	f, err := sessions.Open(files[0])
 	if err != nil {
-		return false
+		return nil
 	}
 	defer f.Close()
 	// 没读到换行也不要紧：不完整的 JSON 下面解析不了。
@@ -270,16 +270,14 @@ func isCodexSubAgent(thread string) bool {
 	var head struct {
 		Type    string `json:"type"`
 		Payload struct {
-			ThreadSource string `json:"thread_source"`
-			Source       any    `json:"source"` // 主会话是字符串，子 agent 是对象
+			Source any `json:"source"` // 主会话是字符串，如 "cli"
 		} `json:"payload"`
 	}
 	if json.Unmarshal(line, &head) != nil || head.Type != "session_meta" {
-		return false
+		return nil
 	}
 	source, _ := head.Payload.Source.(map[string]any)
-	_, spawned := source["subagent"] // 旧版本没有 thread_source
-	return head.Payload.ThreadSource == "subagent" || spawned
+	return source["subagent"]
 }
 
 // ParseCodexHookPayload 解析 Codex notify 末参 JSON 或 stdin JSON 并映射为 HookEvent。
@@ -298,6 +296,7 @@ func ParseCodexHookPayload(jsonArg string, stdin []byte) HookEvent {
 		ThreadIDSnake        string   `json:"thread_id"`
 		SessionID            string   `json:"session_id"`
 		InputMessages        []string `json:"input-messages"`
+		Client               string   `json:"client"` // 如 "codex-tui"；子 agent 和 /review 的上报里没有
 	}
 	if raw != "" {
 		_ = json.Unmarshal([]byte(raw), &payload)
@@ -317,9 +316,17 @@ func ParseCodexHookPayload(jsonArg string, stdin []byte) HookEvent {
 	if sid == "" {
 		sid = strings.TrimSpace(payload.SessionID)
 	}
-	// 只忽略答完了这一种：子 agent 要审批时，用户还是得处理。
-	if typ == "agent-turn-complete" && isCodexSubAgent(sid) {
-		return HookEvent{Agent: "codex"}
+	// 只看答完了这一种：子 agent 要审批时，用户还是得处理。
+	// 有 client 就是用户发起的，不用找会话文件；用户接着子 agent 的会话说话时也算数。
+	if typ == "agent-turn-complete" && payload.Client == "" {
+		sub := codexSubAgent(sid)
+		by, _ := sub.(map[string]any)
+		if _, spawned := by["thread_spawn"]; spawned { // 派它的会话还在干活
+			return HookEvent{Agent: "codex"}
+		}
+		if sub != nil { // /review 只有它自己的会话会报，但「续接对话」要接的是主会话
+			sid = ""
+		}
 	}
 
 	ev := HookEvent{Agent: "codex", SessionID: sid}
@@ -950,6 +957,10 @@ func runHookSubcommand(args []string) error {
 			jsonArg = rest[len(rest)-1]
 		}
 		ev = ParseCodexHookPayload(jsonArg, stdin)
+		// 要忽略的不发：daemon 每收到一次上报，都会从头算终端在现在这个状态多久了。
+		if ev == (HookEvent{Agent: "codex"}) {
+			return nil
+		}
 	default:
 		return fmt.Errorf("未知 hook 类型 %q（支持 claude / codex / report）", sub)
 	}

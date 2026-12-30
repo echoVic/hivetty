@@ -78,7 +78,7 @@
 
 **给作者**：写明这是哪个 Agent 的第几轮意见，要求逐条核实，对的就改，不对的说明理由，不要为了过审而改。不走现有的「打回」接口：那会把工作区标成「已打回」，而人并没有打回。发之前重新看一次进程，主终端里的 Agent 已经退出就停下，免得把意见粘贴进 Shell 里执行。Agent 卡死时意见可能已经写进终端、它却没读；它退出或被结束后，先把没读的输入丢掉再回到 Shell。
 
-**怎么知道一方答完了**：Claude Code 的 `Stop`、Codex 的 `agent-turn-complete`，且晚于这一轮发出的时间。不看屏幕猜。Codex 的子 agent 做完时也报 `agent-turn-complete`，收到的话又可能和主会话的一样，所以 hook 按会话 ID 找到它的会话文件（`$CODEX_HOME/sessions` 下面，默认 `~/.codex`），第一行写着它是子 agent 就忽略这一次。找不到文件或看不懂时照常算答完。
+**怎么知道一方答完了**：Claude Code 的 `Stop`、Codex 的 `agent-turn-complete`，且晚于这一轮发出的时间。不看屏幕猜。Codex 的子 agent 做完时也报 `agent-turn-complete`，收到的话又可能和主会话的一样，所以 hook 按会话 ID 找到它的会话文件（`$CODEX_HOME/sessions` 下面，默认 `~/.codex`），第一行写着它是 Codex 派出去的子 agent 就忽略这一次。找不到文件或看不懂时照常算答完。上报里带 `client` 的是用户自己发起的一轮，一定算；`/review` 也在单独的会话里跑、不带 `client`，但只有它会报，所以也算。
 
 ## 5. 界面
 
