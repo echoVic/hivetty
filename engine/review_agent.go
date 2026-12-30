@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -30,15 +31,22 @@ func claudeReviewArgs(patchDir string) []string {
 	return []string{"--tools", "Read,Grep,Glob", "--permission-mode", "dontAsk", "--strict-mcp-config", "--add-dir", patchDir}
 }
 
-// codexToolFeatures 是会带来额外工具、又不受只读沙箱管的功能，审查时关掉。
+// codexToolFeatures 是会带来额外工具、又不受沙箱管的功能，审查时关掉。
 var codexToolFeatures = []string{"plugins", "apps", "multi_agent"}
 
 // codexServerName 是能写进 -c mcp_servers.<名字>.enabled 的名字；带点或空格的写不进去。
 var codexServerName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
-// codexReviewArgs 用只读沙箱，不许请求提权。沙箱管不到 MCP 工具，所以问清楚配了哪些，逐个关掉。
+// codexReviewArgs 返回让 Codex 只读的启动参数；patchDir 是解开软链接的目录，里面已经有 sealed。
+//
+// 不用 --sandbox read-only：~/.codex/rules 里允许过的命令会跳过它，照样能写文件、能联网。
+// 只要权限配置里有一处不许读，Codex 就不会让任何命令跳过沙箱，所以故意不许读一个没人要用的目录。
+// 也不能同时传 --sandbox，它会盖掉权限配置。配置的名字每次随机：受信任仓库的 .codex/config.toml
+// 会合并进同名配置，可能往里加可写目录。
+//
+// 沙箱管不到 MCP 工具，所以问清楚配了哪些，逐个关掉。
 // 不认识的功能名会让 Codex 起不来，所以先问它有哪些。
-func codexReviewArgs(bin, dir string) ([]string, error) {
+func codexReviewArgs(bin, dir, patchDir string) ([]string, error) {
 	run := func(args ...string) ([]byte, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -69,25 +77,23 @@ func codexReviewArgs(bin, dir string) ([]string, error) {
 			off = append(off, "--disable", name)
 		}
 	}
-	list, err := run(append(slices.Clone(off), "mcp", "list", "--json")...)
-	var servers []struct {
-		Name    string `json:"name"`
-		Enabled *bool  `json:"enabled"` // 没给就按开着处理
+	disable, err := codexMCPToDisable(run, dir, off)
+	if err != nil {
+		return nil, err
 	}
-	// null 能解析成功，但不是我们认识的列表。
-	if err != nil || json.Unmarshal(list, &servers) != nil || servers == nil {
-		return nil, errors.New("查不到 Codex 配置了哪些 MCP 工具，不能保证只读")
+	suffix := make([]byte, 4)
+	if _, err := rand.Read(suffix); err != nil {
+		return nil, err
 	}
+	profile := "hivetty_review_" + hex.EncodeToString(suffix)
+	sealed := filepath.Join(patchDir, "sealed")
 	// 有新版本时 Codex 会先停下来问要不要更新，审查就卡在那里了，所以关掉。
-	args := append([]string{"--sandbox", "read-only", "--ask-for-approval", "never", "-c", "check_for_update_on_startup=false"}, off...)
-	for _, s := range servers {
-		if s.Enabled != nil && !*s.Enabled {
-			continue
-		}
-		if !codexServerName.MatchString(s.Name) {
-			return nil, fmt.Errorf("关不掉 Codex 的 MCP 工具 %q，不能保证只读", s.Name)
-		}
-		args = append(args, "-c", "mcp_servers."+s.Name+".enabled=false")
+	args := []string{"--ask-for-approval", "never", "-c", "check_for_update_on_startup=false",
+		"-c", "default_permissions=" + tomlString(profile),
+		"-c", "permissions." + profile + `.filesystem={":root"="read",` + tomlString(sealed) + `="deny"}`}
+	args = append(args, off...)
+	for _, name := range disable {
+		args = append(args, "-c", "mcp_servers."+name+".enabled=false")
 	}
 	// 用独立的进程，不接到共用的后台服务上：hook 要带着这个终端的环境变量回来。
 	help, err := run("--help")
@@ -97,8 +103,114 @@ func codexReviewArgs(bin, dir string) ([]string, error) {
 	if strings.Contains(string(help), "--no-daemon") {
 		args = append(args, "--no-daemon")
 	}
+	if !codexStaysReadOnly(run, args, patchDir) {
+		return nil, errors.New("这个版本的 Codex 不能保证只读，请先升级")
+	}
 	return args, nil
 }
+
+// codexMCPToDisable 返回要关掉的 MCP 工具。
+//
+// 没信任的目录，仓库自带的 MCP 不在列表里，用户在审查方里一点信任就会加载，所以按「已信任」再查一次。
+// 这个设置只用来查，不传给审查方：我们不替用户信任目录。
+func codexMCPToDisable(run func(...string) ([]byte, error), dir string, off []string) ([]string, error) {
+	noList := errors.New("查不到 Codex 配置了哪些 MCP 工具，不能保证只读")
+	// enabled 列一次，返回开着的工具名和列出来的全部名字。
+	enabled := func(extra ...string) (on []string, all map[string]bool, err error) {
+		out, err := run(append(append(slices.Clone(off), extra...), "mcp", "list", "--json")...)
+		var servers []struct {
+			Name    string `json:"name"`
+			Enabled *bool  `json:"enabled"` // 没给就按开着处理
+		}
+		// null 能解析成功，但不是我们认识的列表。
+		if err != nil || json.Unmarshal(out, &servers) != nil || servers == nil {
+			return nil, nil, noList
+		}
+		all = map[string]bool{}
+		for _, s := range servers {
+			all[s.Name] = true
+			if s.Enabled == nil || *s.Enabled {
+				on = append(on, s.Name)
+			}
+		}
+		return on, all, nil
+	}
+	now, listed, err := enabled()
+	if err != nil {
+		return nil, err
+	}
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return nil, noList
+	}
+	// 只有这种写法管用，projects."目录".trust_level 不行。
+	trusted, _, err := enabled("-c", "projects={"+tomlString(resolved)+`={trust_level="trusted"}}`)
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range trusted {
+		// 没加载的工具写 enabled=false 会让 Codex 起不来，只能请用户先信任。
+		if !listed[name] {
+			return nil, errors.New("这个仓库自带 Codex 的 MCP 配置，但 Codex 还没有信任这个目录。先在这里打开一次 Codex 并选择信任，再开始审查")
+		}
+	}
+	// 两次里有一次开着的就关：仓库配置可能关掉了用户的工具，而没信任时它照样开着。
+	names := append(now, trusted...)
+	slices.Sort(names)
+	names = slices.Compact(names)
+	for _, name := range names {
+		if !codexServerName.MatchString(name) {
+			return nil, fmt.Errorf("关不掉 Codex 的 MCP 工具 %q，不能保证只读", name)
+		}
+	}
+	return names, nil
+}
+
+// tomlString 把字符串写成 TOML 的带引号写法，和 JSON 的通用。
+func tomlString(s string) string {
+	b, _ := json.Marshal(s) // 字符串不会编码失败
+	return string(b)
+}
+
+// codexReadOnlyCheck 读得了 $1、读不了 $2、建不了 $3 时只输出 ok。
+const codexReadOnlyCheck = `cat "$1" >/dev/null 2>&1 || exit 1
+if cat "$2" >/dev/null 2>&1; then exit 1; fi
+if (: >"$3") 2>/dev/null; then exit 1; fi
+echo ok`
+
+// codexStaysReadOnly 用审查方的参数真的跑一条命令，旧版本或意料之外的配置不靠猜。
+func codexStaysReadOnly(run func(...string) ([]byte, error), args []string, patchDir string) bool {
+	probe, err := os.CreateTemp(patchDir, "probe-*")
+	if err != nil {
+		return false
+	}
+	probe.Close()
+	written := probe.Name() + ".write"
+	defer os.Remove(probe.Name())
+	defer os.Remove(written)
+	out, err := run(append(slices.Clone(args), "sandbox", "--", "/bin/sh", "-c", codexReadOnlyCheck, "_",
+		probe.Name(), filepath.Join(patchDir, "sealed", "check"), written)...)
+	return err == nil && string(out) == "ok\n"
+}
+
+// sealReviewDir 在 patchDir 里建好不许读的 sealed 目录，返回解开软链接的 patchDir。
+func sealReviewDir(patchDir string) (string, error) {
+	if !filepath.IsAbs(patchDir) {
+		return "", fmt.Errorf("%q 不是绝对路径", patchDir)
+	}
+	sealed := filepath.Join(patchDir, "sealed")
+	if err := os.MkdirAll(sealed, 0o700); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(filepath.Join(sealed, "check"), []byte("check\n"), 0o600); err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(patchDir)
+}
+
+// reviewerWrapper 把 shim 目录和找到的 Agent 所在目录（$0）放到 PATH 前面：
+// 装在 nvm 这类地方的 Agent 不在终端的 PATH 里，不这样就启动不了检查过的那一个。
+const reviewerWrapper = `PATH="${HIVETTY_BIN_DIR:+$HIVETTY_BIN_DIR:}$0:$PATH"; export PATH; exec "$@"`
 
 // reviewerCommand 组装审查方的启动命令。sessionID 非空时接回那个会话，prompt 非空时是第一句话。
 func reviewerCommand(ag Agent, dir, patchDir, sessionID, prompt string) ([]string, error) {
@@ -108,7 +220,7 @@ func reviewerCommand(ag Agent, dir, patchDir, sessionID, prompt string) ([]strin
 	}
 	// 经过 sh 才会用终端里的 PATH 找程序，走到我们的 shim，hook 才接得上。
 	// Agent 退出终端就跟着结束，不像主终端那样回到 Shell。
-	argv := []string{"/bin/sh", "-c", `exec "$@"`, "_", ag.Bin}
+	argv := []string{"/bin/sh", "-c", reviewerWrapper, filepath.Dir(bin), ag.Bin}
 	switch ag.Name {
 	case "claude":
 		argv = append(argv, claudeReviewArgs(patchDir)...)
@@ -119,7 +231,11 @@ func reviewerCommand(ag Agent, dir, patchDir, sessionID, prompt string) ([]strin
 			argv = append(argv, "--", prompt)
 		}
 	case "codex":
-		args, err := codexReviewArgs(bin, dir)
+		resolved, err := sealReviewDir(patchDir)
+		if err != nil {
+			return nil, fmt.Errorf("准备审查用的目录失败: %w", err)
+		}
+		args, err := codexReviewArgs(bin, dir, resolved)
 		if err != nil {
 			return nil, err
 		}

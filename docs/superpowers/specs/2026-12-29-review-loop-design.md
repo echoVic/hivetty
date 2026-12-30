@@ -42,7 +42,7 @@
 ## 3. 审查方只读
 
 - **Claude Code**：`--tools "Read,Grep,Glob" --permission-mode dontAsk --strict-mcp-config`。没有 Bash、Edit、Write，也不加载 MCP。不用「允许 Bash 但只许 git diff」：`git diff --output=` 就能写文件，用户自己的设置里也可能放行了更多命令。
-- **Codex**：`--sandbox read-only --ask-for-approval never`。沙箱管不到 MCP 工具，所以另外关掉：`--disable plugins --disable apps --disable multi_agent`，再用 `codex mcp list --json` 查出启用的 MCP，逐个加 `-c mcp_servers.<名字>.enabled=false`。不认识的功能名会让 Codex 起不来，所以先用 `codex features list` 查有哪些。有 `--no-daemon` 就加上，让它用独立的进程。再加 `-c check_for_update_on_startup=false`，否则有新版本时它会停下来问要不要更新。
+- **Codex**：`--ask-for-approval never`，加一份只读的权限配置：`-c default_permissions="hivetty_review_<随机>"`，整个磁盘只许读，另有一个空目录连读也不许。名字每次启动都换，否则仓库自己的 `.codex/config.toml` 能往同名配置里加可写目录。不用 `--sandbox read-only`：`~/.codex/rules` 里允许过的命令会跳过它，照样能写文件、能联网；只要有一处不许读，Codex 就不会让任何命令跳过沙箱。启动前真的跑一条命令自检，写得了文件就不开始。沙箱管不到 MCP 工具，所以另外关掉：`--disable plugins --disable apps --disable multi_agent`，再用 `codex mcp list --json` 查出启用的 MCP，逐个加 `-c mcp_servers.<名字>.enabled=false`。Codex 还没信任这个目录时，仓库自带的 MCP 不在列表里，用户一点信任就会加载，所以按「已信任」再查一次，两次里有一次开着的就关；只在第二次出现的关不掉，直接报错，请用户先信任。不认识的功能名会让 Codex 起不来，所以先用 `codex features list` 查有哪些。有 `--no-daemon` 就加上，让它用独立的进程。再加 `-c check_for_update_on_startup=false`，否则有新版本时它会停下来问要不要更新。
 - **保证不了只读就不开始**：查不到功能或 MCP 列表、有关不掉的 MCP 时，直接报错并写明原因。
 - **关不掉的**：Codex 内置的 `codex_tui` 工具能新建对话，没有开关。提示词里明确不许用，并靠下面的指纹兜底。
 - 改动由 daemon 导出成一个 patch 文件给它看，放在缓存目录 `hivetty/reviews/<循环>/`，不放进仓库。Claude Code 用 `--add-dir` 读这个目录。循环结束或工作区归档时删掉。
@@ -116,7 +116,7 @@
 2026-12-29 在本机用 Claude Code 2.1.358、Codex 0.179.0 逐项试过，设计不用改：
 
 1. Claude Code 带上面那组参数能读仓库和 patch，写不了文件、跑不了命令、不加载 MCP，也不弹确认。提示词前面加 `--`，就不会被 `--add-dir` 当成自己的值。
-2. Codex 在只读沙箱里，`-c notify=…` 注入的 hook 照常把回复送到 daemon，写文件会失败。
+2. Codex 在只读沙箱里，`-c notify=…` 注入的 hook 照常把回复送到 daemon，写文件会失败。但 `--sandbox read-only` 挡不住 `~/.codex/rules` 里允许过的命令，实现时改用第 3 节的权限配置；在 0.177.4 和 0.179.0 上，交互、续接、点过信任、用户自己配了完全放开这几种情况都挡得住。
 3. Codex 里用户配的 MCP 工具能关掉，做法见第 3 节；内置的 `codex_tui` 关不掉。
 4. 两边续接会话时，这些参数仍然有效。
 5. 两边都能稳定地只回一段 JSON。

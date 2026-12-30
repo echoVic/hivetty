@@ -462,4 +462,8 @@ var English = map[string]string{
 	"这里不是 Git 仓库，没有改动可审":         "This is not a Git repository, so there are no changes to review",
 	"仓库还没有提交，没法比较改动":             "The repository has no commits yet, so there is nothing to compare with",
 	"采集改动失败: %w":                 "Couldn't collect the changes: %w",
+	"这个版本的 Codex 不能保证只读，请先升级":    "This version of Codex can't guarantee read-only access. Update Codex first",
+	"这个仓库自带 Codex 的 MCP 配置，但 Codex 还没有信任这个目录。先在这里打开一次 Codex 并选择信任，再开始审查": "This repository has its own Codex MCP servers, but Codex doesn't trust this folder yet. Open Codex here once and trust the folder, then start the review",
+	"准备审查用的目录失败: %w": "Couldn't prepare the review folder: %w",
+	"%q 不是绝对路径":      "%q is not an absolute path",
 }
