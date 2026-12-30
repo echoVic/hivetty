@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -84,6 +85,7 @@ type WorkspaceTerminal struct {
 	lastProgRev   uint64
 	turnAt        time.Time // agent 最近一次答完一轮是什么时候
 	turnReply     string    // 那一轮的回复
+	reviewLoop    string    // 是审查方时，属于哪个审查循环；重新启动时要带上只读参数
 	devURL        string    // 仅 dev 终端：开发服务器的网址，还没启动好时为空
 	devPortAt     time.Time // 仅 dev 终端：什么时候看到它开始监听端口
 }
@@ -172,6 +174,7 @@ type WorkspaceInfo struct {
 	StatusKind                         string
 	StatusProgress                     *int
 	SubTasks                           []ProgramStatus
+	Review                             *ReviewLoop // 审查循环，可能已经结束；没有则为 nil
 	AgentSessionID                     string
 	ResumeAgent                        string
 	Resumed                            bool
@@ -243,6 +246,10 @@ type Workspace struct {
 	setup    *worktreeSetup // 新建时要在 Agent 之前跑的命令，没有则为 nil
 	setupSeq uint64         // 「要不要运行 setup」这个问题的序号，和 permission 的共用一个计数
 	pending  *pendingPrompt // 还没交给 Agent 的任务描述
+
+	review     *reviewState  // 审查循环，见 review_run.go
+	reviewMu   sync.Mutex    // 循环一次只走一步；要先于 mu 拿
+	reviewWake chan struct{} // 叫醒跟着循环走的 goroutine
 }
 
 // WorkspaceManager 管理工作区的生命周期。
@@ -260,6 +267,10 @@ type WorkspaceManager struct {
 	repos       repoSettingsStore
 	awake       keepAwake
 	devMu       sync.Mutex // 连点两次 ▶ 只启动一个
+
+	reviewTick    time.Duration
+	reviewSilence time.Duration
+	reviewsFrozen atomic.Bool // 正在交接给新的 daemon，审查循环先停住
 
 	eventMu     sync.Mutex
 	eventSeq    uint64
@@ -356,6 +367,9 @@ func NewWorkspaceManager(orch *Orchestrator, agents []Agent) *WorkspaceManager {
 		workspaces: make(map[string]*Workspace),
 		orch:       orch,
 		agents:     make(map[string]Agent, len(agents)),
+
+		reviewTick:    defaultReviewTick,
+		reviewSilence: defaultReviewSilence,
 	}
 	for _, a := range agents {
 		if _, dup := m.agents[a.Name]; !dup {
@@ -1034,6 +1048,9 @@ func (m *WorkspaceManager) ApplyHookEvent(ev HookEvent) (bool, error) {
 		target.PermissionMode = pm
 		sessionChanged = true
 	}
+	if s.mutesNotify(target, ev.State) {
+		ev.Notify = false
+	}
 	if ev.ClearRead {
 		s.unread = 0
 	}
@@ -1056,6 +1073,9 @@ func (m *WorkspaceManager) ApplyHookEvent(ev HookEvent) (bool, error) {
 
 	if sessionChanged {
 		m.saveStateBestEffort()
+	}
+	if ev.TurnEnd {
+		s.wakeReview()
 	}
 	cur, reason := s.DetectTerminalState(target)
 	s.mu.Lock()
@@ -1648,6 +1668,9 @@ func (s *Workspace) Info() WorkspaceInfo {
 		Epoch:          s.Epoch, ReviewState: s.ReviewState, ReviewNote: s.ReviewNote, CreatedAt: s.CreatedAt,
 		Terminals: termInfos,
 	}
+	if s.review != nil {
+		info.Review = &s.review.ReviewLoop
+	}
 	if s.Kind == WorkspaceKindWorktree {
 		info.Ahead, info.Behind = s.cachedDiffStat.Ahead, s.cachedDiffStat.Behind
 	}
@@ -1869,6 +1892,7 @@ func (m *WorkspaceManager) CloseTerminal(wid, tid string) error {
 	t := s.terminals[idx]
 	s.terminals = append(s.terminals[:idx:idx], s.terminals[idx+1:]...)
 	s.mu.Unlock()
+	s.wakeReview()
 	_ = t.PTY.StopGraceful(time.Second)
 	s.endRemote([]*WorkspaceTerminal{t}, false)
 	m.saveStateBestEffort()
@@ -1933,6 +1957,7 @@ func (m *WorkspaceManager) ArchiveWith(wid string, opts ArchiveOptions) (Archive
 			return res, &DirtyWorktreeError{Dir: s.Dir, Files: files}
 		}
 	}
+	m.endReview(s)
 	for _, t := range s.Terminals() {
 		_ = t.PTY.StopGraceful(time.Second)
 	}

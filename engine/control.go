@@ -385,6 +385,7 @@ func (m *WorkspaceManager) RestartWithOptions(wid string, opts RestartOptions) (
 	if s.Kind == WorkspaceKindSSH {
 		opts = RestartOptions{} // 会话在远端，不能在本机续接
 	}
+	m.interruptReview(s, "主终端重启过")
 	old := s.main()
 	_ = old.PTY.StopGraceful(time.Second)
 

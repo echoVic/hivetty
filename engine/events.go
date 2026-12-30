@@ -13,6 +13,7 @@ const (
 	EventNotification      = "notification"
 	EventReviewUpdated     = "review.updated"
 	EventMergeCompleted    = "merge.completed"
+	EventReviewLoop        = "review_loop.updated"
 )
 
 // Event 是 daemon 内部与 SSE 事件流广播的实时状态/生命周期事件。
@@ -99,6 +100,13 @@ func (m *WorkspaceManager) stopWatcher() {
 	if stop != nil {
 		close(stop)
 	}
+}
+
+// isClosed 报告 daemon 是不是正在退出。
+func (m *WorkspaceManager) isClosed() bool {
+	m.eventMu.Lock()
+	defer m.eventMu.Unlock()
+	return m.closed
 }
 
 func (m *WorkspaceManager) watchStateTransitions(stop <-chan struct{}) {

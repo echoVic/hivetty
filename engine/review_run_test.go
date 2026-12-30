@@ -1,0 +1,415 @@
+package engine
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/echoVic/hivetty/engine/pty"
+)
+
+// fakeReviewAgent 在进程列表里看起来就是 name，启动时打印收到的参数，之后把收到的话原样打出来。
+// 回答由测试经 hook 代它上报。
+func fakeReviewAgent(t *testing.T, name string) Agent {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), name)
+	writeExecutableScript(t, bin, `#!/bin/bash
+case "$*" in
+  --version) echo "codex-cli 0.179.0"; exit ;;
+  "features list") echo "apps stable true"; exit ;;
+  *"mcp list --json") echo "[]"; exit ;;
+  *" sandbox -- "*) echo ok; exit ;;
+  --help) exit ;;
+esac
+stty raw -echo
+printf 'ARGS<%s>\r\n' "$*"
+exec -a `+name+` cat
+`)
+	return Agent{Name: name, Bin: bin}
+}
+
+type loopTest struct {
+	t    *testing.T
+	m    *WorkspaceManager
+	w    *Workspace
+	repo string
+}
+
+// newLoopTest 准备一个 Claude 写了改动、停下来等着的工作区。
+func newLoopTest(t *testing.T) *loopTest {
+	t.Helper()
+	repo := newGitRepoForSessions(t)
+	repo, _ = filepath.EvalSymlinks(repo)
+	m, w := reviewWorkspace(t, repo, "claude", fakeReviewAgent(t, "claude"), fakeReviewAgent(t, "codex"))
+	m.reviewTick = 30 * time.Millisecond
+	lt := &loopTest{t: t, m: m, w: w, repo: repo}
+	lt.waitOutput(MainTerminalID, "ARGS<")
+	waitFor(t, 5*time.Second, "认出主终端里的 Agent", func() bool { return w.mainAgent() == "claude" })
+	lt.edit("a.go", "package a\n")
+	lt.reply(MainTerminalID, "写好了 a.go")
+	return lt
+}
+
+func (lt *loopTest) edit(name, content string) {
+	lt.t.Helper()
+	writeFile(lt.t, filepath.Join(lt.repo, name), content)
+}
+
+func (lt *loopTest) start(req ReviewLoopRequest) ReviewLoop {
+	lt.t.Helper()
+	l, err := lt.m.StartReviewLoop(lt.w.ID, req)
+	if err != nil {
+		lt.t.Fatal(err)
+	}
+	lt.waitOutput(l.ReviewerTID, "ARGS<")
+	return l
+}
+
+func (lt *loopTest) hook(ev HookEvent) {
+	lt.t.Helper()
+	ev.WorkspaceID = lt.w.ID
+	if ok, err := lt.m.ApplyHookEvent(ev); err != nil || !ok {
+		lt.t.Fatalf("上报没有收下: %v %v", ok, err)
+	}
+}
+
+func (lt *loopTest) reply(tid, text string) {
+	lt.t.Helper()
+	lt.hook(HookEvent{TerminalID: tid, State: AgentStateDone, TurnEnd: true, Notify: true, Title: "Agent", Body: "做完了", FullMessage: text})
+}
+
+func (lt *loopTest) findings(tid string, fs ...ReviewFinding) {
+	lt.t.Helper()
+	raw, _ := json.Marshal(map[string]any{"findings": append([]ReviewFinding{}, fs...)})
+	lt.reply(tid, string(raw))
+}
+
+func (lt *loopTest) output(tid string) string {
+	term, err := lt.w.Terminal(tid)
+	if err != nil {
+		return ""
+	}
+	return string(term.PTY.Scrollback())
+}
+
+func (lt *loopTest) waitOutput(tid, want string) {
+	lt.t.Helper()
+	waitFor(lt.t, 10*time.Second, tid+" 收到 "+want, func() bool { return strings.Contains(lt.output(tid), want) })
+}
+
+func (lt *loopTest) waitPhase(phase string) *ReviewLoop {
+	lt.t.Helper()
+	waitFor(lt.t, 10*time.Second, "循环到 "+phase, func() bool { return lt.w.ReviewLoop().Phase == phase })
+	return lt.w.ReviewLoop()
+}
+
+func (lt *loopTest) notified() (string, int) {
+	info := lt.w.Info()
+	if info.LastNotify == nil {
+		return "", info.UnreadCount
+	}
+	return info.LastNotify.Body, info.UnreadCount
+}
+
+func TestReviewLoopPassesInOneRound(t *testing.T) {
+	lt := newLoopTest(t)
+	if _, err := lt.m.SetReview(lt.w.ID, "approve", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lt.m.ClearUnread(lt.w.ID); err != nil {
+		t.Fatal(err)
+	}
+	l := lt.start(ReviewLoopRequest{Focus: "并发"})
+	if l.Author != "claude" || l.Reviewer != "codex" || l.MaxRounds != DefaultReviewRounds || l.Phase != LoopReviewing {
+		t.Fatalf("默认找另一个 Agent 审: %+v", l)
+	}
+	if st := lt.w.Info().ReviewState; st != ReviewNone {
+		t.Errorf("以前的「已通过」要清掉，现在是 %q", st)
+	}
+	patch := filepath.Join(reviewDir(l.ID), "round-1.patch")
+	for _, want := range []string{"default_permissions=", patch, "写好了 a.go", "并发"} {
+		lt.waitOutput(l.ReviewerTID, want)
+	}
+	if raw, err := os.ReadFile(patch); err != nil || !strings.Contains(string(raw), "+package a") {
+		t.Errorf("patch 里没有改动: %s %v", raw, err)
+	}
+	lt.findings(l.ReviewerTID, suggest1)
+	got := lt.waitPhase(LoopDone)
+	if got.Result != LoopPassed || len(got.Rounds) != 1 || len(got.Rounds[0].Findings) != 1 {
+		t.Errorf("只有建议就算通过: %+v", got)
+	}
+	waitFor(t, 5*time.Second, "通知", func() bool { _, n := lt.notified(); return n > 0 })
+	if body, n := lt.notified(); body != "审查通过，还有 1 条建议" || n != 1 {
+		t.Errorf("只在停下时通知一次: %q，共 %d 条", body, n)
+	}
+	if _, err := os.Stat(reviewDir(l.ID)); !os.IsNotExist(err) {
+		t.Error("结束后要删掉导出的 patch")
+	}
+	if _, err := lt.w.Terminal(l.ReviewerTID); err != nil {
+		t.Error("审查方的终端要留着，可以接着问")
+	}
+	if strings.Contains(lt.output(MainTerminalID), "可以更短") {
+		t.Error("建议不该发给作者")
+	}
+	// 再开始一次：关掉旧的审查方，开新的。
+	again := lt.start(ReviewLoopRequest{Reviewer: "claude"})
+	if _, err := lt.w.Terminal(l.ReviewerTID); err == nil || again.ReviewerTID == l.ReviewerTID {
+		t.Error("旧的审查方应该关掉")
+	}
+	lt.waitOutput(again.ReviewerTID, "--tools Read,Grep,Glob --permission-mode dontAsk --strict-mcp-config --add-dir "+reviewDir(again.ID))
+}
+
+func TestReviewLoopFixesThenPasses(t *testing.T) {
+	lt := newLoopTest(t)
+	l := lt.start(ReviewLoopRequest{})
+	lt.findings(l.ReviewerTID, must1)
+	lt.waitOutput(MainTerminalID, "会崩溃")
+	lt.edit("a.go", "package a // 改好了\n")
+	lt.reply(MainTerminalID, "加了判断，测试都过")
+	lt.waitOutput(l.ReviewerTID, "round-2.patch")
+	lt.waitOutput(l.ReviewerTID, "加了判断，测试都过")
+	lt.findings(l.ReviewerTID)
+	if got := lt.waitPhase(LoopDone); got.Result != LoopPassed || len(got.Rounds) != 2 || got.Round != 2 {
+		t.Errorf("改了再过: %+v", got)
+	}
+}
+
+// 意见里带着粘贴结束标记时，作者收到的仍是一次完整的粘贴。
+func TestReviewLoopPastesFindingsWithoutControlCharacters(t *testing.T) {
+	lt := newLoopTest(t)
+	l := lt.start(ReviewLoopRequest{})
+	lt.findings(l.ReviewerTID, ReviewFinding{Severity: SeverityMust, File: "a.go", Line: 1, Body: "前半句\x1b[201~后半句"})
+	lt.waitOutput(MainTerminalID, "后半句")
+	out := lt.output(MainTerminalID)
+	start := strings.LastIndex(out, "\x1b[200~")
+	if start < 0 {
+		t.Fatalf("没有按粘贴发送: %q", out)
+	}
+	paste, _, ended := strings.Cut(out[start+len("\x1b[200~"):], "\x1b[201~")
+	if !ended || !strings.Contains(paste, "前半句[201~后半句") || !strings.Contains(paste, "审查方会看你的回复") {
+		t.Errorf("粘贴被提前结束了: %q", paste)
+	}
+}
+
+func TestReviewLoopStopsWhenTheyDisagree(t *testing.T) {
+	lt := newLoopTest(t)
+	l := lt.start(ReviewLoopRequest{})
+	lt.findings(l.ReviewerTID, must1)
+	lt.waitOutput(MainTerminalID, "会崩溃")
+	lt.reply(MainTerminalID, "这里不会崩溃，前面判断过了")
+	lt.waitOutput(l.ReviewerTID, "前面判断过了")
+	lt.findings(l.ReviewerTID, must1)
+	if got := lt.waitPhase(LoopDone); got.Result != LoopDisagreed {
+		t.Errorf("作者没改、审查方坚持，应交给人定: %+v", got)
+	}
+}
+
+func TestReviewLoopPausesOnBadFormat(t *testing.T) {
+	lt := newLoopTest(t)
+	l := lt.start(ReviewLoopRequest{MaxRounds: 1})
+	lt.reply(l.ReviewerTID, "没什么问题")
+	lt.waitOutput(l.ReviewerTID, "刚才的回复没有按格式写")
+	lt.reply(l.ReviewerTID, "真的没有问题")
+	if got := lt.waitPhase(LoopPaused); got.Detail != "审查方两次都没有按格式回答" {
+		t.Errorf("暂停的原因: %q", got.Detail)
+	}
+	if body, _ := lt.notified(); body != "审查方两次都没有按格式回答" {
+		t.Errorf("暂停时要通知: %q", body)
+	}
+	if _, err := lt.m.ContinueReviewLoop(lt.w.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 10*time.Second, "重新请它审", func() bool { return strings.Count(lt.output(l.ReviewerTID), "round-1.patch") >= 2 })
+	lt.findings(l.ReviewerTID, must1)
+	if got := lt.waitPhase(LoopDone); got.Result != LoopUnresolved || strings.Contains(lt.output(MainTerminalID), "会崩溃") {
+		t.Errorf("最后一轮的意见只列出来，不发给作者: %+v", got)
+	}
+}
+
+func TestReviewLoopPausesWhenCodeChanges(t *testing.T) {
+	lt := newLoopTest(t)
+	l := lt.start(ReviewLoopRequest{})
+	lt.edit("a.go", "package a // 用户自己改了\n")
+	lt.findings(l.ReviewerTID, must1)
+	if got := lt.waitPhase(LoopPaused); got.Detail != "审查期间代码变了，意见的行号对不上" || len(got.Rounds) != 0 {
+		t.Errorf("%+v", got)
+	}
+}
+
+// 等用户确认不算停住；真的停住了才暂停，之后结果来了还接着走。
+func TestReviewLoopWaitsForConfirmationButNotForever(t *testing.T) {
+	lt := newLoopTest(t)
+	lt.m.reviewSilence = 400 * time.Millisecond
+	l := lt.start(ReviewLoopRequest{})
+	lt.hook(HookEvent{TerminalID: l.ReviewerTID, State: AgentStateBlocked, Detail: "等待权限确认", Notify: true, Title: "Codex", Body: "等待权限确认"})
+	if body, _ := lt.notified(); body != "等待权限确认" {
+		t.Errorf("等确认照常通知: %q", body)
+	}
+	time.Sleep(time.Second)
+	if got := lt.w.ReviewLoop(); got.Phase != LoopReviewing {
+		t.Fatalf("等用户确认时不该暂停: %+v", got)
+	}
+	lt.hook(HookEvent{TerminalID: l.ReviewerTID, State: AgentStateIdle})
+	if got := lt.waitPhase(LoopPaused); got.Detail != "Codex 停了一阵，没有交出结果" {
+		t.Errorf("暂停的原因: %q", got.Detail)
+	}
+	lt.findings(l.ReviewerTID)
+	if got := lt.waitPhase(LoopDone); got.Result != LoopPassed {
+		t.Errorf("结果来了就接着走: %+v", got)
+	}
+}
+
+func TestReviewLoopShowsFindingsFirst(t *testing.T) {
+	lt := newLoopTest(t)
+	l := lt.start(ReviewLoopRequest{Confirm: true})
+	lt.findings(l.ReviewerTID, must1, suggest1)
+	lt.waitPhase(LoopConfirm)
+	if _, err := lt.m.ContinueReviewLoop(lt.w.ID, []ReviewFinding{suggest1}); err == nil {
+		t.Error("没有必须改的意见，没有东西可发")
+	}
+	if _, err := lt.m.ContinueReviewLoop(lt.w.ID, []ReviewFinding{must2}); err != nil {
+		t.Fatal(err)
+	}
+	lt.waitOutput(MainTerminalID, "没写")
+	if strings.Contains(lt.output(MainTerminalID), "会崩溃") {
+		t.Error("用户删掉的意见不该发给作者")
+	}
+}
+
+func TestReviewLoopStops(t *testing.T) {
+	for name, c := range map[string]struct {
+		do     func(lt *loopTest, l ReviewLoop) error
+		detail string
+	}{
+		"用户停止":  {func(lt *loopTest, _ ReviewLoop) error { _, err := lt.m.StopReviewLoop(lt.w.ID); return err }, "已停止"},
+		"关掉审查方": {func(lt *loopTest, l ReviewLoop) error { return lt.m.CloseTerminal(lt.w.ID, l.ReviewerTID) }, "审查方的终端已经关了"},
+		"作者退出":  {func(lt *loopTest, _ ReviewLoop) error { return lt.w.PTY().StopGraceful(time.Second) }, "作者的终端已经退出"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			lt := newLoopTest(t)
+			l := lt.start(ReviewLoopRequest{})
+			if err := c.do(lt, l); err != nil {
+				t.Fatal(err)
+			}
+			if got := lt.waitPhase(LoopDone); got.Result != LoopStopped || got.Detail != c.detail {
+				t.Errorf("%+v", got)
+			}
+			if _, err := lt.m.StopReviewLoop(lt.w.ID); err == nil {
+				t.Error("已经结束了，没有可停的")
+			}
+		})
+	}
+}
+
+func TestReviewLoopSurvivesMainRestart(t *testing.T) {
+	lt := newLoopTest(t)
+	l := lt.start(ReviewLoopRequest{})
+	if _, err := lt.m.Restart(lt.w.ID); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if got := lt.w.ReviewLoop(); got.Phase != LoopPaused || got.Detail != "主终端重启过" {
+		t.Fatalf("重启主终端只是暂停: %+v", got)
+	}
+	waitFor(t, 5*time.Second, "新的主终端", func() bool { return lt.w.mainAgent() == "claude" })
+	if _, err := lt.m.ContinueReviewLoop(lt.w.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 10*time.Second, "重新请它审", func() bool { return strings.Count(lt.output(l.ReviewerTID), "round-1.patch") >= 2 })
+}
+
+// Agent 退出后主终端回到 Shell，这时贴进去的话会被当成命令执行。
+func TestReviewLoopNeverPastesIntoShell(t *testing.T) {
+	lt := newLoopTest(t)
+	l := lt.start(ReviewLoopRequest{Confirm: true})
+	lt.findings(l.ReviewerTID, must1)
+	lt.waitPhase(LoopConfirm)
+	shell, err := lt.m.AddTerminal(lt.w.ID, "shell", "sh", []string{"/bin/sh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lt.w.mu.Lock()
+	lt.w.terminals[0].PTY, shell.PTY = shell.PTY, lt.w.terminals[0].PTY
+	lt.w.mu.Unlock()
+	if _, err := lt.m.ContinueReviewLoop(lt.w.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := lt.waitPhase(LoopPaused); got.Detail != "主终端里的 Agent 已经退出" {
+		t.Errorf("%+v", got)
+	}
+	if out := lt.output(MainTerminalID); strings.Contains(out, "会崩溃") {
+		t.Errorf("意见被贴进了 Shell: %s", out)
+	}
+	if _, err := lt.m.ContinueReviewLoop(lt.w.ID, nil); err != errNoReviewAuthor {
+		t.Errorf("主终端里没有 Agent 时不能继续: %v", err)
+	}
+}
+
+// Agent 被挂起或放到后台时进程还在，但前台是 Shell。
+func TestMainAgentMustBeInForeground(t *testing.T) {
+	_, w := reviewWorkspace(t, newGitRepoForSessions(t), "cat")
+	for name, c := range map[string]struct{ script, want string }{
+		"前台": {`set -m; (exec -a claude sleep 30); true`, "claude"},
+		"后台": {`set -m; (exec -a claude sleep 30) & cat`, ""},
+	} {
+		bg, err := pty.Spawn(w.Dir, os.Environ(), defaultCols, defaultRows, []string{"/bin/bash", "-c", c.script})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.mu.Lock()
+		old := w.terminals[0]
+		w.terminals[0] = &WorkspaceTerminal{ID: MainTerminalID, PTY: bg}
+		w.mu.Unlock()
+		waitFor(t, 5*time.Second, "起好进程", func() bool {
+			snap, _ := snapshotProcesses()
+			agent, _ := detectActiveProcess([]int{bg.Pid()}, snap)
+			return agent == "claude"
+		})
+		if got := w.mainAgent(); got != c.want {
+			t.Errorf("%s: %q，应为 %q", name, got, c.want)
+		}
+		w.mu.Lock()
+		w.terminals[0] = old
+		w.mu.Unlock()
+		_ = bg.StopGraceful(time.Second)
+	}
+}
+
+func TestReviewLoopStartRefusals(t *testing.T) {
+	lt := newLoopTest(t)
+	refused := func(name, want string, req ReviewLoopRequest) {
+		t.Helper()
+		if _, err := lt.m.StartReviewLoop(lt.w.ID, req); err == nil || err.Error() != want {
+			t.Errorf("%s: %v，应为 %q", name, err, want)
+		}
+	}
+	refused("轮数太多", "轮数要在 1 到 5 之间", ReviewLoopRequest{MaxRounds: 6})
+	refused("不支持的 Agent", "审查方只支持 Claude Code 和 Codex", ReviewLoopRequest{Reviewer: "opencode"})
+	lt.hook(HookEvent{TerminalID: MainTerminalID, State: AgentStateWorking})
+	refused("作者在干活", "作者正在干活，停下来再开始", ReviewLoopRequest{})
+	lt.hook(HookEvent{TerminalID: MainTerminalID, State: AgentStateBlocked})
+	refused("作者在等确认", "作者在等你确认，处理完再开始", ReviewLoopRequest{})
+	lt.reply(MainTerminalID, "好了")
+	if err := os.Remove(filepath.Join(lt.repo, "a.go")); err != nil {
+		t.Fatal(err)
+	}
+	refused("没有改动", "没有改动可审", ReviewLoopRequest{})
+	lt.edit("a.go", "package a\n")
+	l := lt.start(ReviewLoopRequest{})
+	refused("已经在审", "已经有一个审查在进行", ReviewLoopRequest{})
+	if err := lt.m.Archive(lt.w.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(reviewDir(l.ID)); !os.IsNotExist(err) {
+		t.Error("归档时要删掉导出的 patch")
+	}
+
+	m, w := reviewWorkspace(t, lt.repo, "cat")
+	if _, err := m.StartReviewLoop(w.ID, ReviewLoopRequest{}); err != errNoReviewAuthor {
+		t.Errorf("主终端不是 Claude 或 Codex: %v", err)
+	}
+}
