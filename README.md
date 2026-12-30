@@ -55,6 +55,7 @@ A native macOS terminal for running Claude Code, Codex and other CLI coding agen
 - **Agent 干活时电脑不会闲置睡眠**：屏幕照常关，干完再睡。合上盖子还是会睡。
 - **代码在开发机上也行**：用 SSH 连过去，直接在远端开 Agent、派任务。合上电脑或断网，远端的任务接着跑，回来自动接上。
 - **认得 17 种 CLI Agent**：Claude Code、Codex、Gemini CLI、OpenCode 等，自动找出本机装了哪些。
+- **让另一个 Agent 审**：一个写，一个审，必须改的意见自动发回给作者，改完再审，直到通过。
 - **Agent 也能指挥它**：用命令行或 MCP 开窗格、跑命令、读输出，把活派给另一个 Agent。
 - **重启电脑也能接上**：目录、分屏和对话都记着，一键恢复。
 - **原生应用，不是 Electron**：内存只占数十 MB，内置 600 多套终端配色。
@@ -113,6 +114,7 @@ go run ./cmd/hivettyctl workspaces list             # CLI 查看所有工作区
 - **一键启动开发服务器**：标题栏的 `▶` 运行这个仓库的启动命令，好了以后自动打开网页预览，再点一下停止；右键可以重启、换一条命令或修改命令。
 - **统一分屏 Panel Tab 架构**：终端、Diff 评审、多实例内置 WebView 预览与文件 / Markdown 查看统一纳入递归分屏树的原生标签体系，支持跨窗格拖拽重组、`⌘D` / `⇧⌘D` 任意分屏、`⌘W` 独立关闭与布局持久化。打开 Diff、WebView 或文件预览时自动向右拆出对照分屏（或复用到非主 Agent 的旁侧窗格），关闭右侧全部 Tab 后自动合拢回单屏。
 - **Diff 评审闭环与 Git / PR 集成**：`⇧⌘G` 打开 Diff 面板，提供树形文件筛选、统一 / 并排对比、交互式 Minimap 与改动块跳转；支持单 Hunk 真实还原（`git apply -R`）、行内批注一键回流终端（Send Back）、就地 Commit、调用 `gh pr create` 一键提 PR，以及合并回基线分支与归档清理。
+- **让 Agent 审（审查循环）**：在 Diff 面板底部点「让 Agent 审」，选 Claude Code 或 Codex 当审查方、最多几轮（1 到 5）。审查方在右侧分屏打开，只能读代码；必须改的意见发回给作者，同时显示在 Diff 对应的行上，作者改完再审，直到没有必须改的、满了轮数，或两边意见不一致需要你来定。可以勾选「每轮意见先给我看」，改过再发。关掉窗口照样进行，停下来时通知一次。审查通过不等于评审通过，合并前仍要你点「✔ 通过」。审查方不能跑测试。用 Codex 当审查方要 0.136.0 或更新的版本，它自己配置的 MCP 工具会被关掉；仓库自带 Codex 的 MCP 配置时，要先在这个目录里打开一次 Codex 并选择信任。Codex 内置的「新建对话」工具关不掉，只能在提示词里要求它不用。暂不支持 SSH 工作区。
 - **终端 MR / PR 智能链接清洗与便捷直达**：在流式终端输出进入终端网格前实时清洗误吞中文标点或反引号的 OSC 8 超链接，按住 `⌘` 悬停时在底部自动浮出真实目标预览胶囊；同时自动识别 GitLab / GitHub / Gitee / Bitbucket 的 MR 与 PR 链接，在终端顶栏、侧栏卡片与 Diff 底栏常驻可点击与右键打开 / 复制 / 内置 WebView 预览入口。
 - **持久化 Daemon、无损重连与 Session Restore**：终端 PTY 由 `hivettyd` 托管，服务端通过无头 `libghostty-vt`（[engine/vtscreen](engine/vtscreen)）维护完整虚拟屏状态；GUI 重启后无损重连不花屏、不丢会话。同时持久化工作区目录、分屏拓扑与 Agent Session ID，整机或 daemon 重启后可通过 `--resume` 一键续接对话。
 - **主流 CLI Coding Agent 自动扫描与零配置 Hooks**：自动扫描本机已安装的 17+ 主流 CLI Coding Agent（Claude Code / Codex / Gemini CLI / OpenCode 等），支持按需开关接入、在终端中一键安装，以及在「设置 → Agent 接入」检查更新。识别到安装渠道时可在终端升级。`hivettyd` 启动时在用户缓存目录生成无侵入 PATH Shims 与 Hooks，原生支持 **OSC 7501 状态协议**（进度条、`blocked` 分类、子任务状态），配合桌面通知与 `⇧⌘U` 一键跳往待处理工作区。
@@ -151,6 +153,8 @@ hivetty capture --lines 80                          # 读取终端尾部输出�
 hivetty send "请继续执行\n"                         # 向指定终端注入输入
 hivetty send -when-ready -submit "跑一下测试"       # 目标在等人确认时，等它处理完再发
 hivetty wait -state done,blocked -timeout 120s      # 阻塞等待 Agent 状态变更
+hivetty review start -by codex -rounds 3 -wait      # 让 Codex 审当前工作区的改动，等到结束（通过时退出码为 0）
+hivetty review status                               # 审到第几轮、有哪些意见（另有 continue / stop）
 hivetty mcp                                         # 启动 Stdio MCP Server
 ```
 
@@ -280,6 +284,7 @@ Hivetty 在 Mac 上运行时，可以用手机浏览器给 Agent 派任务、看
 | GET | `/api/v1/workspaces/{wid}/diff` | 采集 worktree Diff |
 | POST | `/api/v1/workspaces/{wid}/diff/revert-hunk` | 单 Hunk 真实还原 |
 | POST | `/api/v1/workspaces/{wid}/review` · `/send-back` | 提交评审结论 / 行内批注回传并推进 Epoch |
+| GET / POST / DELETE | `/api/v1/workspaces/{wid}/review-loop` | 查询 / 开始 / 停止审查循环（POST `/continue` 继续或把意见发给作者） |
 | POST | `/api/v1/workspaces/{wid}/git/commit` · `/merge` | 就地提交改动 / 合并分支回基线分支 |
 | GET / POST | `/api/v1/workspaces/{wid}/git/pr` | 查询或创建 GitHub Pull Request |
 | POST | `/api/v1/state/save` | 立即持久化会话快照 |
@@ -303,6 +308,7 @@ hivetty/
 ├── terminal_links.go          流式 OSC 8 链接清洗、⌘+Hover 目标预览胶囊与 MR / PR 自动识别
 ├── diff_drawer.go             Diff 评审面板：文件树筛选、对比视图、Minimap 与批注回流
 ├── diff_actions_ui.go         Diff 底栏操作：单 Hunk 还原、Commit、创建 PR 与合并归档
+├── review_loop_ui.go          审查循环：开始弹窗、Diff 顶部的状态条与行内意见
 ├── web_preview.go             多实例内置 WebView 预览 Panel Tab 与地址栏控制
 ├── file_preview.go            文件源码与 Markdown 双模查看 Panel Tab
 ├── new_workspace_modal.go     新建 Worktree / Agent 工作区弹窗（⇧⌘N）
@@ -329,7 +335,7 @@ hivetty/
 │   ├── brand.md               品牌规范与视觉规则（可视预览 docs/brand.html）
 │   └── RELEASING.md           macOS 签名、公证与自动更新发版说明
 ├── client/                    daemon Go 客户端
-├── ctl/                       控制面 CLI 命令（ls / split / run / capture / send / wait）
+├── ctl/                       控制面 CLI 命令（ls / split / run / capture / send / wait / review）
 ├── mcp/                       JSON-RPC 2.0 Stdio MCP Server
 ├── server/                    daemon HTTP + WebSocket + SSE 路由处理器
 ├── remote/                    远程访问网关：设备配对、消息协议、中继连接与端到端加密、本机管理接口与内嵌手机网页（web/）

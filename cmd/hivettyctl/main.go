@@ -91,6 +91,7 @@ func usage() {
   hivettyctl capture [-lines N] [-json]      读取终端尾部输出
   hivettyctl send [-paste] [-submit] <text>  向终端发送输入/回车/Ctrl-C
   hivettyctl wait [-states S] [-pattern RE]  阻塞等待终端达到目标状态
+  hivettyctl review <start|status|continue|stop>  让另一个 Agent 审工作区里的改动
   hivettyctl agents                          列出已注册 agent（含可用性）
   hivettyctl workspaces ...                  管理与编排终端工作区（短别名 ws）
   hivettyctl events [-wid ws-xxx]            订阅 SSE 实时事件流（NDJSON 输出）
