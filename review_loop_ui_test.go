@@ -602,3 +602,44 @@ func TestSessionSnapshotSkipsReviewer(t *testing.T) {
 		t.Fatalf("审查方不能当普通会话恢复，那样它就能改代码了: %+v", got)
 	}
 }
+
+// 审查停下来时 daemon 发一条标题为「审查」的通知，Mac 上要弹出来。提示和系统通知在同一处发出，
+// 测试里系统通知不会真的发，所以只看提示。
+func TestReviewStopNotifies(t *testing.T) {
+	a := newTestWorkbench()
+	a.workspaces[0].LastNotify = &client.WorkspaceNotification{Title: "审查", Body: "审查通过", At: time.Unix(100, 0)}
+	poll := func(want int) {
+		t.Helper()
+		a.pendingToasts = nil
+		a.recordStates(a.workspaces, true)
+		if len(a.pendingToasts) != want {
+			t.Fatalf("应弹 %d 条提示: %+v", want, a.pendingToasts)
+		}
+	}
+	// s-2 本来就在等确认，和审查无关的那条提示先过掉。
+	a.recordStates(a.workspaces, false)
+	poll(0) // 头一次见到时就有的通知，是早先停下的审查
+	history, unread := len(a.notifyHistory), a.workspaces[0].UnreadCount
+
+	a.workspaces[0].LastNotify = &client.WorkspaceNotification{Title: "审查", Body: "审查通过", At: time.Unix(200, 0)}
+	poll(1)
+	if got := a.pendingToasts[0].Title; got != "demo-repo 审查：审查通过" {
+		t.Fatalf("提示文字不对: %q", got)
+	}
+	poll(0) // 同一条只弹一次
+	// 列表和未读数由别处和 daemon 记，这里不能再加一份。
+	if len(a.notifyHistory) != history || a.workspaces[0].UnreadCount != unread {
+		t.Fatalf("不应多记通知: history=%d unread=%d", len(a.notifyHistory), a.workspaces[0].UnreadCount)
+	}
+
+	// 别的通知不弹，它之后再轮询到旧的审查通知也不重复。
+	review := a.workspaces[0].LastNotify
+	a.workspaces[0].LastNotify = &client.WorkspaceNotification{Title: "Agent", Body: "做完了", At: time.Unix(300, 0)}
+	poll(0)
+	a.workspaces[0].LastNotify = review
+	poll(0)
+
+	// 见过但还没有通知的工作区，第一条审查通知照样弹。
+	a.workspaces[1].LastNotify = &client.WorkspaceNotification{Title: "审查", Body: "审查方的终端已经关了", At: time.Unix(400, 0)}
+	poll(1)
+}

@@ -287,6 +287,7 @@ type app struct {
 	prevStates     map[string]string
 	blockedNotify  map[string]time.Time
 	errorNotify    map[string]time.Time
+	reviewNotified map[string]time.Time // 工作区 → 处理过的最后一条审查通知的时间，零值表示见过但还没有
 	pendingSplits  map[string]splitDir
 
 	// 原生自动更新状态
@@ -829,8 +830,24 @@ func (a *app) recordStates(ss []client.Workspace, notifyBlocked bool) {
 	if a.errorNotify == nil {
 		a.errorNotify = map[string]time.Time{}
 	}
+	if a.reviewNotified == nil {
+		a.reviewNotified = map[string]time.Time{}
+	}
 	now := time.Now()
 	for _, s := range ss {
+		// 审查停下来时 daemon 发一条标题为「审查」的通知。列表和未读数别处已经记了，这里只弹出来。
+		// 头一次见到的工作区只记时间：那是早先停下的审查。
+		last, seen := a.reviewNotified[s.ID]
+		at := last
+		if n := s.LastNotify; n != nil && n.Title == "审查" {
+			at = n.At
+		}
+		a.reviewNotified[s.ID] = at
+		if seen && notifyBlocked && !at.Equal(last) {
+			message := trDaemon(s.LastNotify.Body)
+			a.notify(s.Name + tr(" 审查：") + message)
+			a.sendDesktopNotification(s.ID, s.Name, tr("审查：")+message)
+		}
 		prev := a.prevStates[s.ID]
 		if prev == "working" && (s.AgentState == "done" || s.AgentState == "idle") {
 			a.refreshSSHGitInfo(s.ID)

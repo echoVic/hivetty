@@ -285,6 +285,8 @@ var enMessages = map[string]string{
 	" 需要确认：":  " needs your confirmation: ",
 	"执行出错":    "Error",
 	" 执行出错：":  " hit an error: ",
+	" 审查：":    " review: ",
+	"审查：":     "Review: ",
 	"新建工作区失败": "Could not create the workspace",
 	"当前没有待确认、报错、未读或刚完成的工作区": "No workspace is waiting, failed, unread or just finished",
 	"重命名工作区":    "Rename workspace",
