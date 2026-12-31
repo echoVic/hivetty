@@ -413,7 +413,7 @@ func DefaultCodexConfigPath() string {
 // 当前进程本身若是 hivetty / hivettyctl（大小写不敏感，如 .app 内的 Hivetty）则优先复用同版本二进制，
 // 否则依次查找同目录兄弟文件、PATH 中的 hivettyctl / hivetty，最后回退自身路径。
 func ResolveHookBinary() string {
-	exe, err := os.Executable()
+	exe, err := ProgramPath()
 	if err == nil && exe != "" {
 		base := filepath.Base(exe)
 		if strings.EqualFold(base, "hivetty") || strings.EqualFold(base, "hivettyctl") {

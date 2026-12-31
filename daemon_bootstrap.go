@@ -56,7 +56,7 @@ func bootstrapProcessEnv() {
 }
 
 func isAppBundleProcess() bool {
-	exe, err := os.Executable()
+	exe, err := engine.ProgramPath()
 	if err != nil {
 		return false
 	}
@@ -366,6 +366,9 @@ func runDaemonMode(addr, repoFlag string) error {
 		return err
 	}
 	defer ln.Close()
+	if exe, err := os.Executable(); err == nil {
+		removeOldDaemonCopies(listenAddr, exe)
+	}
 	orch, wm, err := buildDaemonComponents(repoDir, listenAddr, engineHandoff)
 	if err != nil {
 		return err
@@ -380,7 +383,7 @@ func runDaemonMode(addr, repoFlag string) error {
 	server.SetHealthInfo(func() map[string]any {
 		return map[string]any{
 			"version": applicationVersion(), "handoff": engine.HandoffVersion, "pid": os.Getpid(),
-			"exe_changed": exeAtStart.changed(), "exe": exeAtStart.path,
+			"exe_changed": exeAtStart.changed(), "exe": exeAtStart.path, "own_copy": runsFromOwnCopy(),
 		}
 	})
 	routes := append(remoteRoutes(ctx, wm, listenAddr), daemonUpgradeRoute(upgrades))

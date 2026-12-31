@@ -227,6 +227,7 @@ type app struct {
 	daemonVersion     string
 	daemonHandoff     int
 	daemonExeChanged  bool
+	daemonOwnCopy     bool   // daemon 从自己的副本运行，应用更新不影响它的权限
 	daemonExe         string // daemon 运行的程序；旧 daemon 不报，为空
 	daemonUpgrading   bool
 	daemonUpgradeOpen bool
@@ -2646,7 +2647,6 @@ func main() {
 		return
 	}
 
-	bootstrapProcessEnv()
 	os.Args = filterMacOSLaunchArgs(os.Args)
 
 	var (
@@ -2674,6 +2674,14 @@ func main() {
 		}
 	}
 	addr = normalizeListenAddr(addr)
+
+	if *daemonMode {
+		// 成功时本进程已从副本重新开始，不会走到下一行。要赶在准备环境之前，那一步可能要一两秒，不值得做两遍。
+		if err := runFromOwnCopy(addr); err != nil {
+			log.Printf("hivettyd: 不能从副本运行，改为直接运行应用里的程序: %v", err)
+		}
+	}
+	bootstrapProcessEnv()
 
 	if *daemonMode {
 		if err := runDaemonMode(addr, repoArg); err != nil {

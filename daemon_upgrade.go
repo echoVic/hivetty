@@ -35,17 +35,17 @@ import (
 
 // exeIdentity 记着 daemon 启动时磁盘上那个程序文件是哪一个。
 //
-// 程序文件在 daemon 运行期间被换掉（应用更新、重新构建）之后，macOS 过几分钟就不再认这个进程：
-// 它启动的终端在「文稿」「桌面」「下载」里做访问检查会被拒绝（git 报 Operation not permitted，
-// Homebrew 报当前目录不可读），读写文件本身倒还正常。原地 exec 成磁盘上的程序之后恢复，
-// 已经开着的终端也一起恢复。所以 daemon 自己报告「程序文件变了」，界面据此尽快升级它。
+// 应用更新、重新构建会在 daemon 运行期间换掉应用里的程序。daemon 自己报告「程序文件变了」，
+// 界面据此把它升级到新的那一份。daemon 平时从自己的副本运行（见 daemon_copy_darwin.go），
+// 不受影响；这里记的始终是应用里的那个文件。直接从应用里运行的旧版 daemon 则必须尽快升级：
+// 过几分钟它启动的终端在「文稿」等目录里就会被拒绝，那之后再升级也不一定能恢复。
 type exeIdentity struct {
 	path string
 	info os.FileInfo
 }
 
 func statOwnExecutable() exeIdentity {
-	path, err := os.Executable()
+	path, err := engine.ProgramPath()
 	if err != nil {
 		return exeIdentity{}
 	}
@@ -130,7 +130,7 @@ func daemonUpgradeRoute(upgrades chan<- daemonUpgradeRequest) func(*http.ServeMu
 // daemonUpgradeTarget 决定升级换成哪个程序：请求指定了就用它（必须是绝对路径），否则用本进程的程序。
 func daemonUpgradeTarget(exe string) (string, error) {
 	if exe == "" {
-		own, err := os.Executable()
+		own, err := engine.ProgramPath()
 		if err != nil {
 			return "", fmt.Errorf("找不到程序自身的路径: %w", err)
 		}

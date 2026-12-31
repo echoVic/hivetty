@@ -75,9 +75,10 @@ var enMessages = map[string]string{
 	"daemon 不是由 launchd 管理的任务（%s），请手动结束它后重新打开 Hivetty": "The daemon is not a launchd job (%s). Quit it manually, then reopen Hivetty.",
 	"launchd 在 %s 内没有清掉任务 %s":                          "launchd did not remove the job within %s: %s",
 	// daemon_upgrade_ui.go
-	"较早的版本":     "an earlier version",
-	"升级 daemon": "Upgrade daemon",
-	"升级中…":      "Upgrading…",
+	"较早的版本":                 "an earlier version",
+	"升级 daemon":             "Upgrade daemon",
+	"升级中…":                  "Upgrading…",
+	"后台 daemon 是%s，应用是 v%s": "The background daemon is %s and the app is v%s.",
 	"后台 daemon 是%s，应用是 v%s；升级前它启动的终端可能在「文稿」等目录里出权限问题": "The background daemon is %s and the app is v%s. Until it is upgraded, its terminals may hit permission errors in folders such as Documents.",
 	"升级后台 daemon": "Upgrade the background daemon",
 	"应用更新会替换磁盘上的程序文件，而 daemon 还在运行旧的那一份；过几分钟 macOS 就不再认它，它启动的终端在「文稿」「桌面」「下载」里会出权限问题（例如 git 报 Operation not permitted）。": "An app update replaces the program on disk while the daemon keeps running the old copy. A few minutes later macOS stops recognising it, and the terminals it started get permission errors in Documents, Desktop and Downloads (for example git reports “Operation not permitted”).",

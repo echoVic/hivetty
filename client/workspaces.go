@@ -26,8 +26,11 @@ type HealthInfo struct {
 	// PID 是 daemon 的进程号，升级交接前后不变。
 	PID int `json:"pid,omitempty"`
 	// ExeChanged 表示 daemon 启动之后磁盘上的程序文件被换掉了（应用更新或重新构建），
-	// 即使版本号相同也需要升级：这样的 daemon 启动的终端在受保护目录里会出权限问题。
+	// 即使版本号相同也需要升级。
 	ExeChanged bool `json:"exe_changed,omitempty"`
+	// OwnCopy 表示 daemon 从自己的副本运行，应用的包被换掉不影响它。不是的话（0.7.0 及更早），
+	// 应用更新后它启动的终端在受保护目录里会出权限问题。
+	OwnCopy bool `json:"own_copy,omitempty"`
 	// Exe 是 daemon 运行的程序路径。0.5.0 及更早的 daemon 不报，也不认升级请求里的目标程序。
 	Exe string `json:"exe,omitempty"`
 }

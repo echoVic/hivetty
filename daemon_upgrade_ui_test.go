@@ -470,3 +470,21 @@ func TestRefusedUpgradeIsNotRetriedOnReconnect(t *testing.T) {
 		t.Fatalf("手动升级仍走不中断会话的升级，文本: %q", tt.Texts())
 	}
 }
+
+// 从自己的副本运行的 daemon 不怕应用的包被换掉，升级提示就不该再说它的终端会出权限问题。
+func TestUpgradePromptWarnsOnlyWhenTheDaemonIsAtRisk(t *testing.T) {
+	for _, ownCopy := range []bool{false, true} {
+		a := newTestWorkbench()
+		tt := ui.NewTester(a.view, 1100, 700)
+		a.setDaemonInfo(client.HealthInfo{Version: "0.0.1", Handoff: 1, OwnCopy: ownCopy})
+		a.publish()
+		tt.Frame()
+		if err := tt.Click("升级 daemon"); err != nil {
+			t.Fatal(err)
+		}
+		text := strings.Join(tt.Texts(), "\n")
+		if !strings.Contains(text, "不会中断终端会话") || strings.Contains(text, "Operation not permitted") == ownCopy {
+			t.Fatalf("ownCopy=%v 时弹窗说的不对: %q", ownCopy, text)
+		}
+	}
+}

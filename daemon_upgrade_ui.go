@@ -33,6 +33,7 @@ func (a *app) setDaemonInfo(h client.HealthInfo) {
 	a.daemonVersion = h.Version
 	a.daemonHandoff = h.Handoff
 	a.daemonExeChanged = h.ExeChanged
+	a.daemonOwnCopy = h.OwnCopy
 	a.daemonExe = h.Exe
 }
 
@@ -111,6 +112,9 @@ func (a *app) daemonUpgradeButton() {
 			s.TextColor(func() s.Color { a.observe(); return s.Hex(a.palette().Honey) })).
 			Label(label).Tooltip(func() string {
 			a.observe()
+			if a.daemonOwnCopy {
+				return trf("后台 daemon 是%s，应用是 v%s", a.daemonVersionLabel(), applicationVersion())
+			}
 			return trf("后台 daemon 是%s，应用是 v%s；升级前它启动的终端可能在「文稿」等目录里出权限问题", a.daemonVersionLabel(), applicationVersion())
 		}).Disabled(func() bool { a.observe(); return a.daemonUpgrading }).
 			OnClick(onUI(a, func() { a.daemonUpgradeOpen = true })).Children(func() {
@@ -127,6 +131,9 @@ func (a *app) daemonUpgradeDialog() {
 	ui.DynamicOn(func() captions {
 		a.observe()
 		stale := tr("应用更新会替换磁盘上的程序文件，而 daemon 还在运行旧的那一份；过几分钟 macOS 就不再认它，它启动的终端在「文稿」「桌面」「下载」里会出权限问题（例如 git 报 Operation not permitted）。")
+		if a.daemonOwnCopy {
+			stale = ""
+		}
 		restartNote := tr("\n\n重启会中断所有终端会话；工作区会按保存的状态恢复，Claude Code 等 Agent 会用 --resume 接回原来的对话。建议在 Agent 都空闲时再做。之后的升级不再需要重启。")
 		if a.daemonNeedsRestart {
 			from := tr("另一份 Hivetty")
