@@ -5,10 +5,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/echoVic/hivetty/engine/pty"
 )
 
 var handoffCounterRE = regexp.MustCompile(`(?m)^line (\d+)\r?$`)
@@ -156,14 +159,120 @@ func TestAbortHandoffResumesReading(t *testing.T) {
 	}
 }
 
-func TestRestoreHandoffEndsTerminalsItCannotPlace(t *testing.T) {
+// 工作区的目录可能早就删了（比如清掉的 worktree），终端却 cd 去了别处接着干活。
+// 升级不能因此把里面活着的会话杀掉。
+func TestHandoffKeepsTerminalsWhoseFolderIsGone(t *testing.T) {
+	keep, gone, elsewhere := plainDir(t, "keep"), plainDir(t, "gone"), plainDir(t, "elsewhere")
+	old := newWorkspaceTestManager(t, keep)
+	ws, err := old.Create(CreateWorkspaceRequest{Name: "gone", Agent: "sh", Kind: WorkspaceKindLocal, Dir: gone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	aux, err := old.AddTerminal(ws.ID, "shell", "aux", []string{"sh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []*pty.Session{ws.PTY(), aux.PTY} {
+		if _, err := p.Write([]byte("cd '" + elsewhere + "' && echo moved-$((40+2))\n")); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, 5*time.Second, "终端换了目录", func() bool {
+			return regexp.MustCompile(`(?m)^moved-42\r?$`).Match(p.Scrollback())
+		})
+	}
+	mainPID, auxPID := ws.PTY().Pid(), aux.PTY.Pid()
+	if err := os.RemoveAll(gone); err != nil {
+		t.Fatal(err)
+	}
+	h, err := old.PrepareHandoff()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	next := newWorkspaceTestManager(t, keep)
+	restored, adopted, err := next.RestoreHandoff(crossExec(t, h))
+	if err != nil || restored != 1 || adopted != 2 {
+		t.Fatalf("RestoreHandoff: restored=%d adopted=%d err=%v", restored, adopted, err)
+	}
+	got, err := next.Get(ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.PTY().Pid() != mainPID {
+		t.Fatalf("主终端的进程被换掉了：%d → %d", mainPID, got.PTY().Pid())
+	}
+	if gotAux, err := got.Terminal(aux.ID); err != nil || gotAux.PTY.Pid() != auxPID {
+		t.Fatalf("辅助终端的进程被换掉了：%d → %v (%v)", auxPID, gotAux, err)
+	}
+}
+
+// 主终端已经退出、目录也没了，辅助终端还活着：主终端得换个地方重新启动，不能连累辅助终端。
+func TestHandoffKeepsLiveTerminalWhenMainExitedAndFolderIsGone(t *testing.T) {
 	keep, gone := plainDir(t, "keep"), plainDir(t, "gone")
+	old := newWorkspaceTestManager(t, keep)
+	ws, err := old.Create(CreateWorkspaceRequest{Name: "gone", Agent: "sh", Kind: WorkspaceKindLocal, Dir: gone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	aux, err := old.AddTerminal(ws.ID, "shell", "aux", []string{"sh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	auxPID := aux.PTY.Pid()
+	h, err := old.PrepareHandoff()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h = crossExec(t, h)
+	h.Terminals = slices.DeleteFunc(h.Terminals, func(ht HandoffTerminal) bool {
+		if ht.TID == MainTerminalID {
+			_ = syscall.Close(ht.Session.FD)
+			return true
+		}
+		return false
+	})
+	if err := os.RemoveAll(gone); err != nil {
+		t.Fatal(err)
+	}
+
+	next := newWorkspaceTestManager(t, keep)
+	restored, adopted, err := next.RestoreHandoff(h)
+	if err != nil || restored != 1 || adopted != 1 {
+		t.Fatalf("RestoreHandoff: restored=%d adopted=%d err=%v", restored, adopted, err)
+	}
+	got, err := next.Get(ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotAux, err := got.Terminal(aux.ID); err != nil || gotAux.PTY.Pid() != auxPID {
+		t.Fatalf("辅助终端的进程被换掉了：%d → %v (%v)", auxPID, gotAux, err)
+	}
+}
+
+// 不是升级交接（daemon 重启过、终端都不在了）时，目录没了的工作区照旧不恢复。
+func TestRestoreSkipsWorkspaceWhoseFolderIsGone(t *testing.T) {
+	keep, gone := plainDir(t, "keep"), plainDir(t, "gone")
+	old := newWorkspaceTestManager(t, keep)
+	if _, err := old.Create(CreateWorkspaceRequest{Name: "gone", Agent: "sh", Kind: WorkspaceKindLocal, Dir: gone}); err != nil {
+		t.Fatal(err)
+	}
+	st := old.snapshotState()
+	if err := os.RemoveAll(gone); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := newWorkspaceTestManager(t, keep).restoreState(st, nil); err != nil || n != 0 {
+		t.Fatalf("restoreState: %d, %v", n, err)
+	}
+}
+
+func TestRestoreHandoffEndsTerminalsItCannotPlace(t *testing.T) {
+	keep, other := plainDir(t, "keep"), plainDir(t, "other")
 	old := newWorkspaceTestManager(t, keep)
 	kept, err := old.Create(CreateWorkspaceRequest{Name: "keep", Agent: "sh", Kind: WorkspaceKindLocal})
 	if err != nil {
 		t.Fatal(err)
 	}
-	lost, err := old.Create(CreateWorkspaceRequest{Name: "gone", Agent: "sh", Kind: WorkspaceKindLocal, Dir: gone})
+	lost, err := old.Create(CreateWorkspaceRequest{Name: "lost", Agent: "sh", Kind: WorkspaceKindLocal, Dir: other})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,9 +281,7 @@ func TestRestoreHandoffEndsTerminalsItCannotPlace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.RemoveAll(gone); err != nil {
-		t.Fatal(err)
-	}
+	h.State.Workspaces = slices.DeleteFunc(h.State.Workspaces, func(pw PersistedWorkspace) bool { return pw.ID == lost.ID })
 
 	next := newWorkspaceTestManager(t, keep)
 	restored, adopted, err := next.RestoreHandoff(crossExec(t, h))
@@ -182,9 +289,9 @@ func TestRestoreHandoffEndsTerminalsItCannotPlace(t *testing.T) {
 		t.Fatalf("RestoreHandoff: restored=%d adopted=%d err=%v", restored, adopted, err)
 	}
 	if _, err := next.Get(kept.ID); err != nil {
-		t.Fatalf("目录还在的工作区应恢复: %v", err)
+		t.Fatalf("状态里有的工作区应恢复: %v", err)
 	}
-	// 目录没了的工作区恢复不了，它的进程不能留着没人管。
+	// 状态里没有这个工作区，它的终端没有地方可放，进程不能留着没人管。
 	// 真实流程里 exec 之后只有新进程拿着这个 PTY，关掉它进程就能退干净；这里旧会话还占着
 	// 同一个 PTY 而且不读，会话组长退出时要等输出排空，所以让旧会话接着读。
 	lost.PTY().Thaw()

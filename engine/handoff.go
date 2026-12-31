@@ -139,7 +139,7 @@ func (m *WorkspaceManager) AbortHandoff() {
 }
 
 // RestoreHandoff 在新 daemon 里按交接内容重建工作区，返回重建的工作区数和接回的终端数。
-// 没能接回的终端（对应的工作区已不可用，或接管失败改为重新启动）会被结束，不留下没人管的进程。
+// 没能接回的终端（状态里没有它的工作区，或接管失败改为重新启动）会被结束，不留下没人管的进程。
 func (m *WorkspaceManager) RestoreHandoff(h *DaemonHandoff) (restored, adopted int, err error) {
 	if h == nil {
 		return 0, 0, fmt.Errorf("没有交接内容")
@@ -173,6 +173,19 @@ type adoption struct {
 	terminals  map[string]*HandoffTerminal
 	workspaces map[string]*HandoffWorkspace
 	adopted    int
+}
+
+// holds 报告交接里有没有这个工作区的终端。
+func (a *adoption) holds(wid string) bool {
+	if a == nil {
+		return false
+	}
+	for _, t := range a.terminals {
+		if t.WID == wid {
+			return true
+		}
+	}
+	return false
 }
 
 func terminalKey(wid, tid string) string { return wid + "\x00" + tid }

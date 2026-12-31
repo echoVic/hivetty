@@ -271,7 +271,9 @@ func (m *WorkspaceManager) restoreState(st PersistedDaemonState, adopt *adoption
 	var looped []*Workspace
 	reviewers, lost := m.reviewerStarts(st, adopt), map[string]error{} // lost 是恢复不了的审查方，按工作区记
 	for _, pw := range st.Workspaces {
-		if strings.TrimSpace(pw.ID) == "" || !isDirUsable(pw.Dir) {
+		// 目录没了的工作区不恢复。但升级交接里它的终端还活着（多半早就 cd 去了别处），那就照样接回来：
+		// 跳过它，里面的会话就会被当成没地方放的结束掉。
+		if strings.TrimSpace(pw.ID) == "" || !isDirUsable(pw.Dir) && !adopt.holds(pw.ID) {
 			continue
 		}
 		m.mu.Lock()
@@ -337,6 +339,11 @@ func (m *WorkspaceManager) restoreState(st PersistedDaemonState, adopt *adoption
 				mainDir = mainPT.Dir
 			} else if isDirUsable(pw.Cwd) {
 				mainDir = pw.Cwd
+			}
+		}
+		if !isDirUsable(mainDir) { // 只有别的终端还活着、主终端要重新启动时才用得上
+			if mainDir, _ = os.UserHomeDir(); isDirUsable(pw.RepoRoot) {
+				mainDir = pw.RepoRoot
 			}
 		}
 		mainTitle := pw.Agent
