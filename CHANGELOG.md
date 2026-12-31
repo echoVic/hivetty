@@ -2,7 +2,9 @@
 
 All notable changes to Hivetty will be documented in this file.
 
-## [Unreleased]
+## [0.7.1] - 2026-12-31
+
+更新到这一版时，安装仍由旧版本来做，下面的修复从再下一次更新起才完全生效。更新前先让 Agent 停下来，更新后马上重新打开应用。
 
 ### Fixed
 
