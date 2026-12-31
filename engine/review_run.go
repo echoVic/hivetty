@@ -49,13 +49,20 @@ func (s *Workspace) reviewSnapshot() *reviewState {
 // mainAgent 看进程，返回主终端前台正在跑的 Agent，没有则为空。
 // 被挂起（Ctrl-Z）或在后台的不算：这时接收输入的是 Shell。
 func (s *Workspace) mainAgent() string {
+	name, _ := s.readMainAgent()
+	return name
+}
+
+// readMainAgent 同 mainAgent，known 为假表示没读到：机器很忙时 ps 会超时，或者只读到一半。
+func (s *Workspace) readMainAgent() (name string, known bool) {
 	t := s.main()
 	if exited, _ := t.PTY.Exited(); exited {
-		return ""
+		return "", true
 	}
+	root := []int{t.PTY.Pid()}
 	snap, ok := snapshotProcesses() // 不用共用的快照：那份可能是一秒前的，Agent 刚好在这一秒里退出
-	if !ok {
-		return ""
+	if !ok || !snap.hasAll(root) {
+		return "", false
 	}
 	for pid, p := range snap.procs {
 		if !strings.Contains(p.Stat, "+") { // 进程树保持原样，只是不认后台进程的命令
@@ -63,8 +70,8 @@ func (s *Workspace) mainAgent() string {
 			snap.procs[pid] = p
 		}
 	}
-	name, _ := detectActiveProcess([]int{t.PTY.Pid()}, snap)
-	return name
+	name, _ = detectActiveProcess(root, snap)
+	return name, true
 }
 
 var errNoReviewAuthor = errors.New("主终端里跑的不是 Claude Code 或 Codex")
@@ -425,7 +432,11 @@ func (l reviewState) codeChanged() bool {
 }
 
 func (m *WorkspaceManager) askAuthor(s *Workspace, l reviewState) (reviewEvent, bool) {
-	if !slices.Contains(reviewAgents, s.mainAgent()) { // 可能已经回到 Shell，贴进去会被当成命令执行
+	agent, known := s.readMainAgent()
+	if !known { // 不等于退出了：下次再看，一直读不到才暂停
+		return reviewEvent{kind: reviewStuck}, l.Phase != LoopPaused && time.Since(l.WaitSince) >= m.reviewWait
+	}
+	if !slices.Contains(reviewAgents, agent) { // 可能已经回到 Shell，贴进去会被当成命令执行
 		return reviewEvent{kind: reviewInterrupt, detail: "主终端里的 Agent 已经退出"}, true
 	}
 	return m.sendReview(s, MainTerminalID, authorPrompt(l), "")

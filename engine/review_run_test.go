@@ -504,6 +504,56 @@ func TestReviewLoopNeverPastesIntoShell(t *testing.T) {
 	}
 }
 
+// 机器很忙时（比如刚从睡眠里醒来）ps 会超时。读不到进程不等于 Agent 退出了：等读得到了再发。
+func TestReviewLoopWaitsWhenProcessesCannotBeRead(t *testing.T) {
+	for name, script := range map[string]string{
+		"超时":    "#!/bin/sh\nexec sleep 5\n",
+		"只读到一半": "#!/bin/sh\necho '1 0 Ss /sbin/launchd'\nexec sleep 5\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			lt := newLoopTest(t)
+			l := lt.start(ReviewLoopRequest{Confirm: true})
+			lt.findings(l.ReviewerTID, must1)
+			lt.waitPhase(LoopConfirm)
+			path, slow := os.Getenv("PATH"), t.TempDir()
+			writeExecutableScript(t, filepath.Join(slow, "ps"), script)
+			t.Setenv("PATH", slow+":"+path)
+			if _, err := lt.m.ContinueReviewLoop(lt.w.ID, nil); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(2 * time.Second) // 够 ps 超时两次
+			if got := lt.w.ReviewLoop(); got.Phase != LoopFixing {
+				t.Fatalf("Agent 还在，不该停下: %s %q", got.Phase, got.Detail)
+			}
+			if out := lt.output(MainTerminalID); strings.Contains(out, "会崩溃") {
+				t.Fatalf("还不知道前台是谁就发了: %s", out)
+			}
+			t.Setenv("PATH", path)
+			lt.waitOutput(MainTerminalID, "会崩溃")
+		})
+	}
+}
+
+// 一直读不到进程时也不能无限等下去。
+func TestReviewLoopPausesWhenProcessesStayUnreadable(t *testing.T) {
+	lt := newLoopTest(t)
+	lt.m.reviewWait = 500 * time.Millisecond
+	l := lt.start(ReviewLoopRequest{Confirm: true})
+	lt.findings(l.ReviewerTID, must1)
+	lt.waitPhase(LoopConfirm)
+	path, slow := os.Getenv("PATH"), t.TempDir()
+	writeExecutableScript(t, filepath.Join(slow, "ps"), "#!/bin/sh\nexec sleep 5\n")
+	t.Setenv("PATH", slow+":"+path)
+	if _, err := lt.m.ContinueReviewLoop(lt.w.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := lt.waitPhase(LoopPaused); got.Detail == "主终端里的 Agent 已经退出" {
+		t.Errorf("Agent 还在: %q", got.Detail)
+	}
+	t.Setenv("PATH", path)
+	lt.waitOutput(MainTerminalID, "会崩溃") // 读得到了就自己接着走
+}
+
 // Agent 被挂起或放到后台时进程还在，但前台是 Shell。
 func TestMainAgentMustBeInForeground(t *testing.T) {
 	_, w := reviewWorkspace(t, newGitRepoForSessions(t), "cat")
