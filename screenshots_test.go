@@ -40,6 +40,7 @@ type shotScene struct {
 var shotScenes = []shotScene{
 	{name: "hero", w: 1360, h: 840},
 	{name: "diff", w: 1360, h: 840, open: openShotDiff},
+	{name: "review", w: 1360, h: 840, open: openShotReview},
 	{name: "notify", w: 1360, h: 840, crop: image.Rect(0, 0, 630, 340), open: openShotNotify},
 	{name: "palette", w: 1000, h: 760, crop: image.Rect(210, 135, 790, 625), open: openShotPalette},
 	{name: "worktree", w: 1000, h: 760, crop: image.Rect(145, 115, 855, 655), open: openShotWorktree},
@@ -125,7 +126,7 @@ func newShotDemo(t *testing.T, sc shotScene, en, dark bool) *shotDemo {
 	d.term(t, "w-pay", "dev", dark, d.devOutput())
 	d.term(t, "w-pay", "tests", dark, d.testOutput())
 	su := d.a.workspaceViewState(d.a.findWorkspace("w-pay"))
-	if sc.name != "diff" { // Diff 自己会在右边分出一栏
+	if sc.name != "diff" && sc.name != "review" { // Diff 自己会在右边分出一栏
 		left := su.focusedPaneID
 		su.splitLeaf(su.splitLeaf(left, splitHorizontal, "dev"), splitVertical, "tests")
 		su.findLeafByTID("agent").tabs = []string{"agent"}
@@ -273,6 +274,23 @@ func (d *shotDemo) claudeOutput() string {
 		sgrCyan + "> " + sgrOff
 }
 
+// fixOutput 是作者收到第一轮意见以后的样子。
+func (d *shotDemo) fixOutput() string {
+	tool := func(name, arg string) string {
+		return sgrGreen + "● " + sgrOff + sgrBold + name + sgrOff + " " + arg + "\n"
+	}
+	return sgrBold + "Claude Code" + sgrOff + sgrDim + " · ~/work/shop-webhook (feat/webhook)" + sgrOff + "\n\n" +
+		sgrGreen + "● " + sgrOff + d.l("验签已经接到 /webhooks/payment，测试都过了。", "The check now guards /webhooks/payment and all tests pass.") + "\n\n" +
+		sgrCyan + "> " + sgrOff + d.l("[hivetty 审查意见] Codex 审查了你的改动\n  （第 1 轮，最多 3 轮），认为下面这些必须改。\n  逐条核实：说得对的就改；说得不对的不要改。",
+		"[hivetty review] Codex reviewed your changes\n  (round 1 of at most 3) and thinks the following\n  must be fixed. Check each one.") + "\n\n" +
+		"  1. src/payments/webhook.ts:14\n  2. src/routes.ts:17\n\n" +
+		sgrGreen + "● " + sgrOff + d.l("两条都成立，我来改。", "Both are right. Fixing them now.") + "\n\n" +
+		tool("Read", "src/payments/webhook.ts, src/routes.ts") +
+		tool("Edit", "src/payments/webhook.ts") + "\n" +
+		sgrCyan + "✳ " + d.l("正在改 src/routes.ts…", "Editing src/routes.ts…") + sgrOff + "\n\n" +
+		sgrCyan + "> " + sgrOff
+}
+
 func (d *shotDemo) devOutput() string {
 	hmr := func(at, file string) string {
 		return sgrDim + at + sgrOff + " " + sgrCyan + "[vite]" + sgrOff + " " + sgrGreen + "hmr update " + sgrOff + sgrDim + file + sgrOff + "\n"
@@ -417,6 +435,35 @@ func openShotDiff(t *testing.T, d *shotDemo) {
 		Body: d.l("验签失败要返回 401，别抛 500", "Return 401 when the check fails, not 500")})
 	a.publish()
 	tt.Frame()
+}
+
+// openShotReview 是审查循环进行到一半：Codex 审完第一轮，Claude 正在改，意见挂在对应的行上。
+func openShotReview(t *testing.T, d *shotDemo) {
+	a, tt := d.a, d.tt
+	d.term(t, "w-pay", "agent", a.activeDark, d.fixOutput())
+	at := time.Date(2026, 12, 31, 10, 21, 0, 0, time.Local)
+	ws := a.findWorkspace("w-pay")
+	ws.Terminals = append(ws.Terminals[:1:1], client.WorkspaceTerminal{ID: "review", Role: "agent", Title: d.l("审查 · Codex", "Review · Codex"), Alive: true, DetectedAgent: "codex", AgentState: "done"})
+	ws.Ports, ws.StatusText = nil, ""
+	ws.ReviewLoop = &client.ReviewLoop{ID: "review-1", Author: "claude", Reviewer: "codex", ReviewerTID: "review", Round: 1, MaxRounds: 3, Phase: client.LoopFixing, StartedAt: at,
+		Rounds: []client.ReviewRound{{N: 1, At: at, Findings: []client.ReviewFinding{
+			{Severity: client.SeverityMust, File: "src/payments/webhook.ts", Line: 14, Body: d.l(
+				"请求没带 x-sent-at 时，sentAt 是 NaN，这个比较永远不成立，过期检查就被绕过了。先确认它是有效数字。",
+				"Without an x-sent-at header, sentAt is NaN and this comparison is never true, so the age check is skipped. Check that it is a valid number first.")},
+			{Severity: client.SeverityMust, File: "src/routes.ts", Line: 17, Body: d.l(
+				"WebhookError 没有人接，验签失败会返回 500，README 里写的是 401。",
+				"Nothing catches WebhookError, so a failed check returns 500, while the README says 401.")},
+			{Severity: client.SeveritySuggest, File: "src/payments/webhook.test.ts", Line: 18, Body: d.l(
+				"补一个没带时间的测试。", "Add a test for a missing timestamp.")},
+		}}}}
+	d.term(t, "w-pay", "review", a.activeDark, "")
+	a.reviewDiffSeen = map[string]string{"w-pay": "review-1/1"} // 演示数据就是审查时的代码，不用重新采集
+	a.openDiffTab("w-pay")
+	a.publish()
+	tt.Frame()
+	if err := tt.Click("src/payments/webhook.ts:14"); err != nil { // 滚到这条意见挂着的那一行
+		t.Fatal(err)
+	}
 }
 
 func openShotNotify(t *testing.T, d *shotDemo) {
