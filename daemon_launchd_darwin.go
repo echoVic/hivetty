@@ -17,9 +17,12 @@ import (
 // GUI 直接拉起的 daemon 即便 setsid 了，也还和 GUI 同属一个进程组合（coalition）。
 // GUI 退出时还有进程留下，loginwindow 会去问「后台任务管理」这个 App 能不能在后台继续运行，
 // 回答「不能」或者出错，就把组合里剩下的进程全部杀掉，所有终端会话随之中断。
-// 交给 launchd 启动的 daemon 和它拉起的进程在自己的组合里，杀的时候不在名单上。
-// 这个任务仍会记在 GUI 名下（LaunchServices 的 loadedJobs），所以退出时照样会问一次，
-// 回答「允许」时 Dock 图标会留到 daemon 退出，和直接拉起时一样。
+// 交给 launchd 启动的 daemon 和它拉起的进程在自己的组合里，不会跟着组合一起被杀。
+//
+// 但这个任务仍记在 GUI 名下（LaunchServices 的 loadedJobs），退出时照样会问一次：回答「允许」时
+// Dock 图标会留到 daemon 退出；「不能」或者出错时，任务会被卸掉，daemon 一样没了。这个归属甩不掉：
+// 让 launchctl 声明不归 GUI 负责、或者隔着另一个任务去加载，都还是记在 GUI 名下。
+// 平时不会出错，只有退出的同时应用的包正好被换掉才会，见 holdBundleSwap。
 //
 // 任务只加载进当前登录会话（gui/<uid> 域），不写进 ~/Library/LaunchAgents，
 // 所以不会开机自启；plist 加载完就删掉。

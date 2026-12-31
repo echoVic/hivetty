@@ -3,6 +3,7 @@ package main
 import (
 	_ "embed"
 	"encoding/json"
+	"log"
 	"strings"
 	"time"
 
@@ -62,6 +63,12 @@ func (nativeUpdateBackend) OnInstalled(fn func()) func()  { return updater.OnIns
 
 func configureNativeUpdater() {
 	mygo.Use(updater.New(updaterOptions()))
+	// 不跟着窗口走：窗口关了应用还在，后台照样会装更新。
+	updater.OnInstalled(func() {
+		if err := holdBundleSwap(bundleSwapDelay); err != nil {
+			log.Printf("hivetty: 推迟不了换包，退出时终端会话可能被系统结束: %v", err)
+		}
+	})
 }
 
 func updaterMenuItem() *mygo.MenuItem {
