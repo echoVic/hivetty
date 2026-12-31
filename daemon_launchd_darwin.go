@@ -85,6 +85,11 @@ func stopDaemonService(addr string) error {
 	return stopLaunchdJob(runLaunchctl, os.Getuid(), launchdDaemonLabel(addr), 30*time.Second)
 }
 
+// daemonServiceRunning 报告 launchd 是不是正在运行 addr 上的 daemon。
+func daemonServiceRunning(addr string) bool {
+	return launchdState(runLaunchctl, fmt.Sprintf("gui/%d/%s", os.Getuid(), launchdDaemonLabel(addr))) == launchdJobRunning
+}
+
 func stopLaunchdJob(launchctl launchctlFunc, uid int, label string, timeout time.Duration) error {
 	target := fmt.Sprintf("gui/%d/%s", uid, label)
 	if launchdState(launchctl, target) == launchdJobAbsent {

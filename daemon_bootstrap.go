@@ -422,7 +422,7 @@ func runDaemonMode(addr, repoFlag string) error {
 //  1. 先探活 /healthz，已运行则直接复用（关窗后重开秒恢复）
 //  2. 未运行且为本机回环地址时，拉起自身 `-daemon`，使终端会话在关闭 GUI 后依然存活：
 //     macOS 上交给 launchd，其它系统以脱离会话的子进程（setsid）方式
-//  3. 若脱离拉起失败（例如 go run 临时产物等），降级为进程内嵌 daemon
+//  3. 若脱离拉起失败（例如 go run 临时产物等），降级为进程内嵌 daemon；系统服务还在跑它就接着等
 func ensureDaemon(cli *client.Client, addr, repoDir string, autostart bool) (func(), error) {
 	if _, err := cli.HealthInfo(); err == nil {
 		return nil, nil
@@ -433,16 +433,29 @@ func ensureDaemon(cli *client.Client, addr, repoDir string, autostart bool) (fun
 	}
 
 	if err := spawnDetachedDaemon(listenAddr, repoDir); err == nil {
-		deadline := time.Now().Add(2500 * time.Millisecond)
-		for time.Now().Before(deadline) {
-			if _, herr := cli.HealthInfo(); herr == nil {
-				return nil, nil
-			}
-			time.Sleep(50 * time.Millisecond)
+		// 更新后第一次启动要让系统扫描新文件，会话多时还要一个个恢复，都可能超过 2.5 秒。
+		// 这时在界面进程里另起一个 daemon 只会更糟：退出应用时会话跟着全没了。
+		up := func() bool { _, err := cli.HealthInfo(); return err == nil }
+		running := func() bool { return daemonServiceRunning(listenAddr) }
+		if waitDaemonUp(up, running, 2500*time.Millisecond, 30*time.Second) {
+			return nil, nil
 		}
 	}
 
 	return startEmbeddedDaemon(listenAddr, repoDir)
+}
+
+// waitDaemonUp 等到 up 报告 daemon 起来了。过了 patience 还没起来时，只要 running 说系统服务还在跑它，
+// 就接着等，最多等 limit。
+func waitDaemonUp(up, running func() bool, patience, limit time.Duration) bool {
+	start := time.Now()
+	for !up() {
+		if waited := time.Since(start); waited >= limit || waited >= patience && !running() {
+			return false
+		}
+		time.Sleep(min(50*time.Millisecond, patience))
+	}
+	return true
 }
 
 func spawnDetachedDaemon(addr, repoDir string) error {

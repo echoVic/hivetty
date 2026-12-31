@@ -127,3 +127,29 @@ func TestDaemonAcceptsConnectionsWhileRestoring(t *testing.T) {
 		t.Error("恢复完了还没有回答")
 	}
 }
+
+// daemon 第一次启动、或者恢复的会话多时，可能要好几秒。系统服务说它还在跑，界面就接着等：
+// 不等的话会在界面进程里另起一个 daemon，退出应用时会话跟着全没了。
+func TestWaitDaemonUpKeepsWaitingWhileTheServiceRuns(t *testing.T) {
+	const patience, limit = 40 * time.Millisecond, 400 * time.Millisecond
+	start := time.Now()
+	after := func(d time.Duration) func() bool { return func() bool { return time.Since(start) >= d } }
+	yes, no := func() bool { return true }, func() bool { return false }
+	for _, c := range []struct {
+		name        string
+		up, running func() bool
+		want        bool
+		min, max    time.Duration
+	}{
+		{"很快就起来", after(10 * time.Millisecond), no, true, 0, 40 * time.Millisecond},
+		{"起得慢但还在跑", after(200 * time.Millisecond), yes, true, 200 * time.Millisecond, limit},
+		{"没有在跑的服务", no, no, false, patience, 200 * time.Millisecond},
+		{"一直在跑却不回应", no, yes, false, limit, 3 * time.Second},
+	} {
+		start = time.Now()
+		got := waitDaemonUp(c.up, c.running, patience, limit)
+		if took := time.Since(start); got != c.want || took < c.min || took > c.max+100*time.Millisecond {
+			t.Errorf("%s：得到 %v，等了 %v", c.name, got, took)
+		}
+	}
+}
