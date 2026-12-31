@@ -9,6 +9,7 @@ daemon 原地升级后终端里的进程是否还在且输出不断、应用被�
 只用标准库。任何一步失败都以非零状态退出，并保留现场目录供排查。
 """
 import argparse
+import ctypes
 import json
 import os
 import plistlib
@@ -83,6 +84,12 @@ class Smoke:
 
     def daemon_pid(self):
         return next((pid for pid, _, cmd in self.ps() if cmd.startswith(self.exe + " -daemon ")), 0)
+
+    def program_file(self, pid):
+        """系统查得到的程序文件路径；文件已经被删掉时查不到，返回空。macOS 的权限服务认进程时就是这么查的。"""
+        buf = ctypes.create_string_buffer(4096)
+        n = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidpath(pid, buf, len(buf))
+        return buf.value.decode() if n > 0 else ""
 
     def children(self, parent):
         return [(pid, cmd) for pid, ppid, cmd in self.ps() if ppid == parent]
@@ -207,6 +214,8 @@ class Smoke:
             self.replace_bundle()
             if not self.wait("daemon 发现程序文件被换掉", lambda: (self.health() or {}).get("exe_changed"), 10):
                 raise Failure("daemon 没有报告程序文件被换掉")
+            if not self.program_file(state["daemon"]):
+                raise Failure("应用的包被换掉后，系统找不到 daemon 的程序文件了：它的终端过几分钟会读不了「文稿」")
             state["gui"] = self.launch_gui()
             self.wait("界面启动后自动把 daemon 升级到磁盘上的程序",
                       lambda: (lambda h: h and not h.get("exe_changed") and h["pid"] == state["daemon"])(self.health()), 40)
